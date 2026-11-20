@@ -30,6 +30,7 @@ thiserror.workspace = true
 tracing.workspace = true
 url.workspace = true
 bytes.workspace = true
+zeroize.workspace = true
 chrono.workspace = true
 urlencoding.workspace = true
 

@@ -11,6 +11,11 @@
 use serde::{de::DeserializeOwned, Serialize};
 use tracing::instrument;
 
+#[cfg(feature = "reqwest")]
+use crate::authorize::AccessToken;
+#[cfg(feature = "reqwest")]
+use crate::authorize::Authorize;
+use crate::authorize::Placement;
 use crate::client::SfHttpClient;
 #[cfg(feature = "reqwest")]
 use crate::config::ClientConfig;
@@ -26,8 +31,8 @@ use crate::DEFAULT_API_VERSION;
 ///
 /// ## Security
 ///
-/// The access token is redacted in Debug output to prevent accidental
-/// exposure in logs.
+/// The client holds no access token: requests are marked with a
+/// [`Placement`] and the transport service applies the credential.
 ///
 /// # Example
 ///
@@ -50,7 +55,6 @@ use crate::DEFAULT_API_VERSION;
 pub struct SalesforceClient {
     http: SfHttpClient,
     instance_url: String,
-    access_token: String,
     api_version: String,
 }
 
@@ -58,7 +62,6 @@ impl std::fmt::Debug for SalesforceClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SalesforceClient")
             .field("instance_url", &self.instance_url)
-            .field("access_token", &"[REDACTED]")
             .field("api_version", &self.api_version)
             .finish_non_exhaustive()
     }
@@ -78,20 +81,26 @@ impl SalesforceClient {
         access_token: impl Into<String>,
         config: ClientConfig,
     ) -> Result<Self> {
-        let http = SfHttpClient::new(config)?;
-        Ok(Self::with_http_client(instance_url, access_token, http))
+        let instance_url = instance_url.into();
+        let service = Authorize::new(
+            crate::transport::ReqwestService::new(&config)?,
+            AccessToken::new(access_token),
+            &instance_url,
+        )
+        .map_err(|e| Error::with_source(ErrorKind::InvalidUrl(instance_url.clone()), e))?;
+        let http = SfHttpClient::with_service(service, config);
+        Ok(Self::with_http_client(instance_url, http))
     }
 
     /// Create a new Salesforce client that sends with the given HTTP client.
-    pub fn with_http_client(
-        instance_url: impl Into<String>,
-        access_token: impl Into<String>,
-        http: SfHttpClient,
-    ) -> Self {
+    ///
+    /// Every request the client builds is marked [`Placement::BearerHeader`].
+    /// The supplied client's service is responsible for applying the
+    /// credential, for example by wrapping it in [`Authorize`](crate::Authorize).
+    pub fn with_http_client(instance_url: impl Into<String>, http: SfHttpClient) -> Self {
         Self {
             http,
             instance_url: instance_url.into().trim_end_matches('/').to_string(),
-            access_token: access_token.into(),
             api_version: DEFAULT_API_VERSION.to_string(),
         }
     }
@@ -105,11 +114,6 @@ impl SalesforceClient {
     /// Get the instance URL.
     pub fn instance_url(&self) -> &str {
         &self.instance_url
-    }
-
-    /// Get the access token.
-    pub fn access_token(&self) -> &str {
-        &self.access_token
     }
 
     /// Get the API version.
@@ -173,27 +177,27 @@ impl SalesforceClient {
 
     /// Create a GET request builder with authentication.
     pub fn get(&self, url: &str) -> RequestBuilder {
-        self.http.get(url).bearer_auth(&self.access_token)
+        self.http.get(url).credential(Placement::BearerHeader)
     }
 
     /// Create a POST request builder with authentication.
     pub fn post(&self, url: &str) -> RequestBuilder {
-        self.http.post(url).bearer_auth(&self.access_token)
+        self.http.post(url).credential(Placement::BearerHeader)
     }
 
     /// Create a PATCH request builder with authentication.
     pub fn patch(&self, url: &str) -> RequestBuilder {
-        self.http.patch(url).bearer_auth(&self.access_token)
+        self.http.patch(url).credential(Placement::BearerHeader)
     }
 
     /// Create a PUT request builder with authentication.
     pub fn put(&self, url: &str) -> RequestBuilder {
-        self.http.put(url).bearer_auth(&self.access_token)
+        self.http.put(url).credential(Placement::BearerHeader)
     }
 
     /// Create a DELETE request builder with authentication.
     pub fn delete(&self, url: &str) -> RequestBuilder {
-        self.http.delete(url).bearer_auth(&self.access_token)
+        self.http.delete(url).credential(Placement::BearerHeader)
     }
 
     /// Execute a request and return the raw response.

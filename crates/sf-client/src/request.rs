@@ -4,6 +4,7 @@ use bytes::Bytes;
 use serde::Serialize;
 use std::collections::HashMap;
 
+use crate::authorize::Placement;
 use crate::error::{Error, ErrorKind, Result};
 use crate::transport::HttpRequest;
 
@@ -39,7 +40,7 @@ pub struct RequestBuilder {
     pub(crate) headers: HashMap<String, String>,
     pub(crate) query_params: Vec<(String, String)>,
     pub(crate) body: Option<RequestBody>,
-    pub(crate) bearer_token: Option<String>,
+    pub(crate) placement: Option<Placement>,
     /// ETag for If-Match header (optimistic concurrency).
     pub(crate) if_match: Option<String>,
     /// ETag for If-None-Match header (conditional GET).
@@ -68,7 +69,7 @@ impl RequestBuilder {
             headers: HashMap::new(),
             query_params: Vec::new(),
             body: None,
-            bearer_token: None,
+            placement: None,
             if_match: None,
             if_none_match: None,
             if_modified_since: None,
@@ -76,9 +77,12 @@ impl RequestBuilder {
         }
     }
 
-    /// Set the bearer token for authentication.
-    pub fn bearer_auth(mut self, token: impl Into<String>) -> Self {
-        self.bearer_token = Some(token.into());
+    /// Set where the request carries its credential.
+    ///
+    /// The request holds no credential; a service such as
+    /// [`Authorize`](crate::Authorize) applies it before the request is sent.
+    pub fn credential(mut self, placement: Placement) -> Self {
+        self.placement = Some(placement);
         self
     }
 
@@ -206,10 +210,11 @@ impl RequestBuilder {
 
     /// Convert this builder to an [`HttpRequest`].
     ///
-    /// The URI carries the query parameters. The request carries the bearer
-    /// token (marked sensitive), the headers, the conditional headers and the
-    /// encoded body. A `Content-Type` header is added for JSON and form bodies
-    /// when none is set. No `Accept-Encoding` header is added. Performs no I/O.
+    /// The URI carries the query parameters. The request carries the headers,
+    /// the conditional headers, the encoded body and, when set, the
+    /// [`Placement`] in its extensions. It carries no credential. A
+    /// `Content-Type` header is added for JSON and form bodies when none is
+    /// set. No `Accept-Encoding` header is added. Performs no I/O.
     pub fn to_http(&self) -> Result<HttpRequest> {
         let uri = if self.query_params.is_empty() {
             self.url.clone()
@@ -223,13 +228,6 @@ impl RequestBuilder {
         };
 
         let mut headers = http::HeaderMap::new();
-
-        if let Some(ref token) = self.bearer_token {
-            let mut value = http::HeaderValue::from_str(&format!("Bearer {token}"))
-                .map_err(|e| invalid_header("Authorization", e))?;
-            value.set_sensitive(true);
-            headers.append(http::header::AUTHORIZATION, value);
-        }
 
         for (name, value) in &self.headers {
             append_header(&mut headers, name, value)?;
@@ -273,6 +271,9 @@ impl RequestBuilder {
             .body(body)
             .map_err(|e| Error::with_source(ErrorKind::InvalidUrl(uri.clone()), e))?;
         *request.headers_mut() = headers;
+        if let Some(placement) = self.placement {
+            request.extensions_mut().insert(placement);
+        }
         Ok(request)
     }
 }
@@ -305,13 +306,13 @@ mod tests {
     #[test]
     fn test_request_builder() {
         let req = RequestBuilder::new(RequestMethod::Get, "https://example.com/api")
-            .bearer_auth("token123")
+            .credential(Placement::BearerHeader)
             .header("X-Custom", "value")
             .query("q", "SELECT Id FROM Account");
 
         assert_eq!(req.method, RequestMethod::Get);
         assert_eq!(req.url, "https://example.com/api");
-        assert_eq!(req.bearer_token, Some("token123".to_string()));
+        assert_eq!(req.placement, Some(Placement::BearerHeader));
         assert_eq!(req.headers.get("X-Custom"), Some(&"value".to_string()));
         assert_eq!(req.query_params.len(), 1);
     }

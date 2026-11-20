@@ -225,6 +225,12 @@ mod tests {
             }
         });
 
+        let service = crate::Authorize::new(
+            service,
+            crate::AccessToken::new("token"),
+            "https://example.my.salesforce.com",
+        )
+        .unwrap();
         let client =
             SfHttpClient::with_service(service, ClientConfig::builder().without_retry().build());
         let reply: serde_json::Value = client
@@ -233,7 +239,7 @@ mod tests {
                     .post("https://example.my.salesforce.com/services/data/v62.0/sobjects/Account")
                     .query("fields", "Name")
                     .header("X-Custom", "value")
-                    .bearer_auth("token")
+                    .credential(crate::Placement::BearerHeader)
                     .text("hello"),
             )
             .await
@@ -280,13 +286,20 @@ mod reqwest_tests {
             .mount(&mock_server)
             .await;
 
-        let client = SfHttpClient::new(ClientConfig::builder().without_retry().build()).unwrap();
+        let config = ClientConfig::builder().without_retry().build();
+        let service = crate::Authorize::new(
+            crate::ReqwestService::new(&config).unwrap(),
+            crate::AccessToken::new("test-token"),
+            &mock_server.uri(),
+        )
+        .unwrap();
+        let client = SfHttpClient::with_service(service, config);
 
         let response = client
             .send(
                 client
                     .get(format!("{}/test", mock_server.uri()))
-                    .bearer_auth("test-token"),
+                    .credential(crate::Placement::BearerHeader),
             )
             .await
             .unwrap();
@@ -313,11 +326,7 @@ mod reqwest_tests {
         let client = SfHttpClient::new(ClientConfig::builder().without_retry().build()).unwrap();
 
         let result = client
-            .send(
-                client
-                    .get(format!("{}/error", mock_server.uri()))
-                    .bearer_auth("token"),
-            )
+            .send(client.get(format!("{}/error", mock_server.uri())))
             .await;
 
         assert!(result.is_err());
@@ -338,11 +347,7 @@ mod reqwest_tests {
         let client = SfHttpClient::new(ClientConfig::builder().without_retry().build()).unwrap();
 
         let result = client
-            .send(
-                client
-                    .get(format!("{}/limited", mock_server.uri()))
-                    .bearer_auth("token"),
-            )
+            .send(client.get(format!("{}/limited", mock_server.uri())))
             .await;
 
         assert!(result.is_err());
@@ -388,11 +393,7 @@ mod reqwest_tests {
         .unwrap();
 
         let response = client
-            .send(
-                client
-                    .get(format!("{}/retry", mock_server.uri()))
-                    .bearer_auth("token"),
-            )
+            .send(client.get(format!("{}/retry", mock_server.uri())))
             .await
             .unwrap();
 
@@ -417,7 +418,6 @@ mod reqwest_tests {
             .send(
                 client
                     .get(format!("{}/cached", mock_server.uri()))
-                    .bearer_auth("token")
                     .if_none_match("\"abc123\""),
             )
             .await
