@@ -990,7 +990,7 @@ mod tests {
 
     #[test]
     fn test_extract_element() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = "<root><id>12345</id><done>true</done></root>";
 
         assert_eq!(client.extract_element(xml, "id"), Some("12345".to_string()));
@@ -1003,7 +1003,7 @@ mod tests {
 
     #[test]
     fn test_extract_element_with_namespaced_open_tag() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = "<root><sf:id>12345</id></root>";
         assert_eq!(client.extract_element(xml, "id"), Some("12345".to_string()));
 
@@ -1022,7 +1022,7 @@ mod tests {
 
     #[test]
     fn test_extract_elements_multiple() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = "<root><name>Alice</name><name>Bob</name><name>Charlie</name></root>";
         let names = client.extract_elements(xml, "name");
         assert_eq!(names, vec!["Alice", "Bob", "Charlie"]);
@@ -1030,7 +1030,7 @@ mod tests {
 
     #[test]
     fn test_extract_elements_empty() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = "<root><other>value</other></root>";
         let names = client.extract_elements(xml, "name");
         assert!(names.is_empty());
@@ -1038,7 +1038,7 @@ mod tests {
 
     #[test]
     fn test_parse_soap_fault() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
 
         let xml = r#"
         <soap:Envelope>
@@ -1057,7 +1057,7 @@ mod tests {
 
     #[test]
     fn test_parse_soap_fault_returns_none_for_success() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml =
             "<soap:Envelope><soap:Body><result><id>123</id></result></soap:Body></soap:Envelope>";
         assert!(client.parse_soap_fault(xml).is_none());
@@ -1065,7 +1065,7 @@ mod tests {
 
     #[test]
     fn test_parse_deploy_result() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <checkDeployStatusResponse>
                 <result>
@@ -1090,7 +1090,7 @@ mod tests {
 
     #[test]
     fn test_parse_deploy_result_with_failures() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <result>
                 <id>0Af456</id>
@@ -1137,7 +1137,7 @@ mod tests {
 
     #[test]
     fn test_parse_component_failures() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <componentFailures>
                 <componentType>ApexClass</componentType>
@@ -1160,7 +1160,7 @@ mod tests {
 
     #[test]
     fn test_parse_component_successes() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <componentSuccesses>
                 <componentType>ApexClass</componentType>
@@ -1181,7 +1181,7 @@ mod tests {
 
     #[test]
     fn test_parse_test_failures() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <failures>
                 <name>MyTestClass</name>
@@ -1211,7 +1211,7 @@ mod tests {
 
     #[test]
     fn test_parse_retrieve_result() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <checkRetrieveStatusResponse>
                 <result>
@@ -1233,7 +1233,7 @@ mod tests {
 
     #[test]
     fn test_parse_retrieve_result_with_messages_and_files() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <result>
                 <id>09S789</id>
@@ -1264,7 +1264,7 @@ mod tests {
 
     #[test]
     fn test_parse_describe_value_type_result() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <describeValueTypeResponse>
                 <result>
@@ -1350,7 +1350,7 @@ mod tests {
 
     #[test]
     fn test_parse_describe_value_type_result_with_nested_fields() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <describeValueTypeResponse>
                 <result>
@@ -1396,7 +1396,7 @@ mod tests {
 
     #[test]
     fn test_parse_cancel_deploy_result() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <cancelDeployResponse>
                 <result>
@@ -1413,7 +1413,7 @@ mod tests {
 
     #[test]
     fn test_parse_cancel_deploy_result_not_done() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <cancelDeployResponse>
                 <result>
@@ -1430,7 +1430,7 @@ mod tests {
 
     #[test]
     fn test_parse_save_results() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <createMetadataResponse>
                 <result>
@@ -1464,7 +1464,7 @@ mod tests {
 
     #[test]
     fn test_parse_upsert_results() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <upsertMetadataResponse>
                 <result>
@@ -1492,7 +1492,7 @@ mod tests {
 
     #[test]
     fn test_parse_delete_results() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <deleteMetadataResponse>
                 <result>
@@ -1510,7 +1510,7 @@ mod tests {
 
     #[test]
     fn test_parse_read_result() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <readMetadataResponse>
                 <result>
@@ -1539,7 +1539,7 @@ mod tests {
 
     #[test]
     fn test_parse_rename_result() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <renameMetadataResponse>
                 <result>
@@ -1556,7 +1556,7 @@ mod tests {
 
     #[test]
     fn test_parse_metadata_errors() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let xml = r#"
             <result>
                 <errors>

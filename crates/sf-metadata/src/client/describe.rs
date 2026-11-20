@@ -1,41 +1,18 @@
 use crate::describe::DescribeMetadataResult;
-use crate::error::{Error, ErrorKind, Result};
+use crate::error::Result;
 use busbar_sf_client::security::xml;
 
 impl super::MetadataClient {
     /// Describe all available metadata types.
     pub async fn describe_metadata(&self) -> Result<DescribeMetadataResult> {
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:tns="http://soap.sforce.com/2006/04/metadata">
-  <soapenv:Header>
-    <tns:SessionHeader>
-      <tns:sessionId>{session_id}</tns:sessionId>
-    </tns:SessionHeader>
-  </soapenv:Header>
-  <soapenv:Body>
-    <tns:describeMetadata>
+        let body = format!(
+            r#"<describeMetadata xmlns="http://soap.sforce.com/2006/04/metadata">
       <asOfVersion>{api_version}</asOfVersion>
-    </tns:describeMetadata>
-  </soapenv:Body>
-</soapenv:Envelope>"#,
-            session_id = self.access_token,
+    </describeMetadata>"#,
             api_version = self.api_version,
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("describeMetadata"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("describeMetadata", &body).await?;
 
         self.parse_describe_metadata_result(&response_text)
     }
@@ -67,38 +44,35 @@ impl super::MetadataClient {
         &self,
         type_name: &str,
     ) -> Result<crate::describe::DescribeValueTypeResult> {
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:met="http://soap.sforce.com/2006/04/metadata">
-  <soapenv:Header>
-    <met:SessionHeader>
-      <met:sessionId>{session_id}</met:sessionId>
-    </met:SessionHeader>
-  </soapenv:Header>
-  <soapenv:Body>
-    <met:describeValueType>
+        let body = format!(
+            r#"<met:describeValueType xmlns:met="http://soap.sforce.com/2006/04/metadata">
       <met:type>{type_name}</met:type>
-    </met:describeValueType>
-  </soapenv:Body>
-</soapenv:Envelope>"#,
-            session_id = xml::escape(&self.access_token),
+    </met:describeValueType>"#,
             type_name = xml::escape(type_name),
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("describeValueType"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("describeValueType", &body).await?;
 
         self.parse_describe_value_type_result(&response_text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{body_text, plain_client};
+
+    #[tokio::test]
+    async fn test_describe_elements_declare_the_metadata_namespace() {
+        let (client, seen) = plain_client(200, "<describeMetadataResponse/>");
+        let _ = client.describe_metadata().await;
+        let _ = client
+            .describe_value_type("{http://soap.sforce.com/2006/04/metadata}CustomObject")
+            .await;
+        let seen = seen.lock().unwrap();
+        assert!(body_text(&seen[0])
+            .contains(r#"<describeMetadata xmlns="http://soap.sforce.com/2006/04/metadata">"#));
+        assert!(body_text(&seen[1]).contains(
+            r#"<met:describeValueType xmlns:met="http://soap.sforce.com/2006/04/metadata">"#
+        ));
     }
 }

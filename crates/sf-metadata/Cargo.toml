@@ -19,7 +19,6 @@ typed = ["dep:busbar-sf-types", "dep:zip"]
 [dependencies]
 busbar-sf-client.workspace = true
 busbar-sf-auth.workspace = true
-reqwest.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -31,4 +30,7 @@ zip = { workspace = true, optional = true }
 
 [dev-dependencies]
 wiremock.workspace = true
+tower.workspace = true
+http.workspace = true
+bytes.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

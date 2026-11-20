@@ -69,7 +69,8 @@ async fn test_metadata_list_custom_objects() {
 #[tokio::test]
 async fn test_metadata_error_invalid_token() {
     let creds = get_credentials().await;
-    let client = MetadataClient::from_parts(creds.instance_url(), "invalid-token");
+    let client = MetadataClient::from_parts(creds.instance_url(), "invalid-token")
+        .expect("Failed to create Metadata client");
 
     let result = client.describe_metadata().await;
 

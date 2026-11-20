@@ -32,16 +32,8 @@ impl super::MetadataClient {
             String::new()
         };
 
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
-  <soap:Header>
-    <SessionHeader xmlns="http://soap.sforce.com/2006/04/metadata">
-      <sessionId>{session_id}</sessionId>
-    </SessionHeader>
-  </soap:Header>
-  <soap:Body>
-    <deploy xmlns="http://soap.sforce.com/2006/04/metadata">
+        let body = format!(
+            r#"<deploy xmlns="http://soap.sforce.com/2006/04/metadata">
       <ZipFile>{zip_file}</ZipFile>
       <DeployOptions>
         <allowMissingFiles>{allow_missing}</allowMissingFiles>
@@ -56,10 +48,7 @@ impl super::MetadataClient {
         {test_level}
         {run_tests}
       </DeployOptions>
-    </deploy>
-  </soap:Body>
-</soap:Envelope>"#,
-            session_id = self.access_token,
+    </deploy>"#,
             zip_file = encoded_zip,
             allow_missing = options.allow_missing_files,
             auto_update = options.auto_update_package,
@@ -74,19 +63,7 @@ impl super::MetadataClient {
             run_tests = run_tests_xml,
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("deploy"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("deploy", &body).await?;
 
         self.extract_element(&response_text, "id").ok_or_else(|| {
             Error::new(ErrorKind::InvalidResponse(
@@ -101,39 +78,16 @@ impl super::MetadataClient {
         async_process_id: &str,
         include_details: bool,
     ) -> Result<DeployResult> {
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
-  <soap:Header>
-    <SessionHeader xmlns="http://soap.sforce.com/2006/04/metadata">
-      <sessionId>{session_id}</sessionId>
-    </SessionHeader>
-  </soap:Header>
-  <soap:Body>
-    <checkDeployStatus xmlns="http://soap.sforce.com/2006/04/metadata">
+        let body = format!(
+            r#"<checkDeployStatus xmlns="http://soap.sforce.com/2006/04/metadata">
       <asyncProcessId>{process_id}</asyncProcessId>
       <includeDetails>{include_details}</includeDetails>
-    </checkDeployStatus>
-  </soap:Body>
-</soap:Envelope>"#,
-            session_id = self.access_token,
+    </checkDeployStatus>"#,
             process_id = xml::escape(async_process_id),
             include_details = include_details,
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("checkDeployStatus"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("checkDeployStatus", &body).await?;
 
         self.parse_deploy_result(&response_text)
     }
@@ -193,37 +147,14 @@ impl super::MetadataClient {
         &self,
         async_process_id: &str,
     ) -> Result<crate::deploy::CancelDeployResult> {
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
-  <soap:Header>
-    <SessionHeader xmlns="http://soap.sforce.com/2006/04/metadata">
-      <sessionId>{session_id}</sessionId>
-    </SessionHeader>
-  </soap:Header>
-  <soap:Body>
-    <cancelDeploy xmlns="http://soap.sforce.com/2006/04/metadata">
+        let body = format!(
+            r#"<cancelDeploy xmlns="http://soap.sforce.com/2006/04/metadata">
       <String>{process_id}</String>
-    </cancelDeploy>
-  </soap:Body>
-</soap:Envelope>"#,
-            session_id = self.access_token,
+    </cancelDeploy>"#,
             process_id = xml::escape(async_process_id),
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("cancelDeploy"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("cancelDeploy", &body).await?;
 
         self.parse_cancel_deploy_result(&response_text)
     }
@@ -236,42 +167,38 @@ impl super::MetadataClient {
     ///
     /// Available since API v33.0.
     pub async fn deploy_recent_validation(&self, validation_id: &str) -> Result<String> {
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
-  <soap:Header>
-    <SessionHeader xmlns="http://soap.sforce.com/2006/04/metadata">
-      <sessionId>{session_id}</sessionId>
-    </SessionHeader>
-  </soap:Header>
-  <soap:Body>
-    <deployRecentValidation xmlns="http://soap.sforce.com/2006/04/metadata">
+        let body = format!(
+            r#"<deployRecentValidation xmlns="http://soap.sforce.com/2006/04/metadata">
       <validationId>{validation_id}</validationId>
-    </deployRecentValidation>
-  </soap:Body>
-</soap:Envelope>"#,
-            session_id = self.access_token,
+    </deployRecentValidation>"#,
             validation_id = xml::escape(validation_id),
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("deployRecentValidation"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("deployRecentValidation", &body).await?;
 
         self.extract_element(&response_text, "id").ok_or_else(|| {
             Error::new(ErrorKind::InvalidResponse(
                 "No async process ID in deployRecentValidation response".to_string(),
             ))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{body_text, plain_client};
+    use crate::deploy::DeployOptions;
+
+    #[tokio::test]
+    async fn test_deploy_element_declares_the_metadata_namespace() {
+        let (client, seen) = plain_client(200, "<id>0Af000000000001</id>");
+        let id = client
+            .deploy(b"zip", DeployOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(id, "0Af000000000001");
+        let seen = seen.lock().unwrap();
+        assert!(body_text(&seen[0])
+            .contains(r#"<deploy xmlns="http://soap.sforce.com/2006/04/metadata">"#));
     }
 }

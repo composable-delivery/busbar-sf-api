@@ -205,6 +205,12 @@ impl SalesforceClient {
         self.http.execute(request).await
     }
 
+    /// Send a request exactly once and return the response whatever its HTTP
+    /// status: no retry, and no conversion of a 429 or 5xx status to an error.
+    pub async fn send_once(&self, request: RequestBuilder) -> Result<crate::Response> {
+        self.http.send_once(request).await
+    }
+
     // =========================================================================
     // Typed JSON Methods
     // =========================================================================

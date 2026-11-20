@@ -138,12 +138,3 @@ impl From<std::io::Error> for Error {
         }
     }
 }
-
-impl From<reqwest::Error> for Error {
-    fn from(err: reqwest::Error) -> Self {
-        Error {
-            kind: ErrorKind::Http(err.to_string()),
-            source: Some(Box::new(err)),
-        }
-    }
-}

@@ -132,8 +132,44 @@ impl SfHttpClient {
         }
     }
 
+    /// Send a request exactly once and return the response whatever its HTTP
+    /// status.
+    ///
+    /// There is no retry, and a 429 or 5xx status is not converted to an
+    /// error: the caller reads the status and the body. Only a failure to
+    /// build or send the request is an `Err`.
+    pub async fn send_once(&self, request: RequestBuilder) -> Result<Response> {
+        self.transport(&request).await
+    }
+
     /// Execute a single request without retry logic.
     async fn execute_once(&self, request: &RequestBuilder) -> Result<Response> {
+        let response = self.transport(request).await?;
+        let status = response.status();
+
+        // Check for rate limiting
+        if status == 429 {
+            let retry_after = response
+                .header("retry-after")
+                .and_then(|v| v.parse::<u64>().ok())
+                .map(Duration::from_secs);
+
+            return Err(Error::new(ErrorKind::RateLimited { retry_after }));
+        }
+
+        // Check for retryable server errors (500, 502, 503, 504)
+        if matches!(status, 500 | 502 | 503 | 504) {
+            return Err(Error::new(ErrorKind::Http {
+                status,
+                message: format!("Server error: {}", status),
+            }));
+        }
+
+        Ok(response)
+    }
+
+    /// Build the HTTP request, send it through the service and wrap the reply.
+    async fn transport(&self, request: &RequestBuilder) -> Result<Response> {
         let http_request = request.to_http()?;
 
         if self.config.enable_tracing {
@@ -161,26 +197,6 @@ impl SfHttpClient {
             } else {
                 info!(status, content_length, "Non-success response");
             }
-        }
-
-        let status = response.status();
-
-        // Check for rate limiting
-        if status == 429 {
-            let retry_after = response
-                .header("retry-after")
-                .and_then(|v| v.parse::<u64>().ok())
-                .map(Duration::from_secs);
-
-            return Err(Error::new(ErrorKind::RateLimited { retry_after }));
-        }
-
-        // Check for retryable server errors (500, 502, 503, 504)
-        if matches!(status, 500 | 502 | 503 | 504) {
-            return Err(Error::new(ErrorKind::Http {
-                status,
-                message: format!("Server error: {}", status),
-            }));
         }
 
         Ok(response)
@@ -258,6 +274,36 @@ mod tests {
         assert_eq!(request.headers()["x-custom"], "value");
         assert_eq!(request.headers()["authorization"], "Bearer token");
         assert_eq!(request.body().as_ref(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn test_send_once_returns_a_500_with_its_body_after_one_call() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let service = tower::service_fn(move |_request: HttpRequest| {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let response = http::Response::builder()
+                    .status(500)
+                    .body(bytes::Bytes::from_static(b"fault body"))
+                    .unwrap();
+                Ok::<_, std::convert::Infallible>(response)
+            }
+        });
+        let client = SfHttpClient::with_service(service, ClientConfig::default());
+
+        let response = client
+            .send_once(client.get("https://example.my.salesforce.com/x"))
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), 500);
+        assert_eq!(response.text().await.unwrap(), "fault body");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }
 

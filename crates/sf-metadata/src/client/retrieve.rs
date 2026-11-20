@@ -25,43 +25,20 @@ impl super::MetadataClient {
     pub async fn retrieve_unpackaged(&self, manifest: &PackageManifest) -> Result<String> {
         let package_xml = manifest.to_xml();
 
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
-  <soap:Header>
-    <SessionHeader xmlns="http://soap.sforce.com/2006/04/metadata">
-      <sessionId>{session_id}</sessionId>
-    </SessionHeader>
-  </soap:Header>
-  <soap:Body>
-    <retrieve xmlns="http://soap.sforce.com/2006/04/metadata">
+        let body = format!(
+            r#"<retrieve xmlns="http://soap.sforce.com/2006/04/metadata">
       <retrieveRequest>
         <apiVersion>{api_version}</apiVersion>
         <unpackaged>
           {package_xml}
         </unpackaged>
       </retrieveRequest>
-    </retrieve>
-  </soap:Body>
-</soap:Envelope>"#,
-            session_id = self.access_token,
+    </retrieve>"#,
             api_version = self.api_version,
             package_xml = package_xml,
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("retrieve"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("retrieve", &body).await?;
 
         self.extract_element(&response_text, "id").ok_or_else(|| {
             Error::new(ErrorKind::InvalidResponse(
@@ -72,41 +49,18 @@ impl super::MetadataClient {
 
     /// Start a retrieve operation for a managed package.
     pub async fn retrieve_packaged(&self, package_name: &str) -> Result<String> {
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
-  <soap:Header>
-    <SessionHeader xmlns="http://soap.sforce.com/2006/04/metadata">
-      <sessionId>{session_id}</sessionId>
-    </SessionHeader>
-  </soap:Header>
-  <soap:Body>
-    <retrieve xmlns="http://soap.sforce.com/2006/04/metadata">
+        let body = format!(
+            r#"<retrieve xmlns="http://soap.sforce.com/2006/04/metadata">
       <retrieveRequest>
         <apiVersion>{api_version}</apiVersion>
         <packageNames>{package_name}</packageNames>
       </retrieveRequest>
-    </retrieve>
-  </soap:Body>
-</soap:Envelope>"#,
-            session_id = self.access_token,
+    </retrieve>"#,
             api_version = self.api_version,
             package_name = xml::escape(package_name),
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("retrieve"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("retrieve", &body).await?;
 
         self.extract_element(&response_text, "id").ok_or_else(|| {
             Error::new(ErrorKind::InvalidResponse(
@@ -121,39 +75,16 @@ impl super::MetadataClient {
         async_process_id: &str,
         include_zip: bool,
     ) -> Result<RetrieveResult> {
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
-  <soap:Header>
-    <SessionHeader xmlns="http://soap.sforce.com/2006/04/metadata">
-      <sessionId>{session_id}</sessionId>
-    </SessionHeader>
-  </soap:Header>
-  <soap:Body>
-    <checkRetrieveStatus xmlns="http://soap.sforce.com/2006/04/metadata">
+        let body = format!(
+            r#"<checkRetrieveStatus xmlns="http://soap.sforce.com/2006/04/metadata">
       <asyncProcessId>{process_id}</asyncProcessId>
       <includeZip>{include_zip}</includeZip>
-    </checkRetrieveStatus>
-  </soap:Body>
-</soap:Envelope>"#,
-            session_id = self.access_token,
+    </checkRetrieveStatus>"#,
             process_id = xml::escape(async_process_id),
             include_zip = include_zip,
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("checkRetrieveStatus"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("checkRetrieveStatus", &body).await?;
 
         self.parse_retrieve_result(&response_text)
     }
@@ -216,5 +147,20 @@ impl super::MetadataClient {
         let async_id = self.retrieve_unpackaged(manifest).await?;
         self.poll_retrieve_status(&async_id, timeout, poll_interval)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{body_text, plain_client};
+
+    #[tokio::test]
+    async fn test_retrieve_element_declares_the_metadata_namespace() {
+        let (client, seen) = plain_client(200, "<id>09S000000000001</id>");
+        let id = client.retrieve_packaged("MyPackage").await.unwrap();
+        assert_eq!(id, "09S000000000001");
+        let seen = seen.lock().unwrap();
+        assert!(body_text(&seen[0])
+            .contains(r#"<retrieve xmlns="http://soap.sforce.com/2006/04/metadata">"#));
     }
 }

@@ -29,37 +29,14 @@ impl super::MetadataClient {
             .map(|obj| self.build_metadata_element(metadata_type, obj))
             .collect();
 
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:met="http://soap.sforce.com/2006/04/metadata" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-  <soapenv:Header>
-    <met:SessionHeader>
-      <met:sessionId>{session_id}</met:sessionId>
-    </met:SessionHeader>
-  </soapenv:Header>
-  <soapenv:Body>
-    <met:createMetadata>
+        let body = format!(
+            r#"<met:createMetadata xmlns:met="http://soap.sforce.com/2006/04/metadata">
 {metadata_elements}
-    </met:createMetadata>
-  </soapenv:Body>
-</soapenv:Envelope>"#,
-            session_id = self.access_token,
+    </met:createMetadata>"#,
             metadata_elements = metadata_elements.join("\n"),
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("createMetadata"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("createMetadata", &body).await?;
 
         self.parse_save_results(&response_text)
     }
@@ -86,38 +63,15 @@ impl super::MetadataClient {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:met="http://soap.sforce.com/2006/04/metadata">
-  <soapenv:Header>
-    <met:SessionHeader>
-      <met:sessionId>{session_id}</met:sessionId>
-    </met:SessionHeader>
-  </soapenv:Header>
-  <soapenv:Body>
-    <met:readMetadata>
+        let body = format!(
+            r#"<met:readMetadata xmlns:met="http://soap.sforce.com/2006/04/metadata">
       <met:type>{metadata_type}</met:type>
 {full_name_elements}
-    </met:readMetadata>
-  </soapenv:Body>
-</soapenv:Envelope>"#,
-            session_id = self.access_token,
+    </met:readMetadata>"#,
             metadata_type = xml::escape(metadata_type),
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("readMetadata"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("readMetadata", &body).await?;
 
         self.parse_read_result(&response_text)
     }
@@ -147,37 +101,14 @@ impl super::MetadataClient {
             .map(|obj| self.build_metadata_element(metadata_type, obj))
             .collect();
 
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:met="http://soap.sforce.com/2006/04/metadata" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-  <soapenv:Header>
-    <met:SessionHeader>
-      <met:sessionId>{session_id}</met:sessionId>
-    </met:SessionHeader>
-  </soapenv:Header>
-  <soapenv:Body>
-    <met:updateMetadata>
+        let body = format!(
+            r#"<met:updateMetadata xmlns:met="http://soap.sforce.com/2006/04/metadata">
 {metadata_elements}
-    </met:updateMetadata>
-  </soapenv:Body>
-</soapenv:Envelope>"#,
-            session_id = self.access_token,
+    </met:updateMetadata>"#,
             metadata_elements = metadata_elements.join("\n"),
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("updateMetadata"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("updateMetadata", &body).await?;
 
         self.parse_save_results(&response_text)
     }
@@ -207,37 +138,14 @@ impl super::MetadataClient {
             .map(|obj| self.build_metadata_element(metadata_type, obj))
             .collect();
 
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:met="http://soap.sforce.com/2006/04/metadata" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-  <soapenv:Header>
-    <met:SessionHeader>
-      <met:sessionId>{session_id}</met:sessionId>
-    </met:SessionHeader>
-  </soapenv:Header>
-  <soapenv:Body>
-    <met:upsertMetadata>
+        let body = format!(
+            r#"<met:upsertMetadata xmlns:met="http://soap.sforce.com/2006/04/metadata">
 {metadata_elements}
-    </met:upsertMetadata>
-  </soapenv:Body>
-</soapenv:Envelope>"#,
-            session_id = self.access_token,
+    </met:upsertMetadata>"#,
             metadata_elements = metadata_elements.join("\n"),
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("upsertMetadata"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("upsertMetadata", &body).await?;
 
         self.parse_upsert_results(&response_text)
     }
@@ -268,38 +176,15 @@ impl super::MetadataClient {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:met="http://soap.sforce.com/2006/04/metadata">
-  <soapenv:Header>
-    <met:SessionHeader>
-      <met:sessionId>{session_id}</met:sessionId>
-    </met:SessionHeader>
-  </soapenv:Header>
-  <soapenv:Body>
-    <met:deleteMetadata>
+        let body = format!(
+            r#"<met:deleteMetadata xmlns:met="http://soap.sforce.com/2006/04/metadata">
       <met:type>{metadata_type}</met:type>
 {full_name_elements}
-    </met:deleteMetadata>
-  </soapenv:Body>
-</soapenv:Envelope>"#,
-            session_id = self.access_token,
+    </met:deleteMetadata>"#,
             metadata_type = xml::escape(metadata_type),
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("deleteMetadata"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("deleteMetadata", &body).await?;
 
         self.parse_delete_results(&response_text)
     }
@@ -316,41 +201,18 @@ impl super::MetadataClient {
         old_full_name: &str,
         new_full_name: &str,
     ) -> Result<SaveResult> {
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:met="http://soap.sforce.com/2006/04/metadata">
-  <soapenv:Header>
-    <met:SessionHeader>
-      <met:sessionId>{session_id}</met:sessionId>
-    </met:SessionHeader>
-  </soapenv:Header>
-  <soapenv:Body>
-    <met:renameMetadata>
+        let body = format!(
+            r#"<met:renameMetadata xmlns:met="http://soap.sforce.com/2006/04/metadata">
       <met:type>{metadata_type}</met:type>
       <met:oldFullName>{old_full_name}</met:oldFullName>
       <met:newFullName>{new_full_name}</met:newFullName>
-    </met:renameMetadata>
-  </soapenv:Body>
-</soapenv:Envelope>"#,
-            session_id = self.access_token,
+    </met:renameMetadata>"#,
             metadata_type = xml::escape(metadata_type),
             old_full_name = xml::escape(old_full_name),
             new_full_name = xml::escape(new_full_name),
         );
 
-        let response = self
-            .http_client
-            .post(self.metadata_url())
-            .headers(self.build_headers("renameMetadata"))
-            .body(envelope)
-            .send()
-            .await?;
-
-        let response_text = response.text().await?;
-
-        if let Some(fault) = self.parse_soap_fault(&response_text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
-        }
+        let response_text = self.call("renameMetadata", &body).await?;
 
         self.parse_rename_result(&response_text)
     }
@@ -358,11 +220,40 @@ impl super::MetadataClient {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{body_text, plain_client};
     use super::super::MetadataClient;
+
+    #[tokio::test]
+    async fn test_crud_elements_declare_the_metadata_namespace() {
+        let (client, seen) = plain_client(200, "<result/>");
+        let objects = [serde_json::json!({"fullName": "A__c"})];
+        let _ = client.create_metadata("CustomObject", &objects).await;
+        let _ = client.update_metadata("CustomObject", &objects).await;
+        let _ = client.upsert_metadata("CustomObject", &objects).await;
+        let _ = client.read_metadata("CustomObject", &["A__c"]).await;
+        let _ = client.delete_metadata("CustomObject", &["A__c"]).await;
+        let _ = client.rename_metadata("CustomObject", "A__c", "B__c").await;
+        let seen = seen.lock().unwrap();
+        let ns = r#"xmlns:met="http://soap.sforce.com/2006/04/metadata">"#;
+        for (request, operation) in seen.iter().zip([
+            "createMetadata",
+            "updateMetadata",
+            "upsertMetadata",
+            "readMetadata",
+            "deleteMetadata",
+            "renameMetadata",
+        ]) {
+            assert!(
+                body_text(request).contains(&format!("<met:{operation} {ns}")),
+                "{operation}"
+            );
+        }
+        assert_eq!(seen.len(), 6);
+    }
 
     #[test]
     fn test_build_metadata_element() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let metadata = serde_json::json!({
             "fullName": "MyObject__c",
             "label": "My Object",
@@ -378,7 +269,7 @@ mod tests {
 
     #[test]
     fn test_build_metadata_element_with_escaping() {
-        let client = MetadataClient::from_parts("url", "token");
+        let client = MetadataClient::from_parts("https://test.salesforce.com", "token").unwrap();
         let metadata = serde_json::json!({
             "fullName": "Test<Object>",
             "label": "Test & Label"
