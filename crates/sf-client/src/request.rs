@@ -4,7 +4,8 @@ use bytes::Bytes;
 use serde::Serialize;
 use std::collections::HashMap;
 
-use crate::error::Result;
+use crate::error::{Error, ErrorKind, Result};
+use crate::transport::HttpRequest;
 
 /// HTTP request method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,16 +18,15 @@ pub enum RequestMethod {
     Head,
 }
 
-impl RequestMethod {
-    /// Convert to reqwest::Method.
-    pub fn to_reqwest(&self) -> reqwest::Method {
-        match self {
-            RequestMethod::Get => reqwest::Method::GET,
-            RequestMethod::Post => reqwest::Method::POST,
-            RequestMethod::Patch => reqwest::Method::PATCH,
-            RequestMethod::Put => reqwest::Method::PUT,
-            RequestMethod::Delete => reqwest::Method::DELETE,
-            RequestMethod::Head => reqwest::Method::HEAD,
+impl From<RequestMethod> for http::Method {
+    fn from(method: RequestMethod) -> Self {
+        match method {
+            RequestMethod::Get => http::Method::GET,
+            RequestMethod::Post => http::Method::POST,
+            RequestMethod::Patch => http::Method::PATCH,
+            RequestMethod::Put => http::Method::PUT,
+            RequestMethod::Delete => http::Method::DELETE,
+            RequestMethod::Head => http::Method::HEAD,
         }
     }
 }
@@ -203,6 +203,99 @@ impl RequestBuilder {
         );
         self
     }
+
+    /// Convert this builder to an [`HttpRequest`].
+    ///
+    /// The URI carries the query parameters. The request carries the bearer
+    /// token (marked sensitive), the headers, the conditional headers and the
+    /// encoded body. A `Content-Type` header is added for JSON and form bodies
+    /// when none is set. No `Accept-Encoding` header is added. Performs no I/O.
+    pub fn to_http(&self) -> Result<HttpRequest> {
+        let uri = if self.query_params.is_empty() {
+            self.url.clone()
+        } else {
+            let mut url = url::Url::parse(&self.url)
+                .map_err(|e| Error::with_source(ErrorKind::InvalidUrl(self.url.clone()), e))?;
+            for (key, value) in &self.query_params {
+                url.query_pairs_mut().append_pair(key, value);
+            }
+            url.to_string()
+        };
+
+        let mut headers = http::HeaderMap::new();
+
+        if let Some(ref token) = self.bearer_token {
+            let mut value = http::HeaderValue::from_str(&format!("Bearer {token}"))
+                .map_err(|e| invalid_header("Authorization", e))?;
+            value.set_sensitive(true);
+            headers.append(http::header::AUTHORIZATION, value);
+        }
+
+        for (name, value) in &self.headers {
+            append_header(&mut headers, name, value)?;
+        }
+
+        let conditionals = [
+            ("If-Match", &self.if_match),
+            ("If-None-Match", &self.if_none_match),
+            ("If-Modified-Since", &self.if_modified_since),
+            ("If-Unmodified-Since", &self.if_unmodified_since),
+        ];
+        for (name, value) in conditionals {
+            if let Some(value) = value {
+                append_header(&mut headers, name, value)?;
+            }
+        }
+
+        let body = match &self.body {
+            None => Bytes::new(),
+            Some(RequestBody::Json(value)) => {
+                default_content_type(&mut headers, "application/json");
+                Bytes::from(serde_json::to_vec(value)?)
+            }
+            Some(RequestBody::Text(text)) => Bytes::from(text.clone()),
+            Some(RequestBody::Bytes(bytes)) => bytes.clone(),
+            Some(RequestBody::Form(data)) => {
+                let encoded = serde_urlencoded::to_string(data).map_err(|e| {
+                    Error::with_source(
+                        ErrorKind::Serialization("Failed to encode form data".to_string()),
+                        e,
+                    )
+                })?;
+                default_content_type(&mut headers, "application/x-www-form-urlencoded");
+                Bytes::from(encoded)
+            }
+        };
+
+        let mut request = http::Request::builder()
+            .method(http::Method::from(self.method))
+            .uri(uri.as_str())
+            .body(body)
+            .map_err(|e| Error::with_source(ErrorKind::InvalidUrl(uri.clone()), e))?;
+        *request.headers_mut() = headers;
+        Ok(request)
+    }
+}
+
+fn invalid_header(name: &str, source: impl std::error::Error + Send + Sync + 'static) -> Error {
+    Error::with_source(ErrorKind::Other(format!("Invalid header: {name}")), source)
+}
+
+fn append_header(headers: &mut http::HeaderMap, name: &str, value: &str) -> Result<()> {
+    let header_name =
+        http::HeaderName::from_bytes(name.as_bytes()).map_err(|e| invalid_header(name, e))?;
+    let header_value = http::HeaderValue::from_str(value).map_err(|e| invalid_header(name, e))?;
+    headers.append(header_name, header_value);
+    Ok(())
+}
+
+fn default_content_type(headers: &mut http::HeaderMap, value: &'static str) {
+    if !headers.contains_key(http::header::CONTENT_TYPE) {
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static(value),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -248,6 +341,27 @@ mod tests {
             req.headers.get("Content-Type"),
             Some(&"application/json".to_string())
         );
+    }
+
+    #[test]
+    fn test_to_http_form_body() {
+        let mut data = HashMap::new();
+        data.insert("grant_type".to_string(), "refresh_token".to_string());
+        let req = RequestBuilder::new(RequestMethod::Post, "https://example.com/token")
+            .query("v", "1")
+            .form(data)
+            .to_http()
+            .unwrap();
+
+        assert_eq!(req.method(), http::Method::POST);
+        assert_eq!(req.uri().to_string(), "https://example.com/token?v=1");
+        let content_types: Vec<_> = req
+            .headers()
+            .get_all(http::header::CONTENT_TYPE)
+            .iter()
+            .collect();
+        assert_eq!(content_types, ["application/x-www-form-urlencoded"]);
+        assert_eq!(req.body().as_ref(), b"grant_type=refresh_token");
     }
 
     #[test]

@@ -13,11 +13,14 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-default = []
+default = ["reqwest"]
 dependencies = []
+reqwest = ["dep:reqwest"]
 
 [dependencies]
-reqwest.workspace = true
+reqwest = { workspace = true, optional = true }
+http.workspace = true
+tower.workspace = true
 tokio.workspace = true
 futures.workspace = true
 serde.workspace = true

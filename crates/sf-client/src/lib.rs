@@ -68,6 +68,7 @@ mod response;
 mod retry;
 mod salesforce_client;
 pub mod security;
+mod transport;
 pub mod types;
 
 pub use client::SfHttpClient;
@@ -77,6 +78,10 @@ pub use request::{RequestBuilder, RequestMethod};
 pub use response::{ApiUsage, Response, ResponseExt};
 pub use retry::{BackoffStrategy, RetryConfig, RetryPolicy};
 pub use salesforce_client::{QueryResult, SalesforceClient};
+pub use transport::{BoxError, HttpRequest, HttpResponse, HttpService};
+
+#[cfg(feature = "reqwest")]
+pub use transport::ReqwestService;
 
 #[cfg(feature = "dependencies")]
 pub use types::MetadataComponentDependency;

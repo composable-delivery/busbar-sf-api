@@ -12,6 +12,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use tracing::instrument;
 
 use crate::client::SfHttpClient;
+#[cfg(feature = "reqwest")]
 use crate::config::ClientConfig;
 use crate::error::{Error, ErrorKind, Result};
 use crate::request::RequestBuilder;
@@ -65,23 +66,34 @@ impl std::fmt::Debug for SalesforceClient {
 
 impl SalesforceClient {
     /// Create a new Salesforce client with the given instance URL and access token.
+    #[cfg(feature = "reqwest")]
     pub fn new(instance_url: impl Into<String>, access_token: impl Into<String>) -> Result<Self> {
         Self::with_config(instance_url, access_token, ClientConfig::default())
     }
 
     /// Create a new Salesforce client with custom configuration.
+    #[cfg(feature = "reqwest")]
     pub fn with_config(
         instance_url: impl Into<String>,
         access_token: impl Into<String>,
         config: ClientConfig,
     ) -> Result<Self> {
         let http = SfHttpClient::new(config)?;
-        Ok(Self {
+        Ok(Self::with_http_client(instance_url, access_token, http))
+    }
+
+    /// Create a new Salesforce client that sends with the given HTTP client.
+    pub fn with_http_client(
+        instance_url: impl Into<String>,
+        access_token: impl Into<String>,
+        http: SfHttpClient,
+    ) -> Self {
+        Self {
             http,
             instance_url: instance_url.into().trim_end_matches('/').to_string(),
             access_token: access_token.into(),
             api_version: DEFAULT_API_VERSION.to_string(),
-        })
+        }
     }
 
     /// Set the API version (e.g., "62.0").
@@ -412,7 +424,7 @@ pub struct QueryResult<T> {
     pub records: Vec<T>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::*;
 
