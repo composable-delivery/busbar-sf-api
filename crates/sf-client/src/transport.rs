@@ -52,6 +52,9 @@ mod reqwest_service {
     use crate::config::ClientConfig;
     use crate::error::{Error, ErrorKind, Result};
 
+    /// The most redirects [`ReqwestService::new`] follows for one request.
+    const MAX_REDIRECTS: usize = 10;
+
     /// A transport service backed by a `reqwest::Client`.
     ///
     /// Each call converts the request to a reqwest request, sends it, and
@@ -64,13 +67,32 @@ mod reqwest_service {
     impl ReqwestService {
         /// Builds the reqwest client from the timeouts, pool settings, user
         /// agent and compression settings of `config`.
+        ///
+        /// The client follows a redirect only to the scheme, host and port of
+        /// the request it answers, so a request body or header that carries a
+        /// credential is never sent to another origin. A redirect to another
+        /// origin is returned as the response.
         pub fn new(config: &ClientConfig) -> Result<Self> {
+            Self::build(config, same_origin_redirects())
+        }
+
+        /// Builds the reqwest client as [`new`](Self::new) does, except that it
+        /// follows no redirect: every redirect is returned as the response.
+        ///
+        /// With this service, each request a caller sends is the only request
+        /// that reaches the network.
+        pub fn without_redirects(config: &ClientConfig) -> Result<Self> {
+            Self::build(config, reqwest::redirect::Policy::none())
+        }
+
+        fn build(config: &ClientConfig, redirects: reqwest::redirect::Policy) -> Result<Self> {
             let mut builder = reqwest::Client::builder()
                 .timeout(config.timeout)
                 .connect_timeout(config.connect_timeout)
                 .pool_idle_timeout(config.pool_idle_timeout)
                 .pool_max_idle_per_host(config.pool_max_idle_per_host)
-                .user_agent(&config.user_agent);
+                .user_agent(&config.user_agent)
+                .redirect(redirects);
 
             if config.compression.accept_compressed {
                 builder = builder.gzip(true).deflate(true);
@@ -85,10 +107,27 @@ mod reqwest_service {
             Ok(Self { client })
         }
 
-        /// Wraps an existing `reqwest::Client`.
+        /// Wraps an existing `reqwest::Client`, whose own redirect policy
+        /// applies.
         pub fn from_client(client: reqwest::Client) -> Self {
             Self { client }
         }
+    }
+
+    /// Follows a redirect to the origin of the request it answers, at most
+    /// [`MAX_REDIRECTS`] times, and stops at any other redirect.
+    fn same_origin_redirects() -> reqwest::redirect::Policy {
+        reqwest::redirect::Policy::custom(|attempt| {
+            let same_origin = attempt
+                .previous()
+                .last()
+                .is_some_and(|from| from.origin() == attempt.url().origin());
+            if same_origin && attempt.previous().len() <= MAX_REDIRECTS {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        })
     }
 
     impl tower::Service<HttpRequest> for ReqwestService {
@@ -121,6 +160,83 @@ mod reqwest_service {
                 *out.headers_mut() = headers;
                 Ok(out)
             })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use tower::{Service, ServiceExt};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        /// Mounts a `POST /start` on `server` that redirects, keeping the
+        /// method and body, to `location`.
+        async fn redirect_from_start(server: &MockServer, location: &str) {
+            Mock::given(method("POST"))
+                .and(path("/start"))
+                .respond_with(ResponseTemplate::new(307).insert_header("Location", location))
+                .mount(server)
+                .await;
+        }
+
+        /// Mounts a `POST /end` on `server` that answers 200.
+        async fn end_at(server: &MockServer) {
+            Mock::given(method("POST"))
+                .and(path("/end"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(server)
+                .await;
+        }
+
+        async fn post_start(mut service: ReqwestService, server: &MockServer) -> http::StatusCode {
+            let request = http::Request::builder()
+                .method("POST")
+                .uri(format!("{}/start", server.uri()))
+                .body(bytes::Bytes::from_static(b"credential"))
+                .unwrap();
+            let response = service.ready().await.unwrap().call(request).await.unwrap();
+            response.status()
+        }
+
+        #[tokio::test]
+        async fn a_redirect_to_another_origin_is_not_followed() {
+            let first = MockServer::start().await;
+            let other = MockServer::start().await;
+            redirect_from_start(&first, &format!("{}/end", other.uri())).await;
+            end_at(&other).await;
+
+            let service = ReqwestService::new(&ClientConfig::default()).unwrap();
+            let status = post_start(service, &first).await;
+
+            assert_eq!(status, http::StatusCode::TEMPORARY_REDIRECT);
+            assert!(other.received_requests().await.unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_redirect_to_the_same_origin_is_followed() {
+            let server = MockServer::start().await;
+            redirect_from_start(&server, "/end").await;
+            end_at(&server).await;
+
+            let service = ReqwestService::new(&ClientConfig::default()).unwrap();
+            let status = post_start(service, &server).await;
+
+            assert_eq!(status, http::StatusCode::OK);
+            assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn without_redirects_follows_no_redirect() {
+            let server = MockServer::start().await;
+            redirect_from_start(&server, "/end").await;
+            end_at(&server).await;
+
+            let service = ReqwestService::without_redirects(&ClientConfig::default()).unwrap();
+            let status = post_start(service, &server).await;
+
+            assert_eq!(status, http::StatusCode::TEMPORARY_REDIRECT);
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
         }
     }
 }
