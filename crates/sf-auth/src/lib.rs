@@ -42,12 +42,16 @@ mod credentials;
 mod error;
 mod jwt;
 mod oauth;
+mod sfdx_auth_url;
 mod storage;
+#[cfg(test)]
+mod test_transport;
 
 pub use credentials::{Credentials, SalesforceCredentials};
 pub use error::{Error, ErrorKind, Result};
 pub use jwt::JwtAuth;
 pub use oauth::{OAuthClient, OAuthConfig, TokenInfo, TokenResponse, WebFlowAuth};
+pub use sfdx_auth_url::SfdxAuthUrl;
 pub use storage::{FileTokenStorage, TokenStorage};
 
 /// Default Salesforce login URL for production.

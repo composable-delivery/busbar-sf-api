@@ -3,6 +3,7 @@
 //! All credential types implement custom Debug to redact sensitive data.
 
 use crate::error::{Error, ErrorKind, Result};
+use crate::sfdx_auth_url::SfdxAuthUrl;
 
 /// Trait for Salesforce credentials.
 pub trait Credentials: Send + Sync {
@@ -256,51 +257,13 @@ impl SalesforceCredentials {
     pub async fn from_sfdx_auth_url(auth_url: &str) -> Result<Self> {
         use crate::oauth::{OAuthClient, OAuthConfig};
 
-        // Parse the auth URL
-        // Format: force://<client_id>:<client_secret>:<refresh_token>@<instance_url>
-        // Or with username: force://<client_id>:<client_secret>:<refresh_token>:<username>@<instance_url>
-        if !auth_url.starts_with("force://") {
-            return Err(Error::new(ErrorKind::InvalidInput(
-                "Auth URL must start with force://".to_string(),
-            )));
-        }
-
-        let url = auth_url.strip_prefix("force://").unwrap();
-
-        // Split at @ to separate credentials from instance URL
-        let parts: Vec<&str> = url.splitn(2, '@').collect();
-        if parts.len() != 2 {
-            return Err(Error::new(ErrorKind::InvalidInput(
-                "Invalid auth URL format: missing @".to_string(),
-            )));
-        }
-
-        let credentials_part = parts[0];
-        let instance_url = parts[1];
-
-        // Split credentials into client_id:client_secret:refresh_token[:username]
-        // Username is optional, so we accept 3 or 4 parts
-        let cred_parts: Vec<&str> = credentials_part.splitn(4, ':').collect();
-        if cred_parts.len() < 3 {
-            return Err(Error::new(ErrorKind::InvalidInput(
-                "Invalid auth URL format: expected client_id:client_secret:refresh_token[:username]"
-                    .to_string(),
-            )));
-        }
-
-        let client_id = cred_parts[0];
-        let client_secret = if cred_parts[1].is_empty() {
-            None
-        } else {
-            Some(cred_parts[1].to_string())
-        };
-        // The refresh token is in the third position
-        let refresh_token = cred_parts[2];
-        // Username is optional (4th position if present, not used currently)
+        let parsed = SfdxAuthUrl::parse(auth_url)?;
+        let instance_url = parsed.instance();
+        let refresh_token = parsed.refresh_token();
 
         // Create OAuth client
-        let mut config = OAuthConfig::new(client_id);
-        if let Some(secret) = client_secret {
+        let mut config = OAuthConfig::new(parsed.client_id());
+        if let Some(secret) = parsed.client_secret() {
             config = config.with_secret(secret);
         }
 

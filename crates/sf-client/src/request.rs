@@ -52,12 +52,32 @@ pub struct RequestBuilder {
 }
 
 /// Request body content.
-#[derive(Debug)]
+///
+/// [`Debug`](std::fmt::Debug) prints the variant and the size of the body,
+/// never its content.
 pub enum RequestBody {
     Json(serde_json::Value),
     Text(String),
     Bytes(Bytes),
     Form(HashMap<String, String>),
+}
+
+impl std::fmt::Debug for RequestBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Json(value) => {
+                let size = match value {
+                    serde_json::Value::Object(map) => format!("{} fields", map.len()),
+                    serde_json::Value::Array(items) => format!("{} items", items.len()),
+                    _ => "1 value".to_string(),
+                };
+                write!(f, "Json({size})")
+            }
+            Self::Text(text) => write!(f, "Text({} bytes)", text.len()),
+            Self::Bytes(bytes) => write!(f, "Bytes({} bytes)", bytes.len()),
+            Self::Form(fields) => write!(f, "Form({} fields)", fields.len()),
+        }
+    }
 }
 
 impl RequestBuilder {
@@ -363,6 +383,44 @@ mod tests {
             .collect();
         assert_eq!(content_types, ["application/x-www-form-urlencoded"]);
         assert_eq!(req.body().as_ref(), b"grant_type=refresh_token");
+    }
+
+    #[test]
+    fn debug_of_a_form_body_shows_no_value() {
+        let mut data = HashMap::new();
+        data.insert("refresh_token".to_string(), "SECRET-VALUE".to_string());
+        let req = RequestBuilder::new(RequestMethod::Post, "https://example.com/token").form(data);
+
+        let text = format!("{req:?}");
+        assert!(!text.contains("SECRET-VALUE"));
+        assert!(!text.contains("refresh_token=") && !text.contains("\"refresh_token\""));
+        assert!(text.contains("Form(1 fields)"));
+    }
+
+    #[test]
+    fn debug_of_a_json_body_shows_no_content() {
+        let req = RequestBuilder::new(RequestMethod::Post, "https://example.com")
+            .json_value(serde_json::json!({"Name": "JSON-SECRET"}));
+
+        let text = format!("{req:?}");
+        assert!(!text.contains("JSON-SECRET"));
+        assert!(!text.contains("Name"));
+        assert!(text.contains("Json(1 fields)"));
+    }
+
+    #[test]
+    fn debug_of_a_text_or_bytes_body_shows_no_content() {
+        let text_req =
+            RequestBuilder::new(RequestMethod::Post, "https://example.com").text("TEXT-SECRET");
+        let bytes_req = RequestBuilder::new(RequestMethod::Post, "https://example.com")
+            .bytes(Bytes::from_static(b"BYTES-SECRET"));
+
+        let text = format!("{text_req:?}");
+        assert!(!text.contains("TEXT-SECRET"));
+        assert!(text.contains("Text(11 bytes)"));
+        let text = format!("{bytes_req:?}");
+        assert!(!text.contains("BYTES-SECRET"));
+        assert!(text.contains("Bytes(12 bytes)"));
     }
 
     #[test]

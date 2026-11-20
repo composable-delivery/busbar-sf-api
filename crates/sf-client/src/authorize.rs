@@ -32,6 +32,11 @@ pub enum Placement {
     /// In the `Authorization: Bearer` header and in a SOAP `SessionHeader`
     /// element inserted after [`SOAP_ENVELOPE_OPEN`].
     SoapSessionHeader,
+    /// In the form body `token=<access token>`, for an OAuth 2.0 token
+    /// revocation request ([RFC 7009](https://datatracker.ietf.org/doc/html/rfc7009)).
+    /// The request must have an empty body and no `Authorization` header is
+    /// set.
+    RevocationForm,
 }
 
 /// An access token.
@@ -80,6 +85,10 @@ pub enum AuthorizeError {
     /// The token cannot be written into an HTTP header.
     #[error("access token is not a valid header value")]
     InvalidToken,
+    /// A revocation placement was requested but the request already has a
+    /// body.
+    #[error("revocation request must have an empty body")]
+    BodyNotEmpty,
 }
 
 /// A [`tower::Service`] that writes its [`AccessToken`] into each request
@@ -95,6 +104,9 @@ pub enum AuthorizeError {
 /// - [`Placement::SoapSessionHeader`] sets the same header and inserts a SOAP
 ///   `SessionHeader` immediately after [`SOAP_ENVELOPE_OPEN`], with the token
 ///   XML-escaped. The body is not parsed.
+/// - [`Placement::RevocationForm`] sets the body to `token=<token>`, form
+///   encoded, and `Content-Type: application/x-www-form-urlencoded`. It sets
+///   no `Authorization` header. A request that already has a body is refused.
 ///
 /// The credential is applied on every call, so retries are authorized too.
 #[derive(Debug, Clone)]
@@ -225,6 +237,29 @@ fn apply(
                 http::HeaderValue::from(length),
             );
         }
+    }
+
+    if placement == Placement::RevocationForm {
+        if !request.body().is_empty() {
+            return Err(AuthorizeError::BodyNotEmpty);
+        }
+        let encoded = Zeroizing::new(
+            serde_urlencoded::to_string([("token", token.expose())])
+                .map_err(|_| AuthorizeError::InvalidToken)?,
+        );
+        let length = encoded.len();
+        *request.body_mut() = bytes::Bytes::from(encoded.as_bytes().to_vec());
+        request.headers_mut().insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
+        if request.headers().contains_key(http::header::CONTENT_LENGTH) {
+            request.headers_mut().insert(
+                http::header::CONTENT_LENGTH,
+                http::HeaderValue::from(length),
+            );
+        }
+        return Ok(());
     }
 
     let bearer = Zeroizing::new(format!("Bearer {}", token.expose()));
@@ -495,6 +530,86 @@ mod tests {
         assert!(seen
             .iter()
             .all(|r| r.headers()[http::header::AUTHORIZATION] == "Bearer tok"));
+    }
+
+    #[tokio::test]
+    async fn revocation_form_sets_the_body_and_content_type_and_no_authorization() {
+        let request = builder()
+            .credential(Placement::RevocationForm)
+            .to_http()
+            .unwrap();
+        let (result, seen) = send("tok123", request).await;
+        result.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].body().as_ref(), b"token=tok123");
+        assert_eq!(
+            seen[0].headers()[http::header::CONTENT_TYPE],
+            "application/x-www-form-urlencoded"
+        );
+        assert!(!seen[0].headers().contains_key(http::header::AUTHORIZATION));
+    }
+
+    #[tokio::test]
+    async fn revocation_form_encodes_the_token() {
+        let original = "a!b&c=d+e";
+        let request = builder()
+            .credential(Placement::RevocationForm)
+            .to_http()
+            .unwrap();
+        let (result, seen) = send(original, request).await;
+        result.unwrap();
+        let seen = seen.lock().unwrap();
+        let body = std::str::from_utf8(seen[0].body()).unwrap();
+        assert!(!body.contains('&') && !body.contains('+') && body.matches('=').count() == 1);
+        let decoded: Vec<(String, String)> = serde_urlencoded::from_str(body).unwrap();
+        assert_eq!(decoded, [("token".to_string(), original.to_string())]);
+    }
+
+    #[tokio::test]
+    async fn revocation_form_with_a_body_is_refused() {
+        let request = builder()
+            .text("already here")
+            .credential(Placement::RevocationForm)
+            .to_http()
+            .unwrap();
+        let (result, seen) = send("tok", request).await;
+        let err = result.unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<AuthorizeError>(),
+            Some(&AuthorizeError::BodyNotEmpty)
+        );
+        assert!(!err.to_string().contains("tok"));
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn revocation_form_to_another_origin_is_refused() {
+        let request = RequestBuilder::new(RequestMethod::Post, "https://other.example.com/revoke")
+            .credential(Placement::RevocationForm)
+            .to_http()
+            .unwrap();
+        let (result, seen) = send("tok", request).await;
+        assert_eq!(
+            result.unwrap_err().downcast_ref::<AuthorizeError>(),
+            Some(&AuthorizeError::OriginMismatch)
+        );
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn revocation_form_with_an_authorization_header_is_refused() {
+        let request = builder()
+            .header("Authorization", "Bearer other")
+            .credential(Placement::RevocationForm)
+            .to_http()
+            .unwrap();
+        let (result, seen) = send("tok", request).await;
+        assert_eq!(
+            result.unwrap_err().downcast_ref::<AuthorizeError>(),
+            Some(&AuthorizeError::AuthorizationPresent)
+        );
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[test]

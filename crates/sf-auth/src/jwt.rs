@@ -1,5 +1,8 @@
 //! JWT Bearer authentication flow.
 
+use std::collections::HashMap;
+
+use busbar_sf_client::SfHttpClient;
 use chrono::{Duration, Utc};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
@@ -7,12 +10,15 @@ use tracing::debug;
 
 use crate::credentials::SalesforceCredentials;
 use crate::error::{Error, ErrorKind, Result};
+use crate::oauth::default_http_client;
 
 /// JWT Bearer authentication for server-to-server integration.
 ///
 /// This flow is ideal for automated processes that don't require user interaction.
 /// Requires a connected app with a certificate configured.
-#[derive(Debug, Clone)]
+///
+/// The private key is not shown in `Debug` output.
+#[derive(Clone)]
 pub struct JwtAuth {
     /// Consumer key (client_id) from the connected app.
     consumer_key: String,
@@ -22,6 +28,20 @@ pub struct JwtAuth {
     private_key: Vec<u8>,
     /// Token expiration duration (default: 3 minutes).
     expiration: Duration,
+    /// Client supplied by the caller; the default client is built when
+    /// authenticating without one.
+    http_client: Option<SfHttpClient>,
+}
+
+impl std::fmt::Debug for JwtAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JwtAuth")
+            .field("consumer_key", &self.consumer_key)
+            .field("username", &self.username)
+            .field("private_key", &"[REDACTED]")
+            .field("expiration", &self.expiration)
+            .finish_non_exhaustive()
+    }
 }
 
 impl JwtAuth {
@@ -42,6 +62,23 @@ impl JwtAuth {
             username: username.into(),
             private_key: private_key.into(),
             expiration: Duration::minutes(3),
+            http_client: None,
+        }
+    }
+
+    /// Create a new JWT authenticator that sends its token request through
+    /// `http_client`.
+    ///
+    /// The arguments are those of [`JwtAuth::new`].
+    pub fn with_http_client(
+        consumer_key: impl Into<String>,
+        username: impl Into<String>,
+        private_key: impl Into<Vec<u8>>,
+        http_client: SfHttpClient,
+    ) -> Self {
+        Self {
+            http_client: Some(http_client),
+            ..Self::new(consumer_key, username, private_key)
         }
     }
 
@@ -95,23 +132,28 @@ impl JwtAuth {
 
         debug!(login_url, "Authenticating with JWT Bearer flow");
 
-        let client = reqwest::Client::new();
+        let client = match &self.http_client {
+            Some(client) => client.clone(),
+            None => default_http_client()?,
+        };
 
-        // Prepare form data
-        let form_data = [
-            ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
-            ("assertion", &assertion),
-        ];
-        let body = serde_urlencoded::to_string(form_data)?;
+        let form_data = HashMap::from([
+            (
+                "grant_type".to_string(),
+                "urn:ietf:params:oauth:grant-type:jwt-bearer".to_string(),
+            ),
+            ("assertion".to_string(), assertion),
+        ]);
 
         let response = client
-            .post(format!("{}/services/oauth2/token", login_url))
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body)
-            .send()
+            .send_once(
+                client
+                    .post(format!("{}/services/oauth2/token", login_url))
+                    .form(form_data),
+            )
             .await?;
 
-        if !response.status().is_success() {
+        if !response.is_success() {
             let error: OAuthErrorResponse = response.json().await?;
             return Err(Error::new(ErrorKind::OAuth {
                 error: error.error,
@@ -183,6 +225,74 @@ mod tests {
 
     // Note: Full JWT tests require a valid private key
     // These are basic structure tests
+
+    /// Generates an RSA key for one test and returns it as PKCS#8 PEM. No
+    /// key is stored in the repository.
+    fn generated_key() -> String {
+        use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+        use aws_lc_rs::rsa::{KeyPair, KeySize};
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+        let pair = KeyPair::generate(KeySize::Rsa2048).unwrap();
+        let der: Pkcs8V1Der<'_> = pair.as_der().unwrap();
+        let encoded = STANDARD.encode(der.as_ref());
+        let mut pem = String::new();
+        pem.push_str("-----BEGIN ");
+        pem.push_str("PRIVATE KEY-----\n");
+        for line in encoded.as_bytes().chunks(64) {
+            pem.push_str(std::str::from_utf8(line).unwrap());
+            pem.push('\n');
+        }
+        pem.push_str("-----END ");
+        pem.push_str("PRIVATE KEY-----\n");
+        pem
+    }
+
+    #[test]
+    fn debug_does_not_show_the_private_key() {
+        let auth = JwtAuth::new("consumer_key", "user@example.com", "KEY-BYTES-123");
+        let debug = format!("{auth:?}");
+        assert!(!debug.contains("KEY-BYTES-123"));
+        assert!(!debug.contains("75, 69, 89"));
+    }
+
+    #[tokio::test]
+    async fn authenticate_sends_through_the_supplied_client() {
+        use crate::test_transport::{client_over, form_fields, recording};
+
+        let (service, seen) = recording(
+            200,
+            r#"{"access_token":"A1","instance_url":"https://example.my.salesforce.com"}"#,
+        );
+        let auth = JwtAuth::with_http_client(
+            "consumer_key",
+            "user@example.com",
+            generated_key(),
+            client_over(service),
+        );
+
+        let creds = auth
+            .authenticate("https://login.example.com")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            crate::Credentials::instance_url(&creds),
+            "https://example.my.salesforce.com"
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].uri().to_string(),
+            "https://login.example.com/services/oauth2/token"
+        );
+        let fields = form_fields(&seen[0]);
+        assert!(fields.contains(&(
+            "grant_type".to_string(),
+            "urn:ietf:params:oauth:grant-type:jwt-bearer".to_string()
+        )));
+        assert!(fields.iter().any(|(key, _)| key == "assertion"));
+    }
 
     #[test]
     fn test_jwt_auth_creation() {

@@ -8,11 +8,53 @@
 //! Note: Device Code Flow has been intentionally excluded as it is being
 //! deprecated due to security concerns.
 
+use std::collections::HashMap;
+
+use busbar_sf_client::{ClientConfig, Placement, Response, SfHttpClient};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 use crate::credentials::SalesforceCredentials;
 use crate::error::{Error, ErrorKind, Result};
+
+fn token_error(error: OAuthErrorResponse) -> Error {
+    Error::new(ErrorKind::OAuth {
+        error: error.error,
+        description: error.error_description,
+    })
+}
+
+/// Reads a token endpoint reply: a [`TokenResponse`] on success, the OAuth
+/// error JSON as [`ErrorKind::OAuth`] otherwise.
+async fn read_token_response(response: Response) -> Result<TokenResponse> {
+    if !response.is_success() {
+        let error: OAuthErrorResponse = response.json().await?;
+        return Err(token_error(error));
+    }
+    Ok(response.json().await?)
+}
+
+/// Reads a revocation reply. A non-JSON failure is
+/// [`ErrorKind::Http`] naming the status.
+async fn read_revocation_response(response: Response) -> Result<()> {
+    if !response.is_success() {
+        // Salesforce may return non-JSON (HTML, empty body).
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        if let Ok(error) = serde_json::from_str::<OAuthErrorResponse>(&body) {
+            return Err(token_error(error));
+        }
+        return Err(Error::new(ErrorKind::Http(format!(
+            "Token revocation failed with status {status}"
+        ))));
+    }
+    Ok(())
+}
+
+/// The client the constructors without a client argument build.
+pub(crate) fn default_http_client() -> Result<SfHttpClient> {
+    Ok(SfHttpClient::new(ClientConfig::default())?)
+}
 
 /// OAuth 2.0 configuration for a connected app.
 ///
@@ -59,7 +101,6 @@ impl OAuthConfig {
     }
 
     /// Get the consumer secret (for internal use).
-    #[allow(dead_code)]
     pub(crate) fn consumer_secret(&self) -> Option<&str> {
         self.consumer_secret.as_deref()
     }
@@ -81,7 +122,9 @@ impl OAuthConfig {
 #[derive(Clone)]
 pub struct OAuthClient {
     config: OAuthConfig,
-    http_client: reqwest::Client,
+    /// Client supplied by the caller; the default client is built when a
+    /// request is sent without one.
+    http_client: Option<SfHttpClient>,
 }
 
 impl std::fmt::Debug for OAuthClient {
@@ -93,11 +136,29 @@ impl std::fmt::Debug for OAuthClient {
 }
 
 impl OAuthClient {
-    /// Create a new OAuth client.
+    /// Create a new OAuth client that sends with a default [`SfHttpClient`],
+    /// built when the first request is sent.
     pub fn new(config: OAuthConfig) -> Self {
         Self {
             config,
-            http_client: reqwest::Client::new(),
+            http_client: None,
+        }
+    }
+
+    /// Create a new OAuth client that sends every request through
+    /// `http_client`.
+    pub fn with_http_client(config: OAuthConfig, http_client: SfHttpClient) -> Self {
+        Self {
+            config,
+            http_client: Some(http_client),
+        }
+    }
+
+    /// The client requests are sent through.
+    fn http(&self) -> Result<SfHttpClient> {
+        match &self.http_client {
+            Some(client) => Ok(client.clone()),
+            None => default_http_client(),
         }
     }
 
@@ -115,27 +176,25 @@ impl OAuthClient {
         refresh_token: &str,
         login_url: &str,
     ) -> Result<TokenResponse> {
-        let mut params = vec![
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-            ("client_id", &self.config.consumer_key),
-        ];
+        let mut params = HashMap::from([
+            ("grant_type".to_string(), "refresh_token".to_string()),
+            ("refresh_token".to_string(), refresh_token.to_string()),
+            ("client_id".to_string(), self.config.consumer_key.clone()),
+        ]);
 
-        if let Some(ref secret) = self.config.consumer_secret {
-            params.push(("client_secret", secret));
+        if let Some(secret) = self.config.consumer_secret() {
+            params.insert("client_secret".to_string(), secret.to_string());
         }
 
-        let body = serde_urlencoded::to_string(params)?;
-
-        let response = self
-            .http_client
-            .post(format!("{}/services/oauth2/token", login_url))
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body)
-            .send()
+        let http = self.http()?;
+        let response = http
+            .send_once(
+                http.post(format!("{}/services/oauth2/token", login_url))
+                    .form(params),
+            )
             .await?;
 
-        self.handle_token_response(response).await
+        read_token_response(response).await
     }
 
     /// Validate an access token.
@@ -146,18 +205,17 @@ impl OAuthClient {
     pub async fn validate_token(&self, token: &str, login_url: &str) -> Result<TokenInfo> {
         // Use POST with token in body instead of GET with query param
         // This prevents the token from appearing in server logs
-        let form_data = [("access_token", token)];
-        let body = serde_urlencoded::to_string(form_data)?;
+        let form_data = HashMap::from([("access_token".to_string(), token.to_string())]);
 
-        let response = self
-            .http_client
-            .post(format!("{}/services/oauth2/tokeninfo", login_url))
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body)
-            .send()
+        let http = self.http()?;
+        let response = http
+            .send_once(
+                http.post(format!("{}/services/oauth2/tokeninfo", login_url))
+                    .form(form_data),
+            )
             .await?;
 
-        if !response.status().is_success() {
+        if !response.is_success() {
             return Err(Error::new(ErrorKind::TokenInvalid(
                 "Token validation failed".to_string(),
             )));
@@ -203,47 +261,42 @@ impl OAuthClient {
     /// The token parameter is not logged to prevent credential exposure.
     #[instrument(skip(self, token))]
     pub async fn revoke_token(&self, token: &str, login_url: &str) -> Result<()> {
-        let form_data = [("token", token)];
-        let body = serde_urlencoded::to_string(form_data)?;
+        let form_data = HashMap::from([("token".to_string(), token.to_string())]);
 
-        let response = self
-            .http_client
-            .post(format!("{}/services/oauth2/revoke", login_url))
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body)
-            .send()
+        let http = self.http()?;
+        let response = http
+            .send_once(
+                http.post(format!("{}/services/oauth2/revoke", login_url))
+                    .form(form_data),
+            )
             .await?;
 
-        if !response.status().is_success() {
-            // Try to parse error response; Salesforce may return non-JSON (HTML, empty body)
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            if let Ok(error) = serde_json::from_str::<OAuthErrorResponse>(&body) {
-                return Err(Error::new(ErrorKind::OAuth {
-                    error: error.error,
-                    description: error.error_description,
-                }));
-            }
-            return Err(Error::new(ErrorKind::Http(format!(
-                "Token revocation failed with status {status}"
-            ))));
-        }
-
-        Ok(())
+        read_revocation_response(response).await
     }
 
-    /// Handle a token response, checking for errors.
-    async fn handle_token_response(&self, response: reqwest::Response) -> Result<TokenResponse> {
-        if !response.status().is_success() {
-            let error: OAuthErrorResponse = response.json().await?;
-            return Err(Error::new(ErrorKind::OAuth {
-                error: error.error,
-                description: error.error_description,
-            }));
-        }
+    /// Revoke the access token that the client's transport holds.
+    ///
+    /// The request has an empty body and carries
+    /// [`Placement::RevocationForm`]; a service such as
+    /// [`Authorize`](busbar_sf_client::Authorize) in the transport writes
+    /// `token=<access token>` into the body just before sending, so the caller
+    /// never holds the token text. Revokes only that access token; the
+    /// refresh token stays valid. The reply is handled as in
+    /// [`revoke_token`](Self::revoke_token).
+    #[instrument(skip(self))]
+    pub async fn revoke_access(&self, instance_url: &str) -> Result<()> {
+        let http = self.http()?;
+        let response = http
+            .send_once(
+                http.post(format!(
+                    "{}/services/oauth2/revoke",
+                    instance_url.trim_end_matches('/')
+                ))
+                .credential(Placement::RevocationForm),
+            )
+            .await?;
 
-        let token: TokenResponse = response.json().await?;
-        Ok(token)
+        read_revocation_response(response).await
     }
 }
 
@@ -251,7 +304,7 @@ impl OAuthClient {
 #[derive(Clone)]
 pub struct WebFlowAuth {
     config: OAuthConfig,
-    http_client: reqwest::Client,
+    http_client: SfHttpClient,
 }
 
 impl std::fmt::Debug for WebFlowAuth {
@@ -265,6 +318,12 @@ impl std::fmt::Debug for WebFlowAuth {
 impl WebFlowAuth {
     /// Create a new web flow authenticator.
     pub fn new(config: OAuthConfig) -> Result<Self> {
+        Self::with_http_client(config, default_http_client()?)
+    }
+
+    /// Create a new web flow authenticator that sends every request through
+    /// `http_client`.
+    pub fn with_http_client(config: OAuthConfig, http_client: SfHttpClient) -> Result<Self> {
         if config.redirect_uri.is_none() {
             return Err(Error::new(ErrorKind::Config(
                 "redirect_uri is required for web flow".to_string(),
@@ -273,7 +332,7 @@ impl WebFlowAuth {
 
         Ok(Self {
             config,
-            http_client: reqwest::Client::new(),
+            http_client,
         })
     }
 
@@ -307,37 +366,27 @@ impl WebFlowAuth {
     pub async fn exchange_code(&self, code: &str, login_url: &str) -> Result<TokenResponse> {
         let redirect_uri = self.config.redirect_uri.as_ref().unwrap();
 
-        let mut params = vec![
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("client_id", &self.config.consumer_key),
-            ("redirect_uri", redirect_uri),
-        ];
+        let mut params = HashMap::from([
+            ("grant_type".to_string(), "authorization_code".to_string()),
+            ("code".to_string(), code.to_string()),
+            ("client_id".to_string(), self.config.consumer_key.clone()),
+            ("redirect_uri".to_string(), redirect_uri.clone()),
+        ]);
 
-        if let Some(ref secret) = self.config.consumer_secret {
-            params.push(("client_secret", secret));
+        if let Some(secret) = self.config.consumer_secret() {
+            params.insert("client_secret".to_string(), secret.to_string());
         }
-
-        let body = serde_urlencoded::to_string(params)?;
 
         let response = self
             .http_client
-            .post(format!("{}/services/oauth2/token", login_url))
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body)
-            .send()
+            .send_once(
+                self.http_client
+                    .post(format!("{}/services/oauth2/token", login_url))
+                    .form(params),
+            )
             .await?;
 
-        if !response.status().is_success() {
-            let error: OAuthErrorResponse = response.json().await?;
-            return Err(Error::new(ErrorKind::OAuth {
-                error: error.error,
-                description: error.error_description,
-            }));
-        }
-
-        let token: TokenResponse = response.json().await?;
-        Ok(token)
+        read_token_response(response).await
     }
 }
 
@@ -520,6 +569,197 @@ mod tests {
         assert!(!debug_output.contains("super_secret_access_token"));
         assert!(!debug_output.contains("super_secret_refresh_token"));
         assert!(!debug_output.contains("signature_value"));
+    }
+
+    mod supplied_client {
+        use busbar_sf_client::{AccessToken, Authorize};
+
+        use super::*;
+        use crate::test_transport::{client_over, form_fields, recording};
+
+        const LOGIN: &str = "https://login.example.com";
+        const TOKEN_JSON: &str = r#"{"access_token":"A1","refresh_token":"R1","instance_url":"https://example.my.salesforce.com"}"#;
+        const ERROR_JSON: &str =
+            r#"{"error":"invalid_grant","error_description":"expired access/refresh token"}"#;
+
+        fn field<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str> {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        }
+
+        #[tokio::test]
+        async fn refresh_token_posts_one_form_without_authorization() {
+            let (service, seen) = recording(200, TOKEN_JSON);
+            let client = OAuthClient::with_http_client(
+                OAuthConfig::new("client-1").with_secret("secret-1"),
+                client_over(service),
+            );
+
+            let token = client.refresh_token("refresh-1", LOGIN).await.unwrap();
+
+            assert_eq!(token.instance_url, "https://example.my.salesforce.com");
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].method(), http::Method::POST);
+            assert_eq!(
+                seen[0].uri().to_string(),
+                "https://login.example.com/services/oauth2/token"
+            );
+            assert!(!seen[0].headers().contains_key(http::header::AUTHORIZATION));
+            let fields = form_fields(&seen[0]);
+            assert_eq!(field(&fields, "grant_type"), Some("refresh_token"));
+            assert_eq!(field(&fields, "refresh_token"), Some("refresh-1"));
+            assert_eq!(field(&fields, "client_id"), Some("client-1"));
+            assert_eq!(field(&fields, "client_secret"), Some("secret-1"));
+        }
+
+        #[tokio::test]
+        async fn refresh_token_oauth_error_json_is_an_oauth_error() {
+            let (service, seen) = recording(400, ERROR_JSON);
+            let client =
+                OAuthClient::with_http_client(OAuthConfig::new("client-1"), client_over(service));
+
+            let err = client.refresh_token("refresh-1", LOGIN).await.unwrap_err();
+
+            assert!(
+                matches!(&err.kind, ErrorKind::OAuth { error, .. } if error == "invalid_grant"),
+                "{:?}",
+                err.kind
+            );
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn validate_token_failure_is_token_invalid() {
+            let (service, seen) = recording(400, "");
+            let client =
+                OAuthClient::with_http_client(OAuthConfig::new("client-1"), client_over(service));
+
+            let err = client.validate_token("tok", LOGIN).await.unwrap_err();
+
+            assert!(matches!(err.kind, ErrorKind::TokenInvalid(_)));
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(
+                seen[0].uri().to_string(),
+                "https://login.example.com/services/oauth2/tokeninfo"
+            );
+        }
+
+        #[tokio::test]
+        async fn revoke_token_sends_the_token_and_names_a_non_json_failure() {
+            let (service, seen) = recording(400, "<html>Bad Request</html>");
+            let client =
+                OAuthClient::with_http_client(OAuthConfig::new("client-1"), client_over(service));
+
+            let err = client.revoke_token("tok-1", LOGIN).await.unwrap_err();
+
+            assert!(matches!(&err.kind, ErrorKind::Http(message) if message.contains("400")));
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(
+                seen[0].uri().to_string(),
+                "https://login.example.com/services/oauth2/revoke"
+            );
+            assert_eq!(seen[0].body().as_ref(), b"token=tok-1");
+        }
+
+        #[tokio::test]
+        async fn revoke_access_through_authorize_sends_the_encoded_token() {
+            let original = "00D!x&y=z+w";
+            let (service, seen) = recording(200, "");
+            let authorize = Authorize::new(
+                service,
+                AccessToken::new(original),
+                "https://example.my.salesforce.com",
+            )
+            .unwrap();
+            let client = OAuthClient::with_http_client(
+                OAuthConfig::new("client-1"),
+                client_over_service(authorize),
+            );
+
+            client
+                .revoke_access("https://example.my.salesforce.com")
+                .await
+                .unwrap();
+
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(
+                seen[0].uri().to_string(),
+                "https://example.my.salesforce.com/services/oauth2/revoke"
+            );
+            assert_eq!(
+                seen[0].body().as_ref(),
+                serde_urlencoded::to_string([("token", original)])
+                    .unwrap()
+                    .as_bytes()
+            );
+            let fields = form_fields(&seen[0]);
+            assert_eq!(field(&fields, "token"), Some(original));
+            assert!(!seen[0].headers().contains_key(http::header::AUTHORIZATION));
+        }
+
+        #[tokio::test]
+        async fn revoke_access_without_authorize_carries_only_the_placement() {
+            let (service, seen) = recording(200, "");
+            let client =
+                OAuthClient::with_http_client(OAuthConfig::new("client-1"), client_over(service));
+
+            client
+                .revoke_access("https://example.my.salesforce.com")
+                .await
+                .unwrap();
+
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert!(seen[0].body().is_empty());
+            assert!(!seen[0].headers().contains_key(http::header::AUTHORIZATION));
+            assert_eq!(
+                seen[0].extensions().get::<Placement>(),
+                Some(&Placement::RevocationForm)
+            );
+        }
+
+        #[tokio::test]
+        async fn web_flow_exchange_code_sends_through_the_supplied_client() {
+            let (service, seen) = recording(200, TOKEN_JSON);
+            let auth = WebFlowAuth::with_http_client(
+                OAuthConfig::new("client-1").with_redirect_uri("https://app.example.com/cb"),
+                client_over(service),
+            )
+            .unwrap();
+
+            auth.exchange_code("code-1", LOGIN).await.unwrap();
+
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(
+                seen[0].uri().to_string(),
+                "https://login.example.com/services/oauth2/token"
+            );
+            let fields = form_fields(&seen[0]);
+            assert_eq!(field(&fields, "grant_type"), Some("authorization_code"));
+            assert_eq!(field(&fields, "code"), Some("code-1"));
+        }
+
+        fn client_over_service<S>(service: S) -> SfHttpClient
+        where
+            S: tower::Service<
+                    busbar_sf_client::HttpRequest,
+                    Response = busbar_sf_client::HttpResponse,
+                > + Clone
+                + Send
+                + Sync
+                + 'static,
+            S::Error: Into<busbar_sf_client::BoxError>,
+            S::Future: Send + 'static,
+        {
+            SfHttpClient::with_service(service, ClientConfig::default())
+        }
     }
 
     #[tokio::test]
