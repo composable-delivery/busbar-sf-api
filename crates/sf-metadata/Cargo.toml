@@ -14,7 +14,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = []
-typed = ["dep:busbar-sf-types", "dep:zip"]
+typed = ["dep:busbar-sf-types", "dep:zip", "dep:quick-xml"]
 
 [dependencies]
 busbar-sf-client.workspace = true
@@ -25,8 +25,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 base64.workspace = true
-busbar-sf-types = { version = "0.0.1", optional = true }
+# LOCAL ONLY: the unreleased clone of busbar-sf-types. Not for publication.
+busbar-sf-types = { path = "../../../sf-types-review/crates/sf-types", optional = true, features = ["deploy", "metadata_api"] }
 zip = { workspace = true, optional = true }
+quick-xml = { workspace = true, features = ["serialize"], optional = true }
 
 [dev-dependencies]
 wiremock.workspace = true

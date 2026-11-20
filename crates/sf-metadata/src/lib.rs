@@ -90,6 +90,8 @@ mod types;
 
 #[cfg(feature = "typed")]
 mod typed;
+#[cfg(feature = "typed")]
+pub mod typed_deploy;
 
 pub use client::MetadataClient;
 pub use deploy::{CancelDeployResult, ComponentFailure, DeployOptions, DeployResult, DeployStatus};

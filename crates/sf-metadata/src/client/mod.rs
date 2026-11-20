@@ -11,6 +11,8 @@ mod deploy;
 mod describe;
 mod list;
 mod retrieve;
+#[cfg(feature = "typed")]
+mod typed_deploy;
 mod xml_helpers;
 
 /// Salesforce Metadata API client.

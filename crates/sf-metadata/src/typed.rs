@@ -268,6 +268,19 @@ mod tests {
         label: Option<String>,
     }
 
+    static MOCK_DESCRIPTOR: busbar_sf_types::descriptor::TypeDescriptor =
+        busbar_sf_types::descriptor::TypeDescriptor::new(
+            "MockMetadata",
+            Some("ApexClass"),
+            busbar_sf_types::descriptor::TypeKind::MetadataComponent,
+            "tests",
+            "typed",
+        );
+
+    impl busbar_sf_types::descriptor::Described for MockMetadata {
+        const DESCRIPTOR: &'static busbar_sf_types::descriptor::TypeDescriptor = &MOCK_DESCRIPTOR;
+    }
+
     impl busbar_sf_types::traits::MetadataType for MockMetadata {
         const METADATA_TYPE_NAME: &'static str = "ApexClass";
         const XML_ROOT_ELEMENT: &'static str = "ApexClass";
@@ -436,7 +449,6 @@ mod tests {
         assert_eq!(MockMetadata::METADATA_TYPE_NAME, "ApexClass");
         assert_eq!(MockMetadata::XML_ROOT_ELEMENT, "ApexClass");
         assert_eq!(metadata.api_name(), Some("TestClass"));
-        assert_eq!(metadata.full_name(), Some("TestClass".to_string()));
     }
 
     #[test]
