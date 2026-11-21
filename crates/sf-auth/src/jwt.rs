@@ -5,12 +5,12 @@ use std::collections::HashMap;
 use busbar_sf_client::SfHttpClient;
 use chrono::{Duration, Utc};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tracing::debug;
 
 use crate::credentials::SalesforceCredentials;
-use crate::error::{Error, ErrorKind, Result};
-use crate::oauth::default_http_client;
+use crate::error::Result;
+use crate::oauth::{default_http_client, parse_error_response, parse_token_response};
 
 /// JWT Bearer authentication for server-to-server integration.
 ///
@@ -153,15 +153,14 @@ impl JwtAuth {
             )
             .await?;
 
-        if !response.is_success() {
-            let error: OAuthErrorResponse = response.json().await?;
-            return Err(Error::new(ErrorKind::OAuth {
-                error: error.error,
-                description: error.error_description,
-            }));
+        let status = response.status();
+        let success = response.is_success();
+        let body = response.text().await?;
+        if !success {
+            return Err(parse_error_response(status, &body));
         }
 
-        let token_response: JwtTokenResponse = response.json().await?;
+        let token_response = parse_token_response(&body)?;
 
         Ok(SalesforceCredentials::new(
             token_response.instance_url,
@@ -196,32 +195,10 @@ struct JwtClaims {
     iat: i64,
 }
 
-/// Token response from JWT authentication.
-#[derive(Debug, Deserialize)]
-struct JwtTokenResponse {
-    access_token: String,
-    instance_url: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    token_type: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    scope: Option<String>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    id: Option<String>,
-}
-
-/// OAuth error response.
-#[derive(Debug, Deserialize)]
-struct OAuthErrorResponse {
-    error: String,
-    error_description: String,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{Error, ErrorKind};
 
     // Note: Full JWT tests require a valid private key
     // These are basic structure tests
@@ -292,6 +269,144 @@ mod tests {
             "urn:ietf:params:oauth:grant-type:jwt-bearer".to_string()
         )));
         assert!(fields.iter().any(|(key, _)| key == "assertion"));
+    }
+
+    async fn authenticate_with(
+        key: &str,
+        status: u16,
+        body: &str,
+    ) -> Result<SalesforceCredentials> {
+        use crate::test_transport::{client_over, recording};
+
+        let body: &'static str = Box::leak(body.to_string().into_boxed_str());
+        let (service, _) = recording(status, body);
+        let auth = JwtAuth::with_http_client(
+            "consumer_key",
+            "user@example.com",
+            key,
+            client_over(service),
+        );
+        auth.authenticate("https://login.example.com").await
+    }
+
+    fn error_texts(err: &Error) -> Vec<String> {
+        let mut texts = vec![format!("{err:?}"), err.to_string()];
+        let mut source = std::error::Error::source(err);
+        while let Some(cause) = source {
+            texts.push(format!("{cause:?}"));
+            texts.push(cause.to_string());
+            source = cause.source();
+        }
+        texts
+    }
+
+    #[tokio::test]
+    async fn an_optional_member_of_the_wrong_type_does_not_lose_the_token() {
+        use crate::Credentials;
+
+        let key = generated_key();
+        for member in ["scope", "id", "token_type", "refresh_token"] {
+            for wrong in [
+                "12345",
+                r#"{"k":"MARKER-1"}"#,
+                r#"["MARKER-1"]"#,
+                "true",
+                "null",
+            ] {
+                let body = format!(
+                    r#"{{"access_token":"A1","instance_url":"https://example.my.salesforce.com","{member}":{wrong}}}"#
+                );
+                let creds = authenticate_with(&key, 200, &body)
+                    .await
+                    .unwrap_or_else(|err| panic!("{body}: {:?}", err.kind));
+                assert_eq!(creds.access_token(), "A1", "{body}");
+                assert_eq!(creds.instance_url(), "https://example.my.salesforce.com");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_malformed_success_reply_is_a_fixed_error_without_reply_text() {
+        let key = generated_key();
+        let cases = [
+            (
+                r#"{"instance_url":"https://x.example.com","note":"MARKER-1"}"#,
+                "access_token",
+            ),
+            (
+                r#"{"access_token":12345,"instance_url":"https://x.example.com"}"#,
+                "access_token",
+            ),
+            (
+                r#"{"access_token":{"k":"MARKER-1"},"instance_url":"https://x.example.com"}"#,
+                "access_token",
+            ),
+            (
+                r#"{"access_token":"","instance_url":"https://x.example.com"}"#,
+                "access_token",
+            ),
+            (
+                r#"{"access_token":"  ","instance_url":"https://x.example.com"}"#,
+                "access_token",
+            ),
+            (r#"{"access_token":"A1","note":"MARKER-1"}"#, "instance_url"),
+            (
+                r#"{"access_token":"A1","instance_url":12345}"#,
+                "instance_url",
+            ),
+            (r#"{"access_token":"A1","instance_url":""}"#, "instance_url"),
+            (r#"["MARKER-1"]"#, "JSON object"),
+            (r#"MARKER-1 not json"#, "JSON object"),
+        ];
+        for (body, names) in cases {
+            let err = authenticate_with(&key, 200, body).await.unwrap_err();
+            assert!(
+                matches!(&err.kind, ErrorKind::Json(message) if message.contains(names)),
+                "{body}: {:?}",
+                err.kind
+            );
+            assert!(err.source.is_none(), "{body}");
+            for text in error_texts(&err) {
+                assert!(!text.contains("MARKER-1"), "{body}: {text}");
+                assert!(!text.contains("12345"), "{body}: {text}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_well_formed_error_reply_produces_the_same_error() {
+        let key = generated_key();
+        let body =
+            r#"{"error":"invalid_grant","error_description":"expired access/refresh token"}"#;
+        let err = authenticate_with(&key, 400, body).await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "OAuth error: invalid_grant - expired access/refresh token"
+        );
+        assert!(err.source.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_malformed_error_reply_is_a_fixed_error_without_reply_text() {
+        let key = generated_key();
+        let cases = [
+            r#"{"error":12345}"#,
+            r#"{"error":"invalid_grant"}"#,
+            r#"{"error":"invalid_grant","error_description":12345}"#,
+            r#"{"error":{"k":"MARKER-1"},"error_description":"d"}"#,
+            r#"{"error":"MARKER-1 x","error_description":"d"}"#,
+            r#"["MARKER-1"]"#,
+            r#"MARKER-1 not json"#,
+            "",
+        ];
+        for body in cases {
+            let err = authenticate_with(&key, 400, body).await.unwrap_err();
+            assert!(err.source.is_none(), "{body}: {err:?}");
+            for text in error_texts(&err) {
+                assert!(!text.contains("MARKER-1"), "{body}: {text}");
+                assert!(!text.contains("12345"), "{body}: {text}");
+            }
+        }
     }
 
     #[test]

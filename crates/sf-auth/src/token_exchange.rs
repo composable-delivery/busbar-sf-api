@@ -88,10 +88,35 @@ pub struct TokenExchangeResponse {
 pub enum ReplyInstanceUrl {
     /// The member is missing or `null`.
     Absent,
-    /// The member is a string.
+    /// The member is a string. The text is whatever the reply held and is
+    /// not checked: the caller must compare it with the origin it sent the
+    /// request to before using it.
     Url(String),
     /// The member is present and is not a string or `null`.
     NotText,
+}
+
+impl ReplyInstanceUrl {
+    /// Returns the text when the reply held a string, and `None` otherwise.
+    ///
+    /// The text is not checked; see [`Url`](Self::Url).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use busbar_sf_auth::ReplyInstanceUrl;
+    ///
+    /// let url = ReplyInstanceUrl::Url("https://example.my.salesforce.com".to_string());
+    /// assert_eq!(url.as_str(), Some("https://example.my.salesforce.com"));
+    /// assert_eq!(ReplyInstanceUrl::Absent.as_str(), None);
+    /// assert_eq!(ReplyInstanceUrl::NotText.as_str(), None);
+    /// ```
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Url(url) => Some(url),
+            Self::Absent | Self::NotText => None,
+        }
+    }
 }
 
 impl std::fmt::Debug for TokenExchangeResponse {
@@ -158,10 +183,10 @@ const NO_ERROR_CODE: &str = "token_exchange_refused";
 
 /// The `error` code in `ErrorKind::OAuth` when the reply's `error` is not
 /// 1 to 64 characters of `[a-z0-9_]`.
-const UNRECOGNIZED_ERROR_CODE: &str = "unrecognized_error";
+pub(crate) const UNRECOGNIZED_ERROR_CODE: &str = "unrecognized_error";
 
 /// Whether `code` has the shape of an OAuth error code.
-fn is_error_code(code: &str) -> bool {
+pub(crate) fn is_error_code(code: &str) -> bool {
     (1..=64).contains(&code.len())
         && code
             .bytes()
@@ -355,6 +380,7 @@ fn read_success(
     let access_token = members
         .get("access_token")
         .and_then(serde_json::Value::as_str)
+        .filter(|token| !token.trim().is_empty())
         .ok_or_else(|| {
             Error::new(ErrorKind::Json(
                 "token exchange reply has no access_token string".to_string(),
@@ -520,6 +546,25 @@ mod tests {
     async fn success_without_access_token_is_a_json_error() {
         let (result, _, _) = exchange(200, r#"{"instance_url":"https://x.example.com"}"#).await;
         assert!(matches!(result.unwrap_err().kind, ErrorKind::Json(_)));
+    }
+
+    #[tokio::test]
+    async fn a_blank_access_token_is_read_as_missing() {
+        for body in [
+            r#"{"access_token":""}"#,
+            r#"{"access_token":"   "}"#,
+            r#"{"access_token":"\t\n","instance_url":"https://x.example.com"}"#,
+            r#"{"access_token":" "}"#,
+        ] {
+            let (result, _, _) = exchange(200, body).await;
+            let err = result.unwrap_err();
+            assert!(
+                matches!(&err.kind, ErrorKind::Json(message) if message.contains("access_token")),
+                "{body}: {:?}",
+                err.kind
+            );
+            assert!(err.source.is_none(), "{body}");
+        }
     }
 
     #[tokio::test]

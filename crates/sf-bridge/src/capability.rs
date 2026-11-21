@@ -48,8 +48,8 @@ impl HostCapability for SfBridge {
             bulk_client: self.bulk_client.clone(),
             #[cfg(feature = "tooling")]
             tooling_client: self.tooling_client.clone(),
-            #[cfg(feature = "rest")]
-            client: self.client.clone(),
+            instance_url: self.instance_url.clone(),
+            access_token: self.access_token.clone(),
             handle: self.handle.clone(),
         };
 

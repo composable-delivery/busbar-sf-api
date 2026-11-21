@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `busbar-sf-client`: `SfHttpClient::with_service` builds a client over a caller-supplied `tower` service, and `SfHttpClient::send_once` and `SalesforceClient::send_once` send a request once, without retry.
+- `busbar-sf-client`: `HttpRequest`, `HttpResponse`, `HttpService` and `BoxError` name the transport's types; `ReqwestService` is the default transport and `ReqwestService::without_redirects` one that follows no redirect.
+- `busbar-sf-client`: `RequestBuilder::credential` with `Placement` states where a request's credential goes, and `Authorize`, `AuthorizeLayer`, `AccessToken` and `AuthorizeError` apply it inside the transport.
+- `busbar-sf-client`: `SalesforceClient::with_http_client` builds a client over an `SfHttpClient`, and `Response::from_http` builds a response from an `HttpResponse`.
+- `busbar-sf-client`: the `reqwest` feature, on by default, gates the reqwest transport.
+- `busbar-sf-auth`: `OAuthClient::with_http_client`, `WebFlowAuth::with_http_client` and `JwtAuth::with_http_client` send every request through a caller-supplied client.
+- `busbar-sf-auth`: `OAuthClient::exchange_token` performs the OAuth 2.0 token exchange, with `SubjectToken`, `ClientId`, `HandlerName`, `TokenExchangeResponse`, `ReplyInstanceUrl`, `TokenExchangeRefusal`, `RefusalSource`, `TokenExchangeUnreadable` and `UnreadableBody`.
+- `busbar-sf-auth`: `ReplyInstanceUrl::as_str` returns the text of an instance URL the reply held.
+- `busbar-sf-auth`: `OAuthClient::revoke_access` revokes the access token held by the client's transport.
+- `busbar-sf-auth`: `SfdxAuthUrl` parses a `force://` auth URL.
+- `busbar-sf-metadata`: `MetadataClient::from_client` builds a client over a `SalesforceClient`, `MetadataClient::deploy_archive` and `MetadataClient::deploy_status` deploy a zip archive and poll it (`typed` feature), and `Error::http_status` returns the status of a non-2xx answer.
+- `busbar-sf-metadata`: the `typed_deploy` module builds and parses the deploy and `checkDeployStatus` messages (`typed` feature).
+
+### Changed
+
+- `busbar-sf-client`: the default API version is `68.0`, and `busbar-sf-metadata::DEFAULT_API_VERSION` re-exports it.
+- `busbar-sf-client`: `Response::into_inner` returns an `HttpResponse`.
+- `busbar-sf-client`: `RequestMethod` converts to `http::Method` with `From`.
+- `busbar-sf-client`: the reqwest transport follows no redirect to another origin.
+- `busbar-sf-auth`: a token reply that holds an `access_token` is read member by member in the refresh, web server and JWT bearer flows; an optional member of another type is read as absent.
+- `busbar-sf-auth`: an `access_token` or `instance_url` that is empty or only white space is an error in the refresh, web server and JWT bearer flows, and an empty `access_token` is an error in the token exchange.
+- `busbar-sf-auth`: the error for a refused token request has no source and holds no part of the reply other than an `error` code of the shape `[a-z0-9_]{1,64}` and the `error_description` text; any other code is `unrecognized_error`.
+- `busbar-sf-metadata`: `MetadataClient::from_parts` returns a `Result`, and the client sends through `busbar-sf-client`.
+
+### Removed
+
+- `busbar-sf-client`: `SalesforceClient::access_token`, `RequestBuilder::bearer_auth` and `RequestMethod::to_reqwest`.
+- `busbar-sf-metadata`: `MetadataClient::with_http_client` and `From<reqwest::Error>` for `Error`.
+
 ## [0.0.3] - 2026-02-01
 
 ### Architecture

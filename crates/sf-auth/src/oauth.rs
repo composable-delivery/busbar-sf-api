@@ -17,8 +17,8 @@ use tracing::instrument;
 use crate::credentials::SalesforceCredentials;
 use crate::error::{Error, ErrorKind, Result};
 use crate::token_exchange::{
-    read_exchange_response, token_endpoint, ClientId, HandlerName, SubjectToken,
-    TokenExchangeResponse,
+    is_error_code, read_exchange_response, token_endpoint, ClientId, HandlerName, SubjectToken,
+    TokenExchangeResponse, UNRECOGNIZED_ERROR_CODE,
 };
 
 /// The `grant_type` of a token exchange request.
@@ -34,24 +34,59 @@ fn token_error(error: OAuthErrorResponse) -> Error {
     })
 }
 
-/// Reads a token endpoint reply: a [`TokenResponse`] on success, the OAuth
-/// error JSON as [`ErrorKind::OAuth`] otherwise.
+/// Reads a token endpoint reply: a [`TokenResponse`] on success, an
+/// [`ErrorKind::OAuth`] built by [`parse_error_response`] otherwise.
 async fn read_token_response(response: Response) -> Result<TokenResponse> {
-    if !response.is_success() {
-        let error: OAuthErrorResponse = response.json().await?;
-        return Err(token_error(error));
-    }
+    let status = response.status();
+    let success = response.is_success();
     let body = response.text().await?;
+    if !success {
+        return Err(parse_error_response(status, &body));
+    }
     parse_token_response(&body)
+}
+
+/// Builds the error for a token endpoint reply whose status is not a success.
+///
+/// A body that is a JSON object becomes [`ErrorKind::OAuth`]. Its `error` is
+/// the reply's `error` member when that is text of the shape
+/// [`is_error_code`] accepts, and a fixed placeholder otherwise. Its
+/// description is the reply's `error_description` when that is text, and a
+/// fixed sentence naming the status otherwise. A body that is not a JSON
+/// object becomes [`ErrorKind::Http`] naming the status. No error has a source,
+/// and no message holds a part of the reply other than the two accepted
+/// members.
+pub(crate) fn parse_error_response(status: u16, body: &str) -> Error {
+    let Ok(serde_json::Value::Object(members)) = serde_json::from_str(body) else {
+        return Error::new(ErrorKind::Http(format!(
+            "token endpoint reply with status {status} is not a JSON object"
+        )));
+    };
+    let text = |name: &str| members.get(name).and_then(serde_json::Value::as_str);
+    let error = match text("error") {
+        Some(code) if is_error_code(code) => code,
+        _ => UNRECOGNIZED_ERROR_CODE,
+    };
+    let description = text("error_description")
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("token endpoint refused with status {status}"));
+    Error::new(ErrorKind::OAuth {
+        error: error.to_string(),
+        description,
+    })
 }
 
 /// Builds a [`TokenResponse`] from a successful reply.
 ///
-/// `access_token` and `instance_url` must be strings. Every other member is
-/// read as absent when it is missing or is not a string, so a reply that holds
-/// an access token is never turned into an error by an optional member. The
-/// error messages are fixed and hold no part of the reply.
-fn parse_token_response(body: &str) -> Result<TokenResponse> {
+/// `access_token` and `instance_url` are required: each must be text that is
+/// not empty or only white space, or the result is an error. The optional
+/// members are `refresh_token`, `id`, `token_type`, `scope`, `signature` and
+/// `issued_at`; each is read as absent when it is missing or is not a string,
+/// so none of them turns a reply into an error. A reply that holds an access
+/// token but no usable `instance_url` is an error from which the access token
+/// cannot be recovered. The error messages are fixed and hold no part of the
+/// reply.
+pub(crate) fn parse_token_response(body: &str) -> Result<TokenResponse> {
     let json_error = |message: &str| Error::new(ErrorKind::Json(message.to_string()));
     let Ok(serde_json::Value::Object(members)) = serde_json::from_str(body) else {
         return Err(json_error("token endpoint reply is not a JSON object"));
@@ -62,11 +97,12 @@ fn parse_token_response(body: &str) -> Result<TokenResponse> {
             .and_then(serde_json::Value::as_str)
             .map(str::to_string)
     };
+    let required = |name: &str| text(name).filter(|value| !value.trim().is_empty());
     Ok(TokenResponse {
-        access_token: text("access_token")
+        access_token: required("access_token")
             .ok_or_else(|| json_error("token endpoint reply has no access_token string"))?,
         refresh_token: text("refresh_token"),
-        instance_url: text("instance_url")
+        instance_url: required("instance_url")
             .ok_or_else(|| json_error("token endpoint reply has no instance_url string"))?,
         id: text("id"),
         token_type: text("token_type"),
@@ -308,13 +344,15 @@ impl OAuthClient {
     /// whether the body was not JSON or was JSON of another kind.
     ///
     /// Returns [`ErrorKind::Json`] with a fixed message when a successful
-    /// reply is a JSON object whose `access_token` is missing or is not a
-    /// string; neither accessor answers for it. Without the token, no session
-    /// the org may have opened can be revoked. Any other member, including an
-    /// `instance_url` that is not text
+    /// reply is a JSON object whose `access_token` is missing, is not a
+    /// string, or is empty or only white space; neither accessor answers for
+    /// it. Without the token, no session the org may have opened can be
+    /// revoked. Any other member, including an `instance_url` that is not text
     /// ([`ReplyInstanceUrl::NotText`](crate::ReplyInstanceUrl::NotText)), does
-    /// not make a reply with an `access_token` string an error, so the caller
-    /// always receives a token the org issued.
+    /// not make a reply with a usable `access_token` an error. A reply with a
+    /// success status that holds an `access_token` of text that is not blank is
+    /// returned with that token. A reply with any other status is a refusal
+    /// even when it holds an `access_token`.
     ///
     /// Returns [`ErrorKind::Http`] without either source when the request
     /// cannot be sent or when the body of a reply cannot be read. After a
@@ -564,7 +602,9 @@ impl WebFlowAuth {
 pub struct TokenResponse {
     /// Access token.
     pub access_token: String,
-    /// Refresh token (if requested).
+    /// Refresh token (if requested). A reply whose `refresh_token` is missing
+    /// or is not a string leaves this `None`, so the refresh token the caller
+    /// already holds is the one to keep.
     #[serde(default)]
     pub refresh_token: Option<String>,
     /// Instance URL.
@@ -936,6 +976,128 @@ mod tests {
                 for text in error_texts(&err) {
                     assert!(!text.contains("MARKER-1"), "{body}: {text}");
                     assert!(!text.contains("12345"), "{body}: {text}");
+                }
+            }
+        }
+
+        const BLANKS: [&str; 4] = [r#""""#, r#""   ""#, r#""\t\n""#, r#"" ""#];
+
+        async fn refresh_with_status(status: u16, body: String) -> Result<TokenResponse> {
+            let body: &'static str = Box::leak(body.into_boxed_str());
+            let (service, _) = recording(status, body);
+            let client =
+                OAuthClient::with_http_client(OAuthConfig::new("client-1"), client_over(service));
+            client.refresh_token("refresh-1", LOGIN).await
+        }
+
+        async fn web_with_status(status: u16, body: String) -> Result<TokenResponse> {
+            let body: &'static str = Box::leak(body.into_boxed_str());
+            let (service, _) = recording(status, body);
+            let auth = WebFlowAuth::with_http_client(
+                OAuthConfig::new("client-1").with_redirect_uri("https://app.example.com/cb"),
+                client_over(service),
+            )
+            .unwrap();
+            auth.exchange_code("code-1", LOGIN).await
+        }
+
+        #[tokio::test]
+        async fn a_well_formed_error_reply_produces_the_same_error() {
+            for result in [
+                refresh_with_status(400, ERROR_JSON.to_string()).await,
+                web_with_status(400, ERROR_JSON.to_string()).await,
+            ] {
+                let err = result.unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    "OAuth error: invalid_grant - expired access/refresh token"
+                );
+                assert!(
+                    matches!(
+                        &err.kind,
+                        ErrorKind::OAuth { error, description }
+                            if error == "invalid_grant"
+                                && description == "expired access/refresh token"
+                    ),
+                    "{:?}",
+                    err.kind
+                );
+                assert!(err.source.is_none());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_malformed_error_reply_is_a_fixed_error_without_reply_text() {
+            let cases = [
+                (r#"{"error":12345}"#, "unrecognized_error"),
+                (
+                    r#"{"error":12345,"error_description":"d"}"#,
+                    "unrecognized_error",
+                ),
+                (r#"{"error":"invalid_grant"}"#, "invalid_grant"),
+                (
+                    r#"{"error":"invalid_grant","error_description":12345}"#,
+                    "invalid_grant",
+                ),
+                (
+                    r#"{"error":{"k":"MARKER-1"},"error_description":"d"}"#,
+                    "unrecognized_error",
+                ),
+                (
+                    r#"{"error":"MARKER-1 x","error_description":"d"}"#,
+                    "unrecognized_error",
+                ),
+                (r#"{"error":null}"#, "unrecognized_error"),
+                (r#"{}"#, "unrecognized_error"),
+                (r#"["MARKER-1"]"#, ""),
+                (r#"MARKER-1 not json"#, ""),
+                ("", ""),
+            ];
+            for status in [400, 401, 500] {
+                for (body, code) in cases {
+                    for result in [
+                        refresh_with_status(status, body.to_string()).await,
+                        web_with_status(status, body.to_string()).await,
+                    ] {
+                        let err = result.unwrap_err();
+                        assert!(err.source.is_none(), "{body}: {err:?}");
+                        if !code.is_empty() {
+                            assert!(
+                                matches!(&err.kind, ErrorKind::OAuth { error, .. } if error == code),
+                                "{body}: {:?}",
+                                err.kind
+                            );
+                        }
+                        for text in error_texts(&err) {
+                            assert!(!text.contains("MARKER-1"), "{body}: {text}");
+                            assert!(!text.contains("12345"), "{body}: {text}");
+                        }
+                    }
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_blank_access_token_or_instance_url_is_read_as_missing() {
+            let valid_url = r#""https://example.my.salesforce.com""#;
+            for blank in BLANKS {
+                let bodies = [
+                    format!(r#"{{"access_token":{blank},"instance_url":{valid_url}}}"#),
+                    format!(r#"{{"access_token":"A1","instance_url":{blank}}}"#),
+                ];
+                for (body, names) in bodies.into_iter().zip(["access_token", "instance_url"]) {
+                    for result in [
+                        refresh_with_status(200, body.clone()).await,
+                        web_with_status(200, body.clone()).await,
+                    ] {
+                        let err = result.unwrap_err();
+                        assert!(
+                            matches!(&err.kind, ErrorKind::Json(message) if message.contains(names)),
+                            "{body}: {:?}",
+                            err.kind
+                        );
+                        assert!(err.source.is_none(), "{body}");
+                    }
                 }
             }
         }
