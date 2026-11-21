@@ -41,7 +41,39 @@ async fn read_token_response(response: Response) -> Result<TokenResponse> {
         let error: OAuthErrorResponse = response.json().await?;
         return Err(token_error(error));
     }
-    Ok(response.json().await?)
+    let body = response.text().await?;
+    parse_token_response(&body)
+}
+
+/// Builds a [`TokenResponse`] from a successful reply.
+///
+/// `access_token` and `instance_url` must be strings. Every other member is
+/// read as absent when it is missing or is not a string, so a reply that holds
+/// an access token is never turned into an error by an optional member. The
+/// error messages are fixed and hold no part of the reply.
+fn parse_token_response(body: &str) -> Result<TokenResponse> {
+    let json_error = |message: &str| Error::new(ErrorKind::Json(message.to_string()));
+    let Ok(serde_json::Value::Object(members)) = serde_json::from_str(body) else {
+        return Err(json_error("token endpoint reply is not a JSON object"));
+    };
+    let text = |name: &str| {
+        members
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    Ok(TokenResponse {
+        access_token: text("access_token")
+            .ok_or_else(|| json_error("token endpoint reply has no access_token string"))?,
+        refresh_token: text("refresh_token"),
+        instance_url: text("instance_url")
+            .ok_or_else(|| json_error("token endpoint reply has no instance_url string"))?,
+        id: text("id"),
+        token_type: text("token_type"),
+        scope: text("scope"),
+        signature: text("signature"),
+        issued_at: text("issued_at"),
+    })
 }
 
 /// Reads a revocation reply. A non-JSON failure is
@@ -763,6 +795,149 @@ mod tests {
                 err.kind
             );
             assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+
+        const OPTIONAL_MEMBERS: [&str; 6] = [
+            "refresh_token",
+            "id",
+            "token_type",
+            "scope",
+            "signature",
+            "issued_at",
+        ];
+        const WRONG_TYPES: [&str; 4] =
+            [r#"12345"#, r#"{"k":"MARKER-1"}"#, r#"["MARKER-1"]"#, "true"];
+
+        async fn refresh_with(body: String) -> Result<TokenResponse> {
+            let body: &'static str = Box::leak(body.into_boxed_str());
+            let (service, _) = recording(200, body);
+            let client =
+                OAuthClient::with_http_client(OAuthConfig::new("client-1"), client_over(service));
+            client.refresh_token("refresh-1", LOGIN).await
+        }
+
+        fn error_texts(err: &Error) -> Vec<String> {
+            let mut texts = vec![format!("{err:?}"), err.to_string()];
+            let mut source = std::error::Error::source(err);
+            while let Some(cause) = source {
+                texts.push(format!("{cause:?}"));
+                texts.push(cause.to_string());
+                source = cause.source();
+            }
+            texts
+        }
+
+        fn assert_members_absent(token: &TokenResponse, members: &[&str]) {
+            for member in members {
+                let value = match *member {
+                    "refresh_token" => &token.refresh_token,
+                    "id" => &token.id,
+                    "token_type" => &token.token_type,
+                    "scope" => &token.scope,
+                    "signature" => &token.signature,
+                    "issued_at" => &token.issued_at,
+                    other => panic!("{other}"),
+                };
+                assert_eq!(value, &None, "{member}");
+            }
+        }
+
+        #[tokio::test]
+        async fn an_optional_member_of_the_wrong_type_is_read_as_absent() {
+            for member in OPTIONAL_MEMBERS {
+                for wrong in WRONG_TYPES.into_iter().chain(["null"]) {
+                    let body = format!(
+                        r#"{{"access_token":"A1","instance_url":"https://example.my.salesforce.com","{member}":{wrong}}}"#
+                    );
+                    let token = refresh_with(body.clone())
+                        .await
+                        .unwrap_or_else(|err| panic!("{body}: {:?}", err.kind));
+                    assert_eq!(token.access_token, "A1", "{body}");
+                    assert_eq!(token.instance_url, "https://example.my.salesforce.com");
+                    assert_members_absent(&token, &[member]);
+                    let debug = format!("{token:?}");
+                    assert!(!debug.contains("MARKER-1"), "{debug}");
+                    assert!(!debug.contains("12345"), "{debug}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn every_optional_member_of_the_wrong_type_at_once_is_read_as_absent() {
+            for wrong in WRONG_TYPES {
+                let members: Vec<String> = OPTIONAL_MEMBERS
+                    .iter()
+                    .map(|member| format!(r#""{member}":{wrong}"#))
+                    .collect();
+                let body = format!(
+                    r#"{{"access_token":"A1","instance_url":"https://example.my.salesforce.com",{}}}"#,
+                    members.join(",")
+                );
+                let token = refresh_with(body.clone())
+                    .await
+                    .unwrap_or_else(|err| panic!("{body}: {:?}", err.kind));
+                assert_eq!(token.access_token, "A1");
+                assert_members_absent(&token, &OPTIONAL_MEMBERS);
+            }
+        }
+
+        #[tokio::test]
+        async fn optional_members_that_are_strings_are_still_read() {
+            let token = refresh_with(
+                r#"{"access_token":"A1","instance_url":"https://example.my.salesforce.com","refresh_token":"R1","id":"i","token_type":"Bearer","scope":"api","signature":"s","issued_at":"1"}"#
+                    .to_string(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(token.refresh_token.as_deref(), Some("R1"));
+            assert_eq!(token.id.as_deref(), Some("i"));
+            assert_eq!(token.token_type.as_deref(), Some("Bearer"));
+            assert_eq!(token.scope.as_deref(), Some("api"));
+            assert_eq!(token.signature.as_deref(), Some("s"));
+            assert_eq!(token.issued_at.as_deref(), Some("1"));
+        }
+
+        #[tokio::test]
+        async fn a_malformed_success_reply_is_a_fixed_error_without_reply_text() {
+            let cases = [
+                (
+                    r#"{"instance_url":"https://x.example.com","note":"MARKER-1"}"#,
+                    "access_token",
+                ),
+                (
+                    r#"{"access_token":12345,"instance_url":"https://x.example.com"}"#,
+                    "access_token",
+                ),
+                (
+                    r#"{"access_token":{"k":"MARKER-1"},"instance_url":"https://x.example.com"}"#,
+                    "access_token",
+                ),
+                (r#"{"access_token":"A1","note":"MARKER-1"}"#, "instance_url"),
+                (
+                    r#"{"access_token":"A1","instance_url":["MARKER-1"]}"#,
+                    "instance_url",
+                ),
+                (
+                    r#"{"access_token":"A1","instance_url":12345}"#,
+                    "instance_url",
+                ),
+                (r#"["MARKER-1"]"#, "JSON object"),
+                (r#"MARKER-1 not json"#, "JSON object"),
+                ("12345", "JSON object"),
+            ];
+            for (body, names) in cases {
+                let err = refresh_with(body.to_string()).await.unwrap_err();
+                assert!(
+                    matches!(&err.kind, ErrorKind::Json(message) if message.contains(names)),
+                    "{body}: {:?}",
+                    err.kind
+                );
+                assert!(err.source.is_none(), "{body}");
+                for text in error_texts(&err) {
+                    assert!(!text.contains("MARKER-1"), "{body}: {text}");
+                    assert!(!text.contains("12345"), "{body}: {text}");
+                }
+            }
         }
 
         #[tokio::test]
