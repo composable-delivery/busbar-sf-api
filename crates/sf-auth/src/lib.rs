@@ -46,6 +46,7 @@ mod sfdx_auth_url;
 mod storage;
 #[cfg(test)]
 mod test_transport;
+mod token_exchange;
 
 pub use credentials::{Credentials, SalesforceCredentials};
 pub use error::{Error, ErrorKind, Result};
@@ -53,6 +54,9 @@ pub use jwt::JwtAuth;
 pub use oauth::{OAuthClient, OAuthConfig, TokenInfo, TokenResponse, WebFlowAuth};
 pub use sfdx_auth_url::SfdxAuthUrl;
 pub use storage::{FileTokenStorage, TokenStorage};
+pub use token_exchange::{
+    ClientId, HandlerName, RefusalSource, SubjectToken, TokenExchangeRefusal, TokenExchangeResponse,
+};
 
 /// Default Salesforce login URL for production.
 pub const PRODUCTION_LOGIN_URL: &str = "https://login.salesforce.com";

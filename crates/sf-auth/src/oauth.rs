@@ -16,6 +16,15 @@ use tracing::instrument;
 
 use crate::credentials::SalesforceCredentials;
 use crate::error::{Error, ErrorKind, Result};
+use crate::token_exchange::{
+    read_exchange_response, ClientId, HandlerName, SubjectToken, TokenExchangeResponse,
+};
+
+/// The `grant_type` of a token exchange request.
+const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
+
+/// The `subject_token_type` of a JWT subject token.
+const JWT_SUBJECT_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:jwt";
 
 fn token_error(error: OAuthErrorResponse) -> Error {
     Error::new(ErrorKind::OAuth {
@@ -195,6 +204,88 @@ impl OAuthClient {
             .await?;
 
         read_token_response(response).await
+    }
+
+    /// Exchanges a JWT for an access token with Salesforce's OAuth 2.0 token
+    /// exchange flow.
+    ///
+    /// Sends one `POST` to `{instance_url}/services/oauth2/token` through the
+    /// client's transport and follows no redirect. The form carries
+    /// `grant_type`, `subject_token_type`, `subject_token`, `client_id` and
+    /// `token_handler`; it carries no client secret, scope or audience, and
+    /// the client's [`OAuthConfig`] is not read. The reply need not include a
+    /// refresh token or an instance URL.
+    ///
+    /// The subject token is not logged.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # use busbar_sf_auth::{
+    /// #     ClientId, HandlerName, OAuthClient, OAuthConfig, SubjectToken,
+    /// # };
+    /// # async fn example() -> Result<(), busbar_sf_auth::Error> {
+    /// let client = OAuthClient::new(OAuthConfig::new("unused"));
+    ///
+    /// let token = client
+    ///     .exchange_token(
+    ///         &SubjectToken::new("header.payload.signature"),
+    ///         &ClientId::new("consumer_key"),
+    ///         &HandlerName::new("Example_Handler"),
+    ///         "https://example.my.salesforce.com",
+    ///     )
+    ///     .await?;
+    /// println!("{:?}", token.instance_url);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ErrorKind::OAuth`] error when Salesforce answers with a
+    /// status other than a success and a JSON object. Its source is a
+    /// [`TokenExchangeRefusal`](crate::TokenExchangeRefusal), which [`Error::token_exchange_refusal`]
+    /// returns; it carries the status, the `error` code, and the text from
+    /// `custom_error`, `error_description` or `error`, in that order.
+    ///
+    /// Returns [`ErrorKind::Http`] naming the status when the reply is not a
+    /// JSON object, whatever the status. Returns [`ErrorKind::Json`] when a
+    /// successful reply has no `access_token`, and [`ErrorKind::Http`] when
+    /// the request cannot be sent.
+    #[instrument(skip(self, subject_token))]
+    pub async fn exchange_token(
+        &self,
+        subject_token: &SubjectToken,
+        client_id: &ClientId,
+        handler: &HandlerName,
+        instance_url: &str,
+    ) -> Result<TokenExchangeResponse> {
+        let params = HashMap::from([
+            ("grant_type".to_string(), TOKEN_EXCHANGE_GRANT.to_string()),
+            (
+                "subject_token_type".to_string(),
+                JWT_SUBJECT_TOKEN_TYPE.to_string(),
+            ),
+            (
+                "subject_token".to_string(),
+                subject_token.expose().to_string(),
+            ),
+            ("client_id".to_string(), client_id.as_str().to_string()),
+            ("token_handler".to_string(), handler.as_str().to_string()),
+        ]);
+
+        let http = self.http()?;
+        let response = http
+            .send_once(
+                http.post(format!(
+                    "{}/services/oauth2/token",
+                    instance_url.trim_end_matches('/')
+                ))
+                .form(params),
+            )
+            .await?;
+
+        read_exchange_response(response).await
     }
 
     /// Validate an access token.
