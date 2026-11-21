@@ -275,10 +275,20 @@ impl OAuthClient {
     /// [`Error::token_exchange_unreadable`] returns; it carries the status and
     /// whether the body was not JSON or was JSON of another kind.
     ///
-    /// Returns [`ErrorKind::Json`] when a successful reply is a JSON object
-    /// without `access_token`; neither accessor answers for it. Returns
-    /// [`ErrorKind::Http`] without either source when the request cannot be
-    /// sent.
+    /// Returns [`ErrorKind::Json`] with a fixed message when a successful
+    /// reply is a JSON object whose `access_token` is missing or is not a
+    /// string; neither accessor answers for it. Without the token, no session
+    /// the org may have opened can be revoked. Any other member, including an
+    /// `instance_url` that is not text
+    /// ([`ReplyInstanceUrl::NotText`](crate::ReplyInstanceUrl::NotText)), does
+    /// not make a reply with an `access_token` string an error, so the caller
+    /// always receives a token the org issued.
+    ///
+    /// Returns [`ErrorKind::Http`] without either source when the request
+    /// cannot be sent or when the body of a reply cannot be read. After a
+    /// success status, an unreadable body, a body that is not a JSON object
+    /// and a missing `access_token` are the cases in which the org may have
+    /// opened a session that this method cannot return a token for.
     #[instrument(skip_all)]
     pub async fn exchange_token(
         &self,
