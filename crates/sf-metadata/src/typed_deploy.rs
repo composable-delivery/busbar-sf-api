@@ -121,10 +121,10 @@ mod tests {
         assert!(result.success);
         assert_eq!(result.status, DeployStatus::Succeeded);
         assert!(result.check_only);
-        assert_eq!(result.number_components_deployed, 2.0);
-        assert_eq!(result.number_components_total, 2.0);
-        assert_eq!(result.number_tests_completed, 1.0);
-        assert_eq!(result.number_test_errors, 0.0);
+        assert_eq!(result.number_components_deployed, 2);
+        assert_eq!(result.number_components_total, 2);
+        assert_eq!(result.number_tests_completed, 1);
+        assert_eq!(result.number_test_errors, 0);
 
         let successes = &result.details.component_successes;
         assert_eq!(successes.len(), 3);
@@ -142,7 +142,7 @@ mod tests {
         let coverage = &tests.code_coverage[0];
         assert_eq!(coverage.name, "BusbarFixture");
         assert_eq!(coverage.locations_covered.len(), 2);
-        assert_eq!(coverage.num_locations_not_covered, 0.0);
+        assert_eq!(coverage.num_locations_not_covered, 0);
     }
 
     #[test]
@@ -151,14 +151,14 @@ mod tests {
         assert!(result.done);
         assert!(!result.success);
         assert_eq!(result.status, DeployStatus::Failed);
-        assert_eq!(result.number_component_errors, 1.0);
+        assert_eq!(result.number_component_errors, 1);
 
         let failures = &result.details.component_failures;
         assert_eq!(failures.len(), 1);
         let failure = &failures[0];
         assert_eq!(failure.file_name, "classes/BusbarBroken.cls");
-        assert_eq!(failure.line_number, Some(3.0));
-        assert_eq!(failure.column_number, Some(16.0));
+        assert_eq!(failure.line_number, Some(3));
+        assert_eq!(failure.column_number, Some(16));
         assert_eq!(failure.problem_type, Some(DeployProblemType::Error));
         assert_eq!(
             failure.problem.as_deref(),

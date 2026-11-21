@@ -94,9 +94,7 @@ impl MetadataClient {
             return Err(Error::new(ErrorKind::SoapFault(fault.to_string())));
         }
         if !success {
-            return Err(Error::new(ErrorKind::Http(format!(
-                "Metadata API returned HTTP status {status}"
-            ))));
+            return Err(Error::from_status(status));
         }
         Ok(text)
     }
@@ -294,6 +292,33 @@ mod tests {
         assert!(matches!(err.kind, ErrorKind::Http(_)), "{err:?}");
         assert!(err.to_string().contains("503"), "{err}");
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_http_status_is_a_number_on_a_non_2xx_reply_without_a_fault() {
+        let (client, _) = plain_client(503, "Service Unavailable");
+        let err = client
+            .check_deploy_status("0Af000000000001", false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.http_status(), Some(503));
+    }
+
+    #[tokio::test]
+    async fn test_http_status_is_absent_on_a_fault_and_on_an_unparsable_success() {
+        let (client, _) = plain_client(500, FAULT_BODY);
+        let fault = client
+            .check_deploy_status("0Af000000000001", false)
+            .await
+            .unwrap_err();
+        assert_eq!(fault.http_status(), None);
+
+        let (client, _) = plain_client(200, "not xml");
+        let unparsable = client
+            .check_deploy_status("0Af000000000001", false)
+            .await
+            .unwrap_err();
+        assert_eq!(unparsable.http_status(), None);
     }
 
     #[tokio::test]

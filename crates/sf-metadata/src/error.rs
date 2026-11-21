@@ -27,7 +27,29 @@ impl Error {
             source: Some(Box::new(source)),
         }
     }
+
+    /// Creates the error of a reply with the non-2xx HTTP `status` and no SOAP fault.
+    pub(crate) fn from_status(status: u16) -> Self {
+        Self::with_source(
+            ErrorKind::Http(format!("Metadata API returned HTTP status {status}")),
+            HttpStatus(status),
+        )
+    }
+
+    /// Returns the HTTP status of the reply, as a number, when the error is a non-2xx reply
+    /// that held no SOAP fault.
+    pub fn http_status(&self) -> Option<u16> {
+        self.source
+            .as_deref()
+            .and_then(|source| source.downcast_ref::<HttpStatus>())
+            .map(|status| status.0)
+    }
 }
+
+/// The HTTP status of a reply, held as the source of the error it caused.
+#[derive(Debug, thiserror::Error)]
+#[error("HTTP status {0}")]
+struct HttpStatus(u16);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ErrorKind {
