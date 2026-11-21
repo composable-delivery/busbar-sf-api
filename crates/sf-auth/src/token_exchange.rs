@@ -2,6 +2,7 @@
 
 use busbar_sf_client::Response;
 use serde::Deserialize;
+use url::Url;
 
 use crate::error::{Error, ErrorKind, Result};
 
@@ -66,6 +67,7 @@ impl HandlerName {
 /// Members other than the two below are ignored. [`Debug`] redacts
 /// `access_token`.
 #[derive(Clone, Deserialize)]
+#[non_exhaustive]
 pub struct TokenExchangeResponse {
     /// Access token.
     pub access_token: String,
@@ -85,6 +87,7 @@ impl std::fmt::Debug for TokenExchangeResponse {
 
 /// The member of a refusal reply that supplied its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum RefusalSource {
     /// `custom_error`, written by the Apex handler when it ran.
     CustomError,
@@ -110,12 +113,41 @@ impl RefusalSource {
 /// It is the [`source`](std::error::Error::source) of the [`Error`] whose
 /// kind is [`ErrorKind::OAuth`]; [`Error::token_exchange_refusal`] returns it.
 /// [`Display`](std::fmt::Display) prints the status and the name of the member
-/// that supplied the text, never the text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// that supplied the text, never the text. [`Debug`] prints the status, that
+/// member's name and the length of the text, never the text or the code.
+#[derive(Clone, PartialEq, Eq)]
 pub struct TokenExchangeRefusal {
     status: u16,
     error: Option<String>,
     text: Option<(RefusalSource, String)>,
+}
+
+impl std::fmt::Debug for TokenExchangeRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenExchangeRefusal")
+            .field("status", &self.status)
+            .field(
+                "text_source",
+                &self.text.as_ref().map(|(source, _)| source.member()),
+            )
+            .field("text_len", &self.text.as_ref().map(|(_, text)| text.len()))
+            .finish_non_exhaustive()
+    }
+}
+
+/// The `error` code in `ErrorKind::OAuth` when the reply has none.
+const NO_ERROR_CODE: &str = "token_exchange_refused";
+
+/// The `error` code in `ErrorKind::OAuth` when the reply's `error` is not
+/// 1 to 64 characters of `[a-z0-9_]`.
+const UNRECOGNIZED_ERROR_CODE: &str = "unrecognized_error";
+
+/// Whether `code` has the shape of an OAuth error code.
+fn is_error_code(code: &str) -> bool {
+    (1..=64).contains(&code.len())
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 impl TokenExchangeRefusal {
@@ -167,11 +199,13 @@ impl TokenExchangeRefusal {
             ),
             None => format!("token exchange refused with status {}", self.status),
         };
+        let error = match self.error.as_deref() {
+            None => NO_ERROR_CODE,
+            Some(code) if is_error_code(code) => code,
+            Some(_) => UNRECOGNIZED_ERROR_CODE,
+        };
         let kind = ErrorKind::OAuth {
-            error: self
-                .error
-                .clone()
-                .unwrap_or_else(|| "token_exchange_refused".to_string()),
+            error: error.to_string(),
             description,
         };
         Error::with_source(kind, self)
@@ -266,6 +300,63 @@ impl Error {
     }
 }
 
+/// Returns the token endpoint of the instance at `instance_url`.
+///
+/// The instance URL must be an `https` origin: a host, an optional port, no
+/// userinfo, no query, no fragment and no path other than `/`. The endpoint is
+/// built from the parsed origin, so what is sent is what was checked. The
+/// error message holds no part of the URL.
+pub(crate) fn token_endpoint(instance_url: &str) -> Result<String> {
+    let invalid = || {
+        Error::new(ErrorKind::InvalidInput(
+            "instance URL must be an https origin with no userinfo, path, query or fragment"
+                .to_string(),
+        ))
+    };
+    let url = Url::parse(instance_url).map_err(|_| invalid())?;
+    let is_origin = url.scheme() == "https"
+        && url.host_str().is_some_and(|host| !host.is_empty())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.path() == "/";
+    if !is_origin {
+        return Err(invalid());
+    }
+    Ok(format!(
+        "{}/services/oauth2/token",
+        url.origin().ascii_serialization()
+    ))
+}
+
+/// Reads the members of a successful reply.
+fn read_success(
+    members: &serde_json::Map<String, serde_json::Value>,
+) -> Result<TokenExchangeResponse> {
+    let access_token = members
+        .get("access_token")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            Error::new(ErrorKind::Json(
+                "token exchange reply has no access_token string".to_string(),
+            ))
+        })?;
+    let instance_url = match members.get("instance_url") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(url)) => Some(url.clone()),
+        Some(_) => {
+            return Err(Error::new(ErrorKind::Json(
+                "token exchange reply has an instance_url that is not a string".to_string(),
+            )))
+        }
+    };
+    Ok(TokenExchangeResponse {
+        access_token: access_token.to_string(),
+        instance_url,
+    })
+}
+
 /// Reads a token exchange reply: a [`TokenExchangeResponse`] on success, a
 /// [`TokenExchangeRefusal`] error for a JSON object that is not one, and
 /// [`TokenExchangeUnreadable`] error, of kind [`ErrorKind::Http`], for a body
@@ -294,7 +385,7 @@ pub(crate) async fn read_exchange_response(response: Response) -> Result<TokenEx
     if !success {
         return Err(TokenExchangeRefusal::from_members(status, &members).into_error());
     }
-    Ok(serde_json::from_value(serde_json::Value::Object(members))?)
+    read_success(&members)
 }
 
 #[cfg(test)]
@@ -578,20 +669,45 @@ mod tests {
         assert!(err.token_exchange_refusal().is_none());
     }
 
+    /// Every text the error and its source chain can print.
+    fn error_texts(err: &Error) -> Vec<String> {
+        let mut texts = vec![format!("{err:?}"), err.to_string()];
+        let mut source = std::error::Error::source(err);
+        while let Some(cause) = source {
+            texts.push(format!("{cause:?}"));
+            texts.push(cause.to_string());
+            source = cause.source();
+        }
+        texts
+    }
+
     #[tokio::test]
     async fn the_subject_token_appears_in_no_debug_or_display() {
-        let (ok, _, client) = exchange(200, r#"{"access_token":"A1"}"#).await;
-        let (err, _) = refusal(exchange(400, r#"{"error":"invalid_request"}"#).await.0);
+        // The mock replies carry the subject token, so each check below can fail.
+        const SUBJECT_IN_REPLY: &str = "eyJ.fake-subject.jwt";
+        assert_eq!(SUBJECT_IN_REPLY, SUBJECT);
+        let success = r#"{"access_token":"eyJ.fake-subject.jwt","echo":"eyJ.fake-subject.jwt"}"#;
+        let refusals = [
+            r#"{"custom_error":"eyJ.fake-subject.jwt"}"#,
+            r#"{"error_description":"eyJ.fake-subject.jwt"}"#,
+            r#"{"error":"eyJ.fake-subject.jwt"}"#,
+            r#"{"custom_error":"eyJ.fake-subject.jwt","error_description":"eyJ.fake-subject.jwt","error":"eyJ.fake-subject.jwt"}"#,
+        ];
+
+        let (ok, _, client) = exchange(200, success).await;
         let mut texts = vec![
             format!("{:?}", SubjectToken::new(SUBJECT)),
             format!("{:?}", ClientId::new("client-1")),
             format!("{:?}", HandlerName::new("Handler_1")),
             format!("{:?}", ok.unwrap()),
-            format!("{err:?}"),
-            err.to_string(),
             format!("{client:?}"),
         ];
-        texts.push(format!("{:?}", err.token_exchange_refusal()));
+        for body in refusals {
+            let (err, refusal) = refusal(exchange(400, body).await.0);
+            texts.extend(error_texts(&err));
+            texts.push(format!("{refusal:?}"));
+            texts.push(refusal.to_string());
+        }
         for text in texts {
             assert!(!text.contains(SUBJECT), "{text}");
         }
@@ -599,6 +715,244 @@ mod tests {
             format!("{:?}", SubjectToken::new(SUBJECT)),
             "SubjectToken([REDACTED])"
         );
+    }
+
+    #[tokio::test]
+    async fn no_reply_text_appears_in_any_debug_or_display_of_a_refusal() {
+        let bodies = [
+            r#"{"custom_error":"MARKER-1 eyJ.fake-subject.jwt"}"#,
+            r#"{"error_description":"MARKER-1 eyJ.fake-subject.jwt"}"#,
+            r#"{"error":"MARKER-1 eyJ.fake-subject.jwt"}"#,
+            r#"{"custom_error":"MARKER-1","error_description":"MARKER-1","error":"MARKER-1"}"#,
+        ];
+        for body in bodies {
+            let (err, refusal) = refusal(exchange(400, body).await.0);
+            let mut texts = error_texts(&err);
+            texts.push(format!("{refusal:?}"));
+            texts.push(refusal.to_string());
+            for text in texts {
+                assert!(!text.contains("MARKER-1"), "{body}: {text}");
+                assert!(!text.contains(SUBJECT), "{body}: {text}");
+            }
+            assert!(refusal.text().unwrap().1.contains("MARKER-1"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_debug_is_status_member_and_text_length() {
+        let (_, refusal) = refusal(
+            exchange(400, r#"{"custom_error":"abcde","error":"invalid_request"}"#)
+                .await
+                .0,
+        );
+        let debug = format!("{refusal:?}");
+        assert!(debug.contains("400"), "{debug}");
+        assert!(debug.contains("custom_error"), "{debug}");
+        assert!(debug.contains('5'), "{debug}");
+        assert!(!debug.contains("abcde"), "{debug}");
+        assert!(!debug.contains("invalid_request"), "{debug}");
+    }
+
+    #[tokio::test]
+    async fn the_kind_holds_the_error_code_only_when_it_has_the_shape_of_one() {
+        let long = format!(r#"{{"error":"{}"}}"#, "a".repeat(65));
+        let long: &'static str = Box::leak(long.into_boxed_str());
+        let cases: [(&'static str, &str); 6] = [
+            (r#"{"error":"invalid_grant"}"#, "invalid_grant"),
+            (r#"{"error":"Invalid-Grant"}"#, "unrecognized_error"),
+            (r#"{"error":"MARKER-1 x"}"#, "unrecognized_error"),
+            (r#"{"error":""}"#, "token_exchange_refused"),
+            (long, "unrecognized_error"),
+            (r#"{"custom_error":"why"}"#, "token_exchange_refused"),
+        ];
+        for (body, want) in cases {
+            let (err, refusal) = refusal(exchange(400, body).await.0);
+            assert!(
+                matches!(&err.kind, ErrorKind::OAuth { error, .. } if error == want),
+                "{body}: {:?}",
+                err.kind
+            );
+            if body.contains("MARKER-1") {
+                assert_eq!(refusal.error(), Some("MARKER-1 x"));
+            }
+        }
+        let sixty_four = format!(r#"{{"error":"{}"}}"#, "a".repeat(64));
+        let sixty_four: &'static str = Box::leak(sixty_four.into_boxed_str());
+        let (err, _) = refusal(exchange(400, sixty_four).await.0);
+        assert!(
+            matches!(&err.kind, ErrorKind::OAuth { error, .. } if error.len() == 64),
+            "{:?}",
+            err.kind
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reply_member_of_the_wrong_type_is_a_fixed_error_without_the_value() {
+        let bodies = [
+            r#"{"access_token":12345}"#,
+            r#"{"access_token":{"k":"MARKER-1"}}"#,
+            r#"{"access_token":["MARKER-1"]}"#,
+            r#"{"access_token":"A1","instance_url":12345}"#,
+            r#"{"access_token":"A1","instance_url":{"k":"MARKER-1"}}"#,
+            r#"{"access_token":"A1","instance_url":["MARKER-1"]}"#,
+        ];
+        for body in bodies {
+            let (result, seen, _) = exchange(200, body).await;
+            let err = result.unwrap_err();
+            assert!(matches!(err.kind, ErrorKind::Json(_)), "{body}");
+            assert!(err.source.is_none(), "{body}");
+            assert!(err.token_exchange_refusal().is_none());
+            for text in error_texts(&err) {
+                assert!(!text.contains("MARKER-1"), "{body}: {text}");
+                assert!(!text.contains("12345"), "{body}: {text}");
+            }
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_null_instance_url_is_absent() {
+        let (result, _, _) = exchange(200, r#"{"access_token":"A1","instance_url":null}"#).await;
+        assert_eq!(result.unwrap().instance_url, None);
+    }
+
+    #[tokio::test]
+    async fn a_429_and_a_503_lead_to_exactly_one_request() {
+        for (status, body) in [
+            (429, ""),
+            (503, ""),
+            (429, r#"{"error":"rate"}"#),
+            (503, "x"),
+        ] {
+            let (result, seen, _) = exchange(status, body).await;
+            assert!(result.is_err());
+            assert_eq!(seen.lock().unwrap().len(), 1, "{status} {body:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_instance_url_that_is_not_a_bare_https_origin_sends_nothing() {
+        let bad = [
+            "http://example.my.salesforce.com",
+            "http://127.0.0.1:8080",
+            "ftp://example.my.salesforce.com",
+            "example.my.salesforce.com",
+            "https://",
+            "https://user@example.my.salesforce.com",
+            "https://user:MARKER-1@example.my.salesforce.com",
+            "https://example.my.salesforce.com/path",
+            "https://example.my.salesforce.com/services",
+            "https://example.my.salesforce.com?MARKER-1=1",
+            "https://example.my.salesforce.com/?MARKER-1",
+            "https://example.my.salesforce.com?",
+            "https://example.my.salesforce.com#MARKER-1",
+            "https://example.my.salesforce.com/#",
+            "https://example.my.salesforce.com\\@MARKER-1.example.com",
+            "",
+        ];
+        for url in bad {
+            let (service, seen) = recording(200, r#"{"access_token":"A1"}"#);
+            let client =
+                OAuthClient::with_http_client(OAuthConfig::new("unused-key"), client_over(service));
+            let err = client
+                .exchange_token(
+                    &SubjectToken::new(SUBJECT),
+                    &ClientId::new("client-1"),
+                    &HandlerName::new("Handler_1"),
+                    url,
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err.kind, ErrorKind::InvalidInput(_)),
+                "{url}: {:?}",
+                err.kind
+            );
+            for text in error_texts(&err) {
+                assert!(!text.contains("MARKER-1"), "{url}: {text}");
+                assert!(!text.contains("example"), "{url}: {text}");
+                assert!(!text.contains(SUBJECT), "{url}: {text}");
+            }
+            assert!(seen.lock().unwrap().is_empty(), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_https_origin_with_a_port_or_a_trailing_slash_is_accepted() {
+        for (url, want) in [
+            (
+                "https://example.my.salesforce.com/",
+                "https://example.my.salesforce.com/services/oauth2/token",
+            ),
+            (
+                "https://example.my.salesforce.com:8443",
+                "https://example.my.salesforce.com:8443/services/oauth2/token",
+            ),
+        ] {
+            let (service, seen) = recording(200, r#"{"access_token":"A1"}"#);
+            let client =
+                OAuthClient::with_http_client(OAuthConfig::new("unused-key"), client_over(service));
+            client
+                .exchange_token(
+                    &SubjectToken::new(SUBJECT),
+                    &ClientId::new("client-1"),
+                    &HandlerName::new("Handler_1"),
+                    url,
+                )
+                .await
+                .unwrap();
+            assert_eq!(seen.lock().unwrap()[0].uri().to_string(), want);
+        }
+    }
+
+    /// The default client sends the form once, to the URL it was given, whatever
+    /// the reply. The mock server is plain HTTP, so these tests call the
+    /// method that sends to an already validated endpoint; the public method
+    /// accepts only `https`.
+    #[tokio::test]
+    async fn the_default_client_follows_no_redirect() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        for status in [307, 308] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/services/oauth2/token"))
+                .respond_with(
+                    ResponseTemplate::new(status).insert_header("Location", "/services/oauth2/end"),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(path("/services/oauth2/end"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_string(r#"{"access_token":"A1"}"#),
+                )
+                .mount(&server)
+                .await;
+
+            let client = OAuthClient::new(OAuthConfig::new("unused-key"));
+            let result = client
+                .send_token_exchange(
+                    &format!("{}/services/oauth2/token", server.uri()),
+                    &SubjectToken::new(SUBJECT),
+                    &ClientId::new("client-1"),
+                    &HandlerName::new("Handler_1"),
+                )
+                .await;
+
+            let err = result.unwrap_err();
+            assert_eq!(
+                err.token_exchange_unreadable().map(|u| u.status()),
+                Some(status),
+                "{:?}",
+                err.kind
+            );
+            assert_eq!(
+                server.received_requests().await.unwrap().len(),
+                1,
+                "{status}"
+            );
+        }
     }
 
     #[test]

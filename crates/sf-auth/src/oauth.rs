@@ -10,14 +10,15 @@
 
 use std::collections::HashMap;
 
-use busbar_sf_client::{ClientConfig, Placement, Response, SfHttpClient};
+use busbar_sf_client::{ClientConfig, Placement, ReqwestService, Response, SfHttpClient};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 use crate::credentials::SalesforceCredentials;
 use crate::error::{Error, ErrorKind, Result};
 use crate::token_exchange::{
-    read_exchange_response, ClientId, HandlerName, SubjectToken, TokenExchangeResponse,
+    read_exchange_response, token_endpoint, ClientId, HandlerName, SubjectToken,
+    TokenExchangeResponse,
 };
 
 /// The `grant_type` of a token exchange request.
@@ -171,6 +172,19 @@ impl OAuthClient {
         }
     }
 
+    /// The client the token exchange is sent through: the caller's, or one
+    /// whose transport follows no redirect.
+    fn exchange_http(&self) -> Result<SfHttpClient> {
+        match &self.http_client {
+            Some(client) => Ok(client.clone()),
+            None => {
+                let config = ClientConfig::default();
+                let service = ReqwestService::without_redirects(&config)?;
+                Ok(SfHttpClient::with_service(service, config))
+            }
+        }
+    }
+
     /// Get the OAuth config.
     pub fn config(&self) -> &OAuthConfig {
         &self.config
@@ -209,14 +223,21 @@ impl OAuthClient {
     /// Exchanges a JWT for an access token with Salesforce's OAuth 2.0 token
     /// exchange flow.
     ///
-    /// Sends one `POST` to `{instance_url}/services/oauth2/token` through the
-    /// client's transport and follows no redirect. The form carries
-    /// `grant_type`, `subject_token_type`, `subject_token`, `client_id` and
-    /// `token_handler`; it carries no client secret, scope or audience, and
-    /// the client's [`OAuthConfig`] is not read. The reply need not include a
-    /// refresh token or an instance URL.
+    /// Sends one `POST` to `{instance_url}/services/oauth2/token`. `instance_url`
+    /// must be an `https` origin: a host, an optional port, no userinfo, no
+    /// query, no fragment and no path other than `/`; nothing is sent for any
+    /// other value. The form carries `grant_type`, `subject_token_type`,
+    /// `subject_token`, `client_id` and `token_handler`; it carries no client
+    /// secret, scope or audience, and the client's [`OAuthConfig`] is not
+    /// read. The reply need not include a refresh token or an instance URL.
     ///
-    /// The subject token is not logged.
+    /// A client made with [`OAuthClient::new`] sends through a transport that
+    /// follows no redirect, so a redirect is returned as the reply. A client
+    /// made with [`OAuthClient::with_http_client`] sends through the caller's
+    /// transport, which decides: it must follow no redirect, or the form,
+    /// which carries the subject token, can be sent more than once.
+    ///
+    /// No argument is logged.
     ///
     /// # Example
     ///
@@ -258,13 +279,27 @@ impl OAuthClient {
     /// without `access_token`; neither accessor answers for it. Returns
     /// [`ErrorKind::Http`] without either source when the request cannot be
     /// sent.
-    #[instrument(skip(self, subject_token))]
+    #[instrument(skip_all)]
     pub async fn exchange_token(
         &self,
         subject_token: &SubjectToken,
         client_id: &ClientId,
         handler: &HandlerName,
         instance_url: &str,
+    ) -> Result<TokenExchangeResponse> {
+        let endpoint = token_endpoint(instance_url)?;
+        self.send_token_exchange(&endpoint, subject_token, client_id, handler)
+            .await
+    }
+
+    /// Sends the token exchange form to `endpoint`, which the caller has
+    /// validated.
+    pub(crate) async fn send_token_exchange(
+        &self,
+        endpoint: &str,
+        subject_token: &SubjectToken,
+        client_id: &ClientId,
+        handler: &HandlerName,
     ) -> Result<TokenExchangeResponse> {
         let params = HashMap::from([
             ("grant_type".to_string(), TOKEN_EXCHANGE_GRANT.to_string()),
@@ -280,16 +315,8 @@ impl OAuthClient {
             ("token_handler".to_string(), handler.as_str().to_string()),
         ]);
 
-        let http = self.http()?;
-        let response = http
-            .send_once(
-                http.post(format!(
-                    "{}/services/oauth2/token",
-                    instance_url.trim_end_matches('/')
-                ))
-                .form(params),
-            )
-            .await?;
+        let http = self.exchange_http()?;
+        let response = http.send_once(http.post(endpoint).form(params)).await?;
 
         read_exchange_response(response).await
     }

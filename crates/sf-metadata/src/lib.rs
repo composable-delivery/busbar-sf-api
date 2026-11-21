@@ -41,7 +41,7 @@
 //! ## Example
 //!
 //! ```rust,ignore
-//! use busbar_sf_metadata::{MetadataClient, DeployOptions};
+//! use busbar_sf_metadata::{MetadataClient, DeployOptions, DEFAULT_API_VERSION};
 //! use busbar_sf_auth::SalesforceCredentials;
 //! use std::time::Duration;
 //!
@@ -64,7 +64,7 @@
 //!     println!("Deploy status: {:?}", result.status);
 //!
 //!     // Retrieve metadata (with secure XML escaping)
-//!     let manifest = PackageManifest::new("68.0")
+//!     let manifest = PackageManifest::new(DEFAULT_API_VERSION)
 //!         .add_type("ApexClass", vec!["*".to_string()])
 //!         .add_type("ApexTrigger", vec!["*".to_string()]);
 //!     let retrieve_id = client.retrieve_unpackaged(&manifest).await?;
