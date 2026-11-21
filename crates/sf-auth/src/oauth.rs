@@ -248,10 +248,16 @@ impl OAuthClient {
     /// returns; it carries the status, the `error` code, and the text from
     /// `custom_error`, `error_description` or `error`, in that order.
     ///
-    /// Returns [`ErrorKind::Http`] naming the status when the reply is not a
-    /// JSON object, whatever the status. Returns [`ErrorKind::Json`] when a
-    /// successful reply has no `access_token`, and [`ErrorKind::Http`] when
-    /// the request cannot be sent.
+    /// Returns an [`ErrorKind::Http`] error naming the status when the reply
+    /// is not a JSON object, whatever the status. Its source is a
+    /// [`TokenExchangeUnreadable`](crate::TokenExchangeUnreadable), which
+    /// [`Error::token_exchange_unreadable`] returns; it carries the status and
+    /// whether the body was not JSON or was JSON of another kind.
+    ///
+    /// Returns [`ErrorKind::Json`] when a successful reply is a JSON object
+    /// without `access_token`; neither accessor answers for it. Returns
+    /// [`ErrorKind::Http`] without either source when the request cannot be
+    /// sent.
     #[instrument(skip(self, subject_token))]
     pub async fn exchange_token(
         &self,

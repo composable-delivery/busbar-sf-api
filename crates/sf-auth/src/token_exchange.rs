@@ -190,6 +190,65 @@ impl std::fmt::Display for TokenExchangeRefusal {
 
 impl std::error::Error for TokenExchangeRefusal {}
 
+/// What a token exchange reply body was, when it was not a JSON object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum UnreadableBody {
+    /// The body is not JSON, or is empty.
+    NotJson,
+    /// The body is JSON of another kind: an array, a string, a number, a
+    /// boolean or `null`.
+    NotAnObject,
+}
+
+/// A token exchange reply whose body is not a JSON object.
+///
+/// It is the [`source`](std::error::Error::source) of the [`Error`] whose
+/// kind is [`ErrorKind::Http`]; [`Error::token_exchange_unreadable`] returns
+/// it. [`Display`](std::fmt::Display) prints the status and which kind of
+/// body it was, never any of the body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenExchangeUnreadable {
+    status: u16,
+    body: UnreadableBody,
+}
+
+impl TokenExchangeUnreadable {
+    /// Returns the HTTP status of the reply.
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    /// Returns what the body was.
+    pub fn body(&self) -> UnreadableBody {
+        self.body
+    }
+
+    fn into_error(self) -> Error {
+        let kind = ErrorKind::Http(format!(
+            "Token exchange failed with status {}: reply is not a JSON object",
+            self.status
+        ));
+        Error::with_source(kind, self)
+    }
+}
+
+impl std::fmt::Display for TokenExchangeUnreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let body = match self.body {
+            UnreadableBody::NotJson => "not JSON",
+            UnreadableBody::NotAnObject => "JSON but not an object",
+        };
+        write!(
+            f,
+            "token exchange reply with status {} has a body that is {body}",
+            self.status
+        )
+    }
+}
+
+impl std::error::Error for TokenExchangeUnreadable {}
+
 impl Error {
     /// Returns the refusal of a token exchange, when this error is one.
     pub fn token_exchange_refusal(&self) -> Option<&TokenExchangeRefusal> {
@@ -197,20 +256,40 @@ impl Error {
             .as_deref()
             .and_then(|source| source.downcast_ref::<TokenExchangeRefusal>())
     }
+
+    /// Returns the description of a token exchange reply whose body is not a
+    /// JSON object, when this error is one.
+    pub fn token_exchange_unreadable(&self) -> Option<&TokenExchangeUnreadable> {
+        self.source
+            .as_deref()
+            .and_then(|source| source.downcast_ref::<TokenExchangeUnreadable>())
+    }
 }
 
 /// Reads a token exchange reply: a [`TokenExchangeResponse`] on success, a
 /// [`TokenExchangeRefusal`] error for a JSON object that is not one, and
-/// [`ErrorKind::Http`] naming the status for anything that is not a JSON
-/// object.
+/// [`TokenExchangeUnreadable`] error, of kind [`ErrorKind::Http`], for a body
+/// that is not a JSON object.
 pub(crate) async fn read_exchange_response(response: Response) -> Result<TokenExchangeResponse> {
     let status = response.status();
     let success = response.is_success();
     let body = response.text().await?;
-    let Ok(serde_json::Value::Object(members)) = serde_json::from_str(&body) else {
-        return Err(Error::new(ErrorKind::Http(format!(
-            "Token exchange failed with status {status}: reply is not a JSON object"
-        ))));
+    let members = match serde_json::from_str::<serde_json::Value>(&body) {
+        Ok(serde_json::Value::Object(members)) => members,
+        Ok(_) => {
+            return Err(TokenExchangeUnreadable {
+                status,
+                body: UnreadableBody::NotAnObject,
+            }
+            .into_error())
+        }
+        Err(_) => {
+            return Err(TokenExchangeUnreadable {
+                status,
+                body: UnreadableBody::NotJson,
+            }
+            .into_error())
+        }
     };
     if !success {
         return Err(TokenExchangeRefusal::from_members(status, &members).into_error());
@@ -433,6 +512,70 @@ mod tests {
             assert!(err.token_exchange_refusal().is_none());
             assert_eq!(seen.lock().unwrap().len(), 1, "{status} {body}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_reply_is_typed_with_its_status_and_body_kind() {
+        let cases: [(&'static str, UnreadableBody); 5] = [
+            ("<html>MARKER-1</html>", UnreadableBody::NotJson),
+            ("", UnreadableBody::NotJson),
+            (r#"["MARKER-1"]"#, UnreadableBody::NotAnObject),
+            (r#""MARKER-1""#, UnreadableBody::NotAnObject),
+            ("null", UnreadableBody::NotAnObject),
+        ];
+        for status in [400, 200] {
+            for (body, want) in cases {
+                let (result, seen, _) = exchange(status, body).await;
+                let err = result.unwrap_err();
+                let unreadable = err
+                    .token_exchange_unreadable()
+                    .unwrap_or_else(|| panic!("{status} {body:?}: {:?}", err.kind));
+                assert_eq!(unreadable.status(), status, "{body:?}");
+                assert_eq!(unreadable.body(), want, "{status} {body:?}");
+                assert!(err.token_exchange_refusal().is_none());
+                assert!(matches!(err.kind, ErrorKind::Http(_)));
+                assert_eq!(seen.lock().unwrap().len(), 1);
+
+                let mut texts = vec![
+                    format!("{err:?}"),
+                    err.to_string(),
+                    format!("{unreadable:?}"),
+                    unreadable.to_string(),
+                ];
+                let mut source = std::error::Error::source(&err);
+                while let Some(cause) = source {
+                    texts.push(format!("{cause:?} {cause}"));
+                    source = cause.source();
+                }
+                for text in texts {
+                    assert!(!text.contains("MARKER-1"), "{text}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_unreadable_display_is_a_fixed_sentence() {
+        let (result, _, _) = exchange(502, "bad gateway").await;
+        let err = result.unwrap_err();
+        assert_eq!(
+            err.token_exchange_unreadable().unwrap().to_string(),
+            "token exchange reply with status 502 has a body that is not JSON"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_object_is_not_unreadable() {
+        let (result, _, _) = exchange(400, r#"{"error":"invalid_request"}"#).await;
+        assert!(result.unwrap_err().token_exchange_unreadable().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_successful_object_without_access_token_is_neither() {
+        let (result, _, _) = exchange(200, r#"{"instance_url":"https://x.example.com"}"#).await;
+        let err = result.unwrap_err();
+        assert!(err.token_exchange_unreadable().is_none());
+        assert!(err.token_exchange_refusal().is_none());
     }
 
     #[tokio::test]

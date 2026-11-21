@@ -55,7 +55,8 @@ pub use oauth::{OAuthClient, OAuthConfig, TokenInfo, TokenResponse, WebFlowAuth}
 pub use sfdx_auth_url::SfdxAuthUrl;
 pub use storage::{FileTokenStorage, TokenStorage};
 pub use token_exchange::{
-    ClientId, HandlerName, RefusalSource, SubjectToken, TokenExchangeRefusal, TokenExchangeResponse,
+    ClientId, HandlerName, RefusalSource, SubjectToken, TokenExchangeRefusal,
+    TokenExchangeResponse, TokenExchangeUnreadable, UnreadableBody,
 };
 
 /// Default Salesforce login URL for production.
