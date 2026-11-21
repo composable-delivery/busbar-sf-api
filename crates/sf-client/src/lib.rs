@@ -53,7 +53,7 @@
 //!
 //!     // POST with body
 //!     let result: CreateResult = client
-//!         .post_json("/services/data/v62.0/sobjects/Account", &new_account)
+//!         .post_json("/services/data/v68.0/sobjects/Account", &new_account)
 //!         .await?;
 //!
 //!     Ok(())
@@ -91,7 +91,7 @@ pub use transport::ReqwestService;
 pub use types::MetadataComponentDependency;
 
 /// Default Salesforce API version
-pub const DEFAULT_API_VERSION: &str = "62.0";
+pub const DEFAULT_API_VERSION: &str = "68.0";
 
 /// User-Agent string for the client
 pub const USER_AGENT: &str = concat!("busbar-sf-api/", env!("CARGO_PKG_VERSION"));

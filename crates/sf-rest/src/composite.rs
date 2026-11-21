@@ -199,13 +199,13 @@ mod tests {
             subrequests: vec![
                 CompositeSubrequest {
                     method: "POST".to_string(),
-                    url: "/services/data/v62.0/sobjects/Account".to_string(),
+                    url: "/services/data/v68.0/sobjects/Account".to_string(),
                     reference_id: "NewAccount".to_string(),
                     body: Some(json!({"Name": "Test Corp"})),
                 },
                 CompositeSubrequest {
                     method: "GET".to_string(),
-                    url: "/services/data/v62.0/sobjects/Account/@{NewAccount.id}".to_string(),
+                    url: "/services/data/v68.0/sobjects/Account/@{NewAccount.id}".to_string(),
                     reference_id: "GetAccount".to_string(),
                     body: None,
                 },
@@ -234,7 +234,7 @@ mod tests {
             "compositeResponse": [
                 {
                     "body": {"id": "001xx000003Dgb2AAC", "success": true, "errors": []},
-                    "httpHeaders": {"Location": "/services/data/v62.0/sobjects/Account/001xx"},
+                    "httpHeaders": {"Location": "/services/data/v68.0/sobjects/Account/001xx"},
                     "httpStatusCode": 201,
                     "referenceId": "NewAccount"
                 },
@@ -259,7 +259,7 @@ mod tests {
         let request = CompositeBatchRequest {
             batch_requests: vec![CompositeBatchSubrequest {
                 method: "GET".to_string(),
-                url: "/services/data/v62.0/sobjects/Account/001xx".to_string(),
+                url: "/services/data/v68.0/sobjects/Account/001xx".to_string(),
                 rich_input: None,
                 binary_part_name: None,
                 binary_part_name_alias: None,
@@ -368,7 +368,7 @@ mod tests {
                 graph_id: "graph1".to_string(),
                 composite_request: vec![CompositeSubrequest {
                     method: "POST".to_string(),
-                    url: "/services/data/v62.0/sobjects/Account".to_string(),
+                    url: "/services/data/v68.0/sobjects/Account".to_string(),
                     reference_id: "Account1".to_string(),
                     body: Some(json!({"Name": "Test"})),
                 }],

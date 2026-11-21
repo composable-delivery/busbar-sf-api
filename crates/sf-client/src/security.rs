@@ -29,10 +29,10 @@
 //!
 //! // CORRECT
 //! let encoded_id = url::encode_param("001/test");
-//! let url = format!("/services/data/v62.0/sobjects/Account/{}", encoded_id);
+//! let url = format!("/services/data/v{}/sobjects/Account/{}", busbar_sf_client::DEFAULT_API_VERSION, encoded_id);
 //!
 //! // WRONG - NEVER do this with user input
-//! // let url = format!("/services/data/v62.0/sobjects/Account/{}", user_id);
+//! // let url = format!("/services/data/v{}/sobjects/Account/{}", busbar_sf_client::DEFAULT_API_VERSION, user_id);
 //! ```
 
 /// SOQL escaping utilities for injection prevention.

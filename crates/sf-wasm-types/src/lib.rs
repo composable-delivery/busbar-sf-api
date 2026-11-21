@@ -701,7 +701,7 @@ pub struct MetadataRetrieveRequest {
     /// For unpackaged retrieval: the metadata types to include.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<MetadataPackageType>,
-    /// API version for the package manifest (default: "62.0").
+    /// API version for the package manifest (default: "68.0").
     #[serde(default = "default_api_version")]
     pub api_version: String,
 }
@@ -716,7 +716,7 @@ pub struct MetadataPackageType {
 }
 
 fn default_api_version() -> String {
-    "65.0".to_string()
+    "68.0".to_string()
 }
 
 /// Response from a metadata retrieve request (async process ID).
@@ -2317,7 +2317,7 @@ mod tests {
         let req: MetadataRetrieveRequest = serde_json::from_value(json).unwrap();
         assert!(!req.is_packaged);
         assert!(req.types.is_empty());
-        assert_eq!(req.api_version, "65.0");
+        assert_eq!(req.api_version, "68.0");
     }
 
     #[test]

@@ -16,7 +16,7 @@ impl super::MetadataClient {
     /// ```rust,ignore
     /// use busbar_sf_metadata::{MetadataClient, PackageManifest};
     ///
-    /// let manifest = PackageManifest::new("62.0")
+    /// let manifest = PackageManifest::new("68.0")
     ///     .add_type("ApexClass", vec!["*".to_string()])
     ///     .add_type("ApexTrigger", vec!["*".to_string()]);
     ///
@@ -129,7 +129,7 @@ impl super::MetadataClient {
     /// use busbar_sf_metadata::{MetadataClient, PackageManifest};
     /// use std::time::Duration;
     ///
-    /// let manifest = PackageManifest::new("62.0")
+    /// let manifest = PackageManifest::new("68.0")
     ///     .add_type("ApexClass", vec!["*".to_string()]);
     ///
     /// let result = client.retrieve_unpackaged_and_wait(

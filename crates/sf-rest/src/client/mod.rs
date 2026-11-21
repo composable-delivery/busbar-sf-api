@@ -186,7 +186,7 @@ mod tests {
         let client = SalesforceRestClient::new("https://na1.salesforce.com", "token123").unwrap();
 
         assert_eq!(client.instance_url(), "https://na1.salesforce.com");
-        assert_eq!(client.api_version(), "62.0");
+        assert_eq!(client.api_version(), busbar_sf_client::DEFAULT_API_VERSION);
     }
 
     #[test]
@@ -232,8 +232,8 @@ mod tests {
                 "label": "Account",
                 "keyPrefix": "001",
                 "urls": {
-                    "sobject": "/services/data/v62.0/sobjects/Account",
-                    "describe": "/services/data/v62.0/sobjects/Account/describe"
+                    "sobject": "/services/data/v68.0/sobjects/Account",
+                    "describe": "/services/data/v68.0/sobjects/Account/describe"
                 },
                 "custom": false,
                 "createable": true,

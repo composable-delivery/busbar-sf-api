@@ -13,7 +13,7 @@ pub trait Credentials: Send + Sync {
     /// Get the access token.
     fn access_token(&self) -> &str;
 
-    /// Get the API version (e.g., "62.0").
+    /// Get the API version (e.g., "68.0").
     fn api_version(&self) -> &str;
 
     /// Returns true if the credentials appear to be valid (non-empty).
@@ -116,7 +116,7 @@ impl SalesforceCredentials {
     /// let creds = SalesforceCredentials::new(
     ///     "https://na1.salesforce.com",
     ///     "access_token",
-    ///     "62.0"
+    ///     busbar_sf_client::DEFAULT_API_VERSION
     /// ).with_refresh_token("refresh_token");
     ///
     /// // Revoke the entire session (refresh token + all access tokens)
@@ -155,7 +155,7 @@ impl SalesforceCredentials {
     /// - `SF_ACCESS_TOKEN` or `SALESFORCE_ACCESS_TOKEN`
     ///
     /// Optional:
-    /// - `SF_API_VERSION` or `SALESFORCE_API_VERSION` (default: "62.0")
+    /// - `SF_API_VERSION` or `SALESFORCE_API_VERSION` (default: "68.0")
     /// - `SF_REFRESH_TOKEN` or `SALESFORCE_REFRESH_TOKEN`
     pub fn from_env() -> Result<Self> {
         let instance_url = std::env::var("SF_INSTANCE_URL")

@@ -106,7 +106,7 @@ mod tests {
         let client = ToolingClient::new("https://na1.salesforce.com", "token123").unwrap();
 
         assert_eq!(client.instance_url(), "https://na1.salesforce.com");
-        assert_eq!(client.api_version(), "62.0");
+        assert_eq!(client.api_version(), busbar_sf_client::DEFAULT_API_VERSION);
     }
 
     #[test]

@@ -48,7 +48,7 @@ use crate::DEFAULT_API_VERSION;
 ///
 /// // POST with body and typed response
 /// let result: CreateResult = client
-///     .post_json("/services/data/v62.0/sobjects/Account", &account)
+///     .post_json("/services/data/v68.0/sobjects/Account", &account)
 ///     .await?;
 /// ```
 #[derive(Clone)]
@@ -105,7 +105,7 @@ impl SalesforceClient {
         }
     }
 
-    /// Set the API version (e.g., "62.0").
+    /// Set the API version (e.g., "68.0").
     pub fn with_api_version(mut self, version: impl Into<String>) -> Self {
         self.api_version = version.into();
         self
@@ -137,7 +137,7 @@ impl SalesforceClient {
 
     /// Build the REST API URL for a path.
     ///
-    /// Example: `rest_url("sobjects/Account")` -> `/services/data/v62.0/sobjects/Account`
+    /// Example: `rest_url("sobjects/Account")` -> `/services/data/v68.0/sobjects/Account`
     pub fn rest_url(&self, path: &str) -> String {
         let path = path.trim_start_matches('/');
         format!(
@@ -148,7 +148,7 @@ impl SalesforceClient {
 
     /// Build the Tooling API URL for a path.
     ///
-    /// Example: `tooling_url("sobjects/ApexClass")` -> `/services/data/v62.0/tooling/sobjects/ApexClass`
+    /// Example: `tooling_url("sobjects/ApexClass")` -> `/services/data/v68.0/tooling/sobjects/ApexClass`
     pub fn tooling_url(&self, path: &str) -> String {
         let path = path.trim_start_matches('/');
         format!(
@@ -463,19 +463,21 @@ mod tests {
         // REST API URL
         assert_eq!(
             client.rest_url("sobjects/Account"),
-            "https://na1.salesforce.com/services/data/v62.0/sobjects/Account"
+            format!(
+                "https://na1.salesforce.com/services/data/v{DEFAULT_API_VERSION}/sobjects/Account"
+            )
         );
 
         // Tooling API URL
         assert_eq!(
             client.tooling_url("sobjects/ApexClass"),
-            "https://na1.salesforce.com/services/data/v62.0/tooling/sobjects/ApexClass"
+            format!("https://na1.salesforce.com/services/data/v{DEFAULT_API_VERSION}/tooling/sobjects/ApexClass")
         );
 
         // Bulk API URL
         assert_eq!(
             client.bulk_url("ingest"),
-            "https://na1.salesforce.com/services/data/v62.0/jobs/ingest"
+            format!("https://na1.salesforce.com/services/data/v{DEFAULT_API_VERSION}/jobs/ingest")
         );
     }
 
@@ -503,7 +505,7 @@ mod tests {
         assert_eq!(client.instance_url(), "https://na1.salesforce.com");
         assert_eq!(
             client.rest_url("limits"),
-            "https://na1.salesforce.com/services/data/v62.0/limits"
+            format!("https://na1.salesforce.com/services/data/v{DEFAULT_API_VERSION}/limits")
         );
     }
 }

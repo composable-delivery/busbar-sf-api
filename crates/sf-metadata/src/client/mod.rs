@@ -239,7 +239,7 @@ mod tests {
         );
         assert_eq!(
             request.uri().to_string(),
-            "https://na1.salesforce.com/services/Soap/m/62.0"
+            format!("https://na1.salesforce.com/services/Soap/m/{DEFAULT_API_VERSION}")
         );
         assert_eq!(request.method(), http::Method::POST);
         assert_eq!(request.headers()["content-type"], "text/xml;charset=UTF-8");

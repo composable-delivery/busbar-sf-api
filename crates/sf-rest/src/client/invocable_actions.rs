@@ -248,8 +248,8 @@ mod tests {
         let mock_server = MockServer::start().await;
 
         let body = serde_json::json!({
-            "apex": "/services/data/v62.0/actions/custom/apex",
-            "flow": "/services/data/v62.0/actions/custom/flow"
+            "apex": "/services/data/v68.0/actions/custom/apex",
+            "flow": "/services/data/v68.0/actions/custom/flow"
         });
 
         Mock::given(method("GET"))

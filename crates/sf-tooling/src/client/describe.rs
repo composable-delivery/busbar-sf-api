@@ -206,10 +206,10 @@ mod tests {
 
         let mock_server = MockServer::start().await;
         let body = serde_json::json!({
-            "tooling": "/services/data/v62.0/tooling",
-            "query": "/services/data/v62.0/tooling/query",
-            "search": "/services/data/v62.0/tooling/search",
-            "sobjects": "/services/data/v62.0/tooling/sobjects"
+            "tooling": "/services/data/v68.0/tooling",
+            "query": "/services/data/v68.0/tooling/query",
+            "search": "/services/data/v68.0/tooling/search",
+            "sobjects": "/services/data/v68.0/tooling/sobjects"
         });
 
         Mock::given(method("GET"))

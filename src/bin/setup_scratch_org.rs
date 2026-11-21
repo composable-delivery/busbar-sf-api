@@ -9,7 +9,7 @@
 //! ```
 
 use busbar_sf_auth::{Credentials, SalesforceCredentials};
-use busbar_sf_metadata::{DeployOptions, MetadataClient};
+use busbar_sf_metadata::{DeployOptions, MetadataClient, DEFAULT_API_VERSION};
 use busbar_sf_rest::SalesforceRestClient;
 use std::io::Write;
 use std::time::Duration;
@@ -105,7 +105,8 @@ async fn deploy_test_metadata(creds: &SalesforceCredentials) {
 
         zip.start_file("package.xml", options).unwrap();
         zip.write_all(
-            br#"<?xml version="1.0" encoding="UTF-8"?>
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
 <Package xmlns="http://soap.sforce.com/2006/04/metadata">
     <types>
         <members>Account</members>
@@ -123,8 +124,10 @@ async fn deploy_test_metadata(creds: &SalesforceCredentials) {
         <members>Admin</members>
         <name>Profile</name>
     </types>
-    <version>62.0</version>
-</Package>"#,
+    <version>{DEFAULT_API_VERSION}</version>
+</Package>"#
+            )
+            .as_bytes(),
         )
         .unwrap();
 
@@ -258,14 +261,17 @@ async fn deploy_data_category_group(creds: &SalesforceCredentials) {
 
         zip.start_file("package.xml", options).unwrap();
         zip.write_all(
-            br#"<?xml version="1.0" encoding="UTF-8"?>
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
 <Package xmlns="http://soap.sforce.com/2006/04/metadata">
     <types>
         <members>BusbarIntTest_Categories</members>
         <name>DataCategoryGroup</name>
     </types>
-    <version>62.0</version>
-</Package>"#,
+    <version>{DEFAULT_API_VERSION}</version>
+</Package>"#
+            )
+            .as_bytes(),
         )
         .unwrap();
 

@@ -64,7 +64,7 @@
 //!     println!("Deploy status: {:?}", result.status);
 //!
 //!     // Retrieve metadata (with secure XML escaping)
-//!     let manifest = PackageManifest::new("62.0")
+//!     let manifest = PackageManifest::new("68.0")
 //!         .add_type("ApexClass", vec!["*".to_string()])
 //!         .add_type("ApexTrigger", vec!["*".to_string()]);
 //!     let retrieve_id = client.retrieve_unpackaged(&manifest).await?;

@@ -97,7 +97,7 @@ let query = format!("SELECT Id FROM Account WHERE Name = '{}'", name);
 let creds = SalesforceCredentials::new(
     "https://na1.salesforce.com",
     "super_secret_token",
-    "62.0"
+    "68.0"
 );
 
 println!("{:?}", creds);

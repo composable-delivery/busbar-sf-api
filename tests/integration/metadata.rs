@@ -2,7 +2,7 @@
 
 use super::common::get_credentials;
 use busbar_sf_auth::Credentials;
-use busbar_sf_metadata::{DeployOptions, DeployStatus, MetadataClient};
+use busbar_sf_metadata::{DeployOptions, DeployStatus, MetadataClient, DEFAULT_API_VERSION};
 use serde_json::json;
 use std::io::Write;
 use std::time::Duration;
@@ -117,10 +117,13 @@ fn create_test_package() -> Vec<u8> {
 
         zip.start_file("package.xml", options).unwrap();
         zip.write_all(
-            br#"<?xml version="1.0" encoding="UTF-8"?>
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
 <Package xmlns="http://soap.sforce.com/2006/04/metadata">
-    <version>62.0</version>
-</Package>"#,
+    <version>{DEFAULT_API_VERSION}</version>
+</Package>"#
+            )
+            .as_bytes(),
         )
         .unwrap();
         zip.finish().unwrap();
@@ -322,10 +325,13 @@ async fn delete_custom_label_via_deploy(client: &MetadataClient, label_name: &st
 
         zip.start_file("package.xml", options).unwrap();
         zip.write_all(
-            br#"<?xml version="1.0" encoding="UTF-8"?>
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
 <Package xmlns="http://soap.sforce.com/2006/04/metadata">
-    <version>62.0</version>
-</Package>"#,
+    <version>{DEFAULT_API_VERSION}</version>
+</Package>"#
+            )
+            .as_bytes(),
         )
         .unwrap();
 
@@ -339,7 +345,7 @@ async fn delete_custom_label_via_deploy(client: &MetadataClient, label_name: &st
         <members>{label_name}</members>
         <name>CustomLabel</name>
     </types>
-    <version>62.0</version>
+    <version>{DEFAULT_API_VERSION}</version>
 </Package>"#
             )
             .as_bytes(),

@@ -2,8 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Default Metadata API version.
-pub const DEFAULT_API_VERSION: &str = "62.0";
+pub use busbar_sf_client::DEFAULT_API_VERSION;
 
 /// Test level for deployments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

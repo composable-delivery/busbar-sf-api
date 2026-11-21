@@ -759,7 +759,7 @@ mod tests {
         let client = BulkApiClient::new("https://test.salesforce.com", "token123").unwrap();
 
         assert_eq!(client.instance_url(), "https://test.salesforce.com");
-        assert_eq!(client.api_version(), "62.0");
+        assert_eq!(client.api_version(), busbar_sf_client::DEFAULT_API_VERSION);
     }
 
     #[test]
@@ -784,8 +784,8 @@ mod tests {
     fn test_normalize_url_relative() {
         let client = BulkApiClient::new("https://na1.salesforce.com", "token").unwrap();
         assert_eq!(
-            client.normalize_url("/services/data/v62.0/jobs/query/750xx/results/1"),
-            "https://na1.salesforce.com/services/data/v62.0/jobs/query/750xx/results/1"
+            client.normalize_url("/services/data/v68.0/jobs/query/750xx/results/1"),
+            "https://na1.salesforce.com/services/data/v68.0/jobs/query/750xx/results/1"
         );
     }
 
@@ -794,9 +794,9 @@ mod tests {
         let client = BulkApiClient::new("https://na1.salesforce.com", "token").unwrap();
         assert_eq!(
             client.normalize_url(
-                "https://na1.salesforce.com/services/data/v62.0/jobs/query/750xx/results/1"
+                "https://na1.salesforce.com/services/data/v68.0/jobs/query/750xx/results/1"
             ),
-            "https://na1.salesforce.com/services/data/v62.0/jobs/query/750xx/results/1"
+            "https://na1.salesforce.com/services/data/v68.0/jobs/query/750xx/results/1"
         );
     }
 
@@ -804,8 +804,8 @@ mod tests {
     fn test_normalize_url_bare_path() {
         let client = BulkApiClient::new("https://na1.salesforce.com", "token").unwrap();
         assert_eq!(
-            client.normalize_url("services/data/v62.0/jobs/query/750xx/results/1"),
-            "https://na1.salesforce.com/services/data/v62.0/jobs/query/750xx/results/1"
+            client.normalize_url("services/data/v68.0/jobs/query/750xx/results/1"),
+            "https://na1.salesforce.com/services/data/v68.0/jobs/query/750xx/results/1"
         );
     }
 
@@ -818,8 +818,8 @@ mod tests {
 
         let response_body = serde_json::json!({
             "resultUrl": [
-                "/services/data/v62.0/jobs/query/750xx000000001/results/1",
-                "/services/data/v62.0/jobs/query/750xx000000001/results/2"
+                "/services/data/v68.0/jobs/query/750xx000000001/results/1",
+                "/services/data/v68.0/jobs/query/750xx000000001/results/2"
             ],
             "nextRecordsUrl": null
         });
@@ -852,7 +852,7 @@ mod tests {
 
         let response_body = serde_json::json!({
             "resultUrl": [
-                "/services/data/v62.0/jobs/query/750xx000000002/results/1"
+                "/services/data/v68.0/jobs/query/750xx000000002/results/1"
             ]
         });
 
@@ -883,8 +883,8 @@ mod tests {
         // Mock parallel results endpoint
         let response_body = serde_json::json!({
             "resultUrl": [
-                format!("{}/services/data/v62.0/jobs/query/750xx000000003/results/1", mock_server.uri()),
-                format!("{}/services/data/v62.0/jobs/query/750xx000000003/results/2", mock_server.uri())
+                format!("{}/services/data/v68.0/jobs/query/750xx000000003/results/1", mock_server.uri()),
+                format!("{}/services/data/v68.0/jobs/query/750xx000000003/results/2", mock_server.uri())
             ]
         });
 

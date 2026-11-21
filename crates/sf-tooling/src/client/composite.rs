@@ -22,7 +22,7 @@ impl super::ToolingClient {
     ///     subrequests: vec![
     ///         CompositeSubrequest {
     ///             method: "GET".to_string(),
-    ///             url: "/services/data/v62.0/tooling/sobjects/ApexClass/01p...".to_string(),
+    ///             url: "/services/data/v68.0/tooling/sobjects/ApexClass/01p...".to_string(),
     ///             reference_id: "refApexClass".to_string(),
     ///             body: None,
     ///         },
@@ -104,7 +104,7 @@ mod tests {
         let url = client.client.tooling_url("composite");
         assert_eq!(
             url,
-            "https://na1.salesforce.com/services/data/v62.0/tooling/composite"
+            "https://na1.salesforce.com/services/data/v68.0/tooling/composite"
         );
     }
 
@@ -115,7 +115,7 @@ mod tests {
         let url = client.client.tooling_url("composite/batch");
         assert_eq!(
             url,
-            "https://na1.salesforce.com/services/data/v62.0/tooling/composite/batch"
+            "https://na1.salesforce.com/services/data/v68.0/tooling/composite/batch"
         );
     }
 
@@ -128,7 +128,7 @@ mod tests {
             .tooling_url(&format!("composite/tree/{}", "ApexClass"));
         assert_eq!(
             url,
-            "https://na1.salesforce.com/services/data/v62.0/tooling/composite/tree/ApexClass"
+            "https://na1.salesforce.com/services/data/v68.0/tooling/composite/tree/ApexClass"
         );
     }
 }
