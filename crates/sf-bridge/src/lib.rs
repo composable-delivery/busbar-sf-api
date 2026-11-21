@@ -91,6 +91,8 @@ use std::sync::Arc;
 
 #[cfg(feature = "bulk")]
 use busbar_sf_bulk::BulkApiClient;
+#[cfg(feature = "rest")]
+use busbar_sf_client::SalesforceClient;
 #[cfg(feature = "metadata")]
 use busbar_sf_metadata::MetadataClient;
 #[cfg(feature = "rest")]
@@ -116,17 +118,18 @@ pub(crate) struct BridgeState {
     pub(crate) bulk_client: BulkApiClient,
     #[cfg(feature = "tooling")]
     pub(crate) tooling_client: ToolingClient,
-    pub(crate) instance_url: Arc<str>,
-    pub(crate) access_token: Arc<str>,
+    #[cfg(feature = "rest")]
+    pub(crate) client: SalesforceClient,
     pub(crate) handle: tokio::runtime::Handle,
 }
 
 impl BridgeState {
     /// Construct a fresh MetadataClient. MetadataClient is not Clone,
-    /// so we build one on-demand from stored credentials.
+    /// so we build one on-demand from the shared client, which sends
+    /// through the transport that holds the credential.
     #[cfg(feature = "metadata")]
     pub(crate) fn metadata_client(&self) -> MetadataClient {
-        MetadataClient::from_parts(&*self.instance_url, &*self.access_token)
+        MetadataClient::from_client(self.client.clone())
     }
 }
 
@@ -143,8 +146,8 @@ pub struct SfBridge {
     pub(crate) bulk_client: BulkApiClient,
     #[cfg(feature = "tooling")]
     pub(crate) tooling_client: ToolingClient,
-    pub(crate) instance_url: Arc<str>,
-    pub(crate) access_token: Arc<str>,
+    #[cfg(feature = "rest")]
+    pub(crate) client: SalesforceClient,
     pub(crate) handle: tokio::runtime::Handle,
 }
 
@@ -171,8 +174,7 @@ impl SfBridge {
         handle: tokio::runtime::Handle,
     ) -> Result<Self> {
         let inner = rest_client.inner();
-        let instance_url: Arc<str> = inner.instance_url().to_string().into();
-        let access_token: Arc<str> = inner.access_token().to_string().into();
+        let client = inner.clone();
 
         #[cfg(feature = "bulk")]
         let bulk_client = BulkApiClient::from_client(inner.clone());
@@ -187,8 +189,7 @@ impl SfBridge {
             bulk_client,
             #[cfg(feature = "tooling")]
             tooling_client,
-            instance_url,
-            access_token,
+            client,
             handle,
         })
     }
@@ -213,8 +214,8 @@ impl SfBridge {
         let bulk_client = self.bulk_client.clone();
         #[cfg(feature = "tooling")]
         let tooling_client = self.tooling_client.clone();
-        let instance_url = Arc::clone(&self.instance_url);
-        let access_token = Arc::clone(&self.access_token);
+        #[cfg(feature = "rest")]
+        let client = self.client.clone();
         let handle = self.handle.clone();
         let function = function.to_string();
 
@@ -228,8 +229,8 @@ impl SfBridge {
                 bulk_client,
                 #[cfg(feature = "tooling")]
                 tooling_client,
-                instance_url,
-                access_token,
+                #[cfg(feature = "rest")]
+                client,
                 handle,
             };
             let mut plugin = create_plugin(&wasm_bytes, state)?;
