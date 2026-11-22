@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `busbar-sf-auth`: an `access_token` or `instance_url` that is empty or only white space is an error in the refresh, web server and JWT bearer flows, and an empty `access_token` is an error in the token exchange.
 - `busbar-sf-auth`: the error for a refused token request has no source and holds no part of the reply other than an `error` code of the shape `[a-z0-9_]{1,64}` and the `error_description` text; any other code is `unrecognized_error`.
 - `busbar-sf-metadata`: `MetadataClient::from_parts` returns a `Result`, and the client sends through `busbar-sf-client`.
+- `busbar-sf-metadata`: the `quick-xml` dependency is 0.42.0, which fixes RUSTSEC-2026-0194 and RUSTSEC-2026-0195.
 
 ### Removed
 
