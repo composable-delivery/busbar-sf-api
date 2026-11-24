@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use busbar_sf_client::SfHttpClient;
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde::Serialize;
 use tracing::debug;
@@ -27,7 +27,7 @@ pub struct JwtAuth {
     /// Private key for signing the JWT (PEM format).
     private_key: Vec<u8>,
     /// Token expiration duration (default: 3 minutes).
-    expiration: Duration,
+    expiration: SignedDuration,
     /// Client supplied by the caller; the default client is built when
     /// authenticating without one.
     http_client: Option<SfHttpClient>,
@@ -61,7 +61,7 @@ impl JwtAuth {
             consumer_key: consumer_key.into(),
             username: username.into(),
             private_key: private_key.into(),
-            expiration: Duration::minutes(3),
+            expiration: SignedDuration::from_mins(3),
             http_client: None,
         }
     }
@@ -93,22 +93,22 @@ impl JwtAuth {
     }
 
     /// Set the JWT expiration duration.
-    pub fn with_expiration(mut self, expiration: Duration) -> Self {
+    pub fn with_expiration(mut self, expiration: SignedDuration) -> Self {
         self.expiration = expiration;
         self
     }
 
     /// Generate a signed JWT assertion.
     fn generate_assertion(&self, audience: &str) -> Result<String> {
-        let now = Utc::now();
-        let exp = now + self.expiration;
+        let iat = Timestamp::now().as_second();
+        let exp = iat.saturating_add(self.expiration.as_secs());
 
         let claims = JwtClaims {
             iss: self.consumer_key.clone(),
             sub: self.username.clone(),
             aud: audience.to_string(),
-            exp: exp.timestamp(),
-            iat: now.timestamp(),
+            exp,
+            iat,
         };
 
         let header = Header::new(Algorithm::RS256);
@@ -484,11 +484,43 @@ mod tests {
         assert_eq!(auth.username, "user@example.com");
     }
 
+    fn claims_of(assertion: &str) -> serde_json::Value {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let payload = assertion.split('.').nth(1).unwrap();
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn claims_hold_whole_seconds_and_the_default_lifetime() {
+        let auth = JwtAuth::new("key", "user", generated_key());
+        let claims = claims_of(
+            &auth
+                .generate_assertion("https://login.example.com")
+                .unwrap(),
+        );
+        let iat = claims["iat"].as_i64().unwrap();
+        let exp = claims["exp"].as_i64().unwrap();
+        assert_eq!(exp - iat, 180);
+        assert!(claims["iat"].is_i64() && claims["exp"].is_i64());
+        assert_eq!(claims["aud"], "https://login.example.com");
+    }
+
+    #[test]
+    fn claims_hold_the_chosen_lifetime() {
+        let auth = JwtAuth::new("key", "user", generated_key())
+            .with_expiration(SignedDuration::from_mins(5));
+        let claims = claims_of(&auth.generate_assertion("https://x").unwrap());
+        assert_eq!(
+            claims["exp"].as_i64().unwrap() - claims["iat"].as_i64().unwrap(),
+            300
+        );
+    }
+
     #[test]
     fn test_jwt_auth_with_expiration() {
-        let auth =
-            JwtAuth::new("key", "user", b"key".to_vec()).with_expiration(Duration::minutes(5));
+        let auth = JwtAuth::new("key", "user", b"key".to_vec())
+            .with_expiration(SignedDuration::from_mins(5));
 
-        assert_eq!(auth.expiration, Duration::minutes(5));
+        assert_eq!(auth.expiration, SignedDuration::from_mins(5));
     }
 }

@@ -46,7 +46,7 @@ async fn test_rest_composite_api() {
                 body: Some(serde_json::json!({
                     "Name": format!(
                         "Composite Test Account {}",
-                        chrono::Utc::now().timestamp_millis()
+                        jiff::Timestamp::now().as_millisecond()
                     )
                 })),
             },
@@ -96,13 +96,13 @@ async fn test_rest_batch_operations() {
 
     let test_accounts = vec![
         serde_json::json!({
-            "Name": format!("Batch Test 1 {}", chrono::Utc::now().timestamp_millis())
+            "Name": format!("Batch Test 1 {}", jiff::Timestamp::now().as_millisecond())
         }),
         serde_json::json!({
-            "Name": format!("Batch Test 2 {}", chrono::Utc::now().timestamp_millis())
+            "Name": format!("Batch Test 2 {}", jiff::Timestamp::now().as_millisecond())
         }),
         serde_json::json!({
-            "Name": format!("Batch Test 3 {}", chrono::Utc::now().timestamp_millis())
+            "Name": format!("Batch Test 3 {}", jiff::Timestamp::now().as_millisecond())
         }),
     ];
 
@@ -181,7 +181,7 @@ async fn test_rest_upsert_operation() {
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    let unique_id = format!("TEST-{}", chrono::Utc::now().timestamp_millis());
+    let unique_id = format!("TEST-{}", jiff::Timestamp::now().as_millisecond());
 
     // The external ID field value goes in the URL path, NOT in the body.
     // Including it in the body causes INVALID_FIELD error.
@@ -509,7 +509,7 @@ async fn test_type_safe_crud() {
 
     let account = TestAccount {
         id: None,
-        name: format!("Type Safe Test {}", chrono::Utc::now().timestamp_millis()),
+        name: format!("Type Safe Test {}", jiff::Timestamp::now().as_millisecond()),
         industry: Some("Technology".to_string()),
     };
 
@@ -754,7 +754,7 @@ async fn test_rest_composite_graph_api() {
                 url: format!("/services/data/v{}/sobjects/Account", creds.api_version()),
                 reference_id: "NewAccount".to_string(),
                 body: Some(serde_json::json!({
-                    "Name": format!("Graph Test Account {}", chrono::Utc::now().timestamp_millis())
+                    "Name": format!("Graph Test Account {}", jiff::Timestamp::now().as_millisecond())
                 })),
             }],
         }],
@@ -927,7 +927,7 @@ async fn test_quick_actions_invoke() {
     let account_id = client
         .create(
             "Account",
-            &serde_json::json!({"Name": format!("QA Test {}", chrono::Utc::now().timestamp_millis())}),
+            &serde_json::json!({"Name": format!("QA Test {}", jiff::Timestamp::now().as_millisecond())}),
         )
         .await
         .expect("Account creation should succeed");
@@ -1146,7 +1146,7 @@ async fn test_process_rules_trigger() {
     // Name must start with "BusbarIntTest_ProcessRule" to match the deployed workflow rule
     let test_name = format!(
         "BusbarIntTest_ProcessRule_{}",
-        chrono::Utc::now().timestamp_millis()
+        jiff::Timestamp::now().as_millisecond()
     );
     let account_id = client
         .create("Account", &serde_json::json!({"Name": test_name}))
@@ -1207,7 +1207,7 @@ async fn test_approvals_submit() {
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    let test_name = format!("Approval Test {}", chrono::Utc::now().timestamp_millis());
+    let test_name = format!("Approval Test {}", jiff::Timestamp::now().as_millisecond());
     let account_id = client
         .create("Account", &serde_json::json!({"Name": test_name}))
         .await
@@ -1705,7 +1705,7 @@ async fn test_get_deleted_records() {
         .expect("Failed to create REST client");
 
     // Create and delete a test account
-    let test_name = format!("Delete Test {}", chrono::Utc::now().timestamp_millis());
+    let test_name = format!("Delete Test {}", jiff::Timestamp::now().as_millisecond());
     let account_id = client
         .create("Account", &serde_json::json!({"Name": test_name}))
         .await
@@ -1720,9 +1720,9 @@ async fn test_get_deleted_records() {
 
     // Use a short window (5 minutes) — on new scratch orgs, the replication
     // date starts at org creation time, so "now - 1 day" is before the org existed.
-    let now = chrono::Utc::now();
-    let start = (now - chrono::Duration::minutes(5)).to_rfc3339();
-    let end = now.to_rfc3339();
+    let now = jiff::Timestamp::now();
+    let start = (now - jiff::SignedDuration::from_mins(5)).to_string();
+    let end = now.to_string();
 
     let result = client
         .get_deleted("Account", &start, &end)
@@ -1739,7 +1739,7 @@ async fn test_get_updated_records() {
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    let test_name = format!("Update Test {}", chrono::Utc::now().timestamp_millis());
+    let test_name = format!("Update Test {}", jiff::Timestamp::now().as_millisecond());
     let account_id = client
         .create("Account", &serde_json::json!({"Name": test_name}))
         .await
@@ -1758,9 +1758,9 @@ async fn test_get_updated_records() {
 
     // Use a short window (5 minutes) — on new scratch orgs, the replication
     // date starts at org creation time, so "now - 1 day" is before the org existed.
-    let now = chrono::Utc::now();
-    let start = (now - chrono::Duration::minutes(5)).to_rfc3339();
-    let end = now.to_rfc3339();
+    let now = jiff::Timestamp::now();
+    let start = (now - jiff::SignedDuration::from_mins(5)).to_string();
+    let end = now.to_string();
 
     let result = client
         .get_updated("Account", &start, &end)
@@ -1790,7 +1790,7 @@ async fn test_get_blob_content() {
         .create(
             "ContentVersion",
             &serde_json::json!({
-                "Title": format!("Test Blob {}", chrono::Utc::now().timestamp_millis()),
+                "Title": format!("Test Blob {}", jiff::Timestamp::now().as_millisecond()),
                 "PathOnClient": "test.txt",
                 "VersionData": base64_content,
             }),
@@ -1839,7 +1839,7 @@ async fn test_get_relationship_child() {
 
     let test_name = format!(
         "Relationship Test {}",
-        chrono::Utc::now().timestamp_millis()
+        jiff::Timestamp::now().as_millisecond()
     );
     let account_id = client
         .create("Account", &serde_json::json!({"Name": test_name}))
@@ -1874,7 +1874,7 @@ async fn test_get_relationship_parent() {
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    let test_name = format!("Parent Test {}", chrono::Utc::now().timestamp_millis());
+    let test_name = format!("Parent Test {}", jiff::Timestamp::now().as_millisecond());
     let account_id = client
         .create("Account", &serde_json::json!({"Name": test_name}))
         .await

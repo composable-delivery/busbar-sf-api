@@ -85,7 +85,7 @@ impl TokenStorage for FileTokenStorage {
         let path = self.token_path(key);
         let stored = StoredToken {
             token: token.clone(),
-            stored_at: chrono::Utc::now(),
+            stored_at: jiff::Timestamp::now(),
         };
 
         let json = serde_json::to_string_pretty(&stored)?;
@@ -154,7 +154,7 @@ impl TokenStorage for FileTokenStorage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredToken {
     token: TokenResponse,
-    stored_at: chrono::DateTime<chrono::Utc>,
+    stored_at: jiff::Timestamp,
 }
 
 /// Get the default token storage directory.
@@ -241,6 +241,33 @@ mod tests {
         assert_eq!(keys.len(), 2);
         assert!(keys.contains(&"org1".to_string()));
         assert!(keys.contains(&"org2".to_string()));
+    }
+
+    #[test]
+    fn stored_at_keeps_its_text_form() {
+        let whole = r#"{"token":{"access_token":"a","instance_url":"https://i"},"stored_at":"2024-05-06T07:08:09Z"}"#;
+        let stored: StoredToken = serde_json::from_str(whole).unwrap();
+        let text = serde_json::to_string(&stored).unwrap();
+        assert!(
+            text.contains(r#""stored_at":"2024-05-06T07:08:09Z""#),
+            "{text}"
+        );
+
+        let micros = r#"{"token":{"access_token":"a","instance_url":"https://i"},"stored_at":"2024-05-06T07:08:09.123456Z"}"#;
+        let stored: StoredToken = serde_json::from_str(micros).unwrap();
+        let text = serde_json::to_string(&stored).unwrap();
+        assert!(
+            text.contains(r#""stored_at":"2024-05-06T07:08:09.123456Z""#),
+            "{text}"
+        );
+
+        let offset = r#"{"token":{"access_token":"a","instance_url":"https://i"},"stored_at":"2024-05-06T09:08:09+02:00"}"#;
+        let stored: StoredToken = serde_json::from_str(offset).unwrap();
+        let text = serde_json::to_string(&stored).unwrap();
+        assert!(
+            text.contains(r#""stored_at":"2024-05-06T07:08:09Z""#),
+            "{text}"
+        );
     }
 
     #[test]

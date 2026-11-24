@@ -217,7 +217,7 @@ async fn test_bridge_crud_operations() {
         return;
     };
 
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = jiff::Timestamp::now().as_millisecond();
     let input = serde_json::json!({
         "name": format!("Bridge Test Account {}", timestamp)
     });
@@ -254,7 +254,7 @@ async fn test_bridge_upsert_operation() {
 
     // Note: This test may fail if the org doesn't have an ExternalId__c field on Account
     // For a robust test, we'd need to set up the custom field first
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = jiff::Timestamp::now().as_millisecond();
     let input = serde_json::json!({
         "external_field": "ExternalId__c",
         "external_value": format!("test-{}", timestamp),
@@ -291,7 +291,7 @@ async fn test_bridge_composite_operation() {
         return;
     };
 
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = jiff::Timestamp::now().as_millisecond();
     let input = serde_json::json!({
         "account_name": format!("Composite Test {}", timestamp)
     });
@@ -315,7 +315,7 @@ async fn test_bridge_composite_batch_operation() {
         return;
     };
 
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = jiff::Timestamp::now().as_millisecond();
     let input = serde_json::json!({
         "account_names": [
             format!("Batch Test 1 {}", timestamp),
@@ -342,7 +342,7 @@ async fn test_bridge_composite_tree_operation() {
         return;
     };
 
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = jiff::Timestamp::now().as_millisecond();
     let input = serde_json::json!({
         "account_name": format!("Tree Parent {}", timestamp),
         "contact_last_name": format!("TreeContact{}", timestamp)
@@ -371,7 +371,7 @@ async fn test_bridge_batch_operations() {
         return;
     };
 
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = jiff::Timestamp::now().as_millisecond();
     let input = serde_json::json!({
         "account_names": [
             format!("Batch 1 {}", timestamp),
@@ -660,13 +660,13 @@ async fn test_bridge_get_deleted() {
     // Use a short window (5 minutes) — on new scratch orgs, the replication
     // date starts at org creation time, so "now - 1 day" is before the org
     // existed and Salesforce rejects it. Matches tests/integration/rest.rs.
-    let now = chrono::Utc::now();
-    let start = now - chrono::Duration::minutes(5);
+    let now = jiff::Timestamp::now();
+    let start = now - jiff::SignedDuration::from_mins(5);
 
     let input = serde_json::json!({
         "sobject": "Account",
-        "start": start.to_rfc3339(),
-        "end": now.to_rfc3339()
+        "start": start.to_string(),
+        "end": now.to_string()
     });
 
     let result = call_test_function(&bridge, "test_get_deleted", &input).await;
@@ -691,13 +691,13 @@ async fn test_bridge_get_updated() {
     // Use a short window (5 minutes) — on new scratch orgs, the replication
     // date starts at org creation time, so "now - 1 day" is before the org
     // existed and Salesforce rejects it. Matches tests/integration/rest.rs.
-    let now = chrono::Utc::now();
-    let start = now - chrono::Duration::minutes(5);
+    let now = jiff::Timestamp::now();
+    let start = now - jiff::SignedDuration::from_mins(5);
 
     let input = serde_json::json!({
         "sobject": "Account",
-        "start": start.to_rfc3339(),
-        "end": now.to_rfc3339()
+        "start": start.to_string(),
+        "end": now.to_string()
     });
 
     let result = call_test_function(&bridge, "test_get_updated", &input).await;
@@ -764,7 +764,7 @@ async fn test_bridge_bulk_ingest() {
         return;
     };
 
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = jiff::Timestamp::now().as_millisecond();
     let input = serde_json::json!({
         "sobject": "Account",
         "operation": "insert",

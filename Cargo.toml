@@ -64,7 +64,7 @@ busbar-sf-bulk = { workspace = true, optional = true }
 busbar-sf-metadata = { workspace = true, optional = true }
 busbar-sf-tooling = { workspace = true, optional = true }
 tokio.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing-subscriber.workspace = true
@@ -126,7 +126,7 @@ url = "2.5"
 urlencoding = "2.1"
 base64 = "0.22"
 uuid = { version = "1.10", features = ["v4"] }
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "1.0", features = ["serde"] }
 bytes = "1.7"
 zeroize = "1.9"
 tempfile = "3.12"

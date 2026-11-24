@@ -23,7 +23,7 @@ tracing.workspace = true
 url.workspace = true
 urlencoding.workspace = true
 base64.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 dirs.workspace = true
 
 # JWT support

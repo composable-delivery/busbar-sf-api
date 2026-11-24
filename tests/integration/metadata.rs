@@ -246,7 +246,7 @@ async fn test_metadata_crud_custom_label_lifecycle() {
     let creds = get_credentials().await;
     let client = MetadataClient::new(&creds).expect("Failed to create Metadata client");
 
-    let label_name = format!("BusbarTest_{}", chrono::Utc::now().timestamp_millis());
+    let label_name = format!("BusbarTest_{}", jiff::Timestamp::now().as_millisecond());
 
     // Create
     let create_results = client
@@ -378,7 +378,7 @@ async fn test_metadata_upsert_custom_label() {
     let creds = get_credentials().await;
     let client = MetadataClient::new(&creds).expect("Failed to create Metadata client");
 
-    let label_name = format!("BusbarUpsert_{}", chrono::Utc::now().timestamp_millis());
+    let label_name = format!("BusbarUpsert_{}", jiff::Timestamp::now().as_millisecond());
 
     // Upsert (create)
     let upsert_results = client
@@ -425,7 +425,7 @@ async fn test_metadata_rename_custom_label() {
     let creds = get_credentials().await;
     let client = MetadataClient::new(&creds).expect("Failed to create Metadata client");
 
-    let ts = chrono::Utc::now().timestamp_millis();
+    let ts = jiff::Timestamp::now().as_millisecond();
     let old_name = format!("BusbarRenOld_{}", ts);
     let new_name = format!("BusbarRenNew_{}", ts);
 
@@ -465,7 +465,7 @@ async fn test_metadata_create_multiple_labels() {
     let creds = get_credentials().await;
     let client = MetadataClient::new(&creds).expect("Failed to create Metadata client");
 
-    let ts = chrono::Utc::now().timestamp_millis();
+    let ts = jiff::Timestamp::now().as_millisecond();
     let names: Vec<String> = (0..3)
         .map(|i| format!("BusbarMulti_{}_{}", ts, i))
         .collect();
@@ -549,7 +549,7 @@ async fn test_metadata_create_with_xml_escaping() {
     let creds = get_credentials().await;
     let client = MetadataClient::new(&creds).expect("Failed to create Metadata client");
 
-    let label_name = format!("BusbarEsc_{}", chrono::Utc::now().timestamp_millis());
+    let label_name = format!("BusbarEsc_{}", jiff::Timestamp::now().as_millisecond());
 
     let create_results = client
         .create_metadata(

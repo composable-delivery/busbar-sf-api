@@ -24,7 +24,6 @@ serde_json.workspace = true
 csv.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-chrono.workspace = true
 bytes.workspace = true
 urlencoding.workspace = true
 
