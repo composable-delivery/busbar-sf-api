@@ -10,7 +10,7 @@ use tracing::debug;
 
 use crate::credentials::SalesforceCredentials;
 use crate::error::Result;
-use crate::oauth::{default_http_client, parse_error_response, parse_token_response};
+use crate::oauth::{default_http_client, read_token_reply};
 
 /// JWT Bearer authentication for server-to-server integration.
 ///
@@ -153,14 +153,7 @@ impl JwtAuth {
             )
             .await?;
 
-        let status = response.status();
-        let success = response.is_success();
-        let body = response.text().await?;
-        if !success {
-            return Err(parse_error_response(status, &body));
-        }
-
-        let token_response = parse_token_response(&body)?;
+        let token_response = read_token_reply(&client, response, login_url).await?;
 
         Ok(SalesforceCredentials::new(
             token_response.instance_url,
@@ -370,6 +363,76 @@ mod tests {
                 assert!(!text.contains("MARKER-1"), "{body}: {text}");
                 assert!(!text.contains("12345"), "{body}: {text}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_token_without_a_usable_instance_url_is_revoked_before_the_error() {
+        use crate::test_transport::{client_over, sequence};
+
+        let key = generated_key();
+        for body in [
+            r#"{"access_token":"A1","note":"MARKER-1"}"#,
+            r#"{"access_token":"A1","instance_url":""}"#,
+            r#"{"access_token":"A1","instance_url":12345}"#,
+        ] {
+            let (service, seen) = sequence(vec![(200, body), (200, "")]);
+            let auth = JwtAuth::with_http_client(
+                "consumer_key",
+                "user@example.com",
+                key.as_str(),
+                client_over(service),
+            );
+            let err = auth
+                .authenticate("https://login.example.com")
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err.kind, ErrorKind::Json(message) if message.contains("instance_url")),
+                "{body}: {:?}",
+                err.kind
+            );
+            for text in error_texts(&err) {
+                assert!(!text.contains("A1"), "{body}: {text}");
+                assert!(!text.contains("MARKER-1"), "{body}: {text}");
+            }
+            let seen = seen.lock().unwrap();
+            let uris: Vec<String> = seen.iter().map(|r| r.uri().to_string()).collect();
+            assert_eq!(
+                uris,
+                [
+                    "https://login.example.com/services/oauth2/token",
+                    "https://login.example.com/services/oauth2/revoke"
+                ],
+                "{body}"
+            );
+            assert_eq!(seen[1].body().as_ref(), b"token=A1", "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_with_no_token_sends_no_revocation() {
+        use crate::test_transport::{client_over, sequence};
+
+        let key = generated_key();
+        for body in [
+            r#"{"instance_url":"https://x.example.com"}"#,
+            r#"{"access_token":"  ","instance_url":"https://x.example.com"}"#,
+            r#"{"access_token":"\t","instance_url":""}"#,
+            r#"{"access_token":12345}"#,
+        ] {
+            let (service, seen) = sequence(vec![(200, body)]);
+            let auth = JwtAuth::with_http_client(
+                "consumer_key",
+                "user@example.com",
+                key.as_str(),
+                client_over(service),
+            );
+            assert!(auth
+                .authenticate("https://login.example.com")
+                .await
+                .is_err());
+            assert_eq!(seen.lock().unwrap().len(), 1, "{body}");
         }
     }
 

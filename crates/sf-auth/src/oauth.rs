@@ -36,14 +36,62 @@ fn token_error(error: OAuthErrorResponse) -> Error {
 
 /// Reads a token endpoint reply: a [`TokenResponse`] on success, an
 /// [`ErrorKind::OAuth`] built by [`parse_error_response`] otherwise.
-async fn read_token_response(response: Response) -> Result<TokenResponse> {
+///
+/// A success reply that holds an access token but cannot become a
+/// [`TokenResponse`] leaves a token the caller can never receive, so the
+/// token is revoked at `login_url` before the error is returned. The
+/// revocation is best effort: its own failure is dropped and the error
+/// returned is the one for the reply. A reply with no usable access token
+/// sends no revocation.
+pub(crate) async fn read_token_reply(
+    http: &SfHttpClient,
+    response: Response,
+    login_url: &str,
+) -> Result<TokenResponse> {
     let status = response.status();
     let success = response.is_success();
     let body = response.text().await?;
     if !success {
         return Err(parse_error_response(status, &body));
     }
-    parse_token_response(&body)
+    match parse_token_response(&body) {
+        Ok(token) => Ok(token),
+        Err(error) => {
+            if let Some(token) = stranded_access_token(&body) {
+                // The reply's own error is the one to return.
+                let _ = send_revocation(http, &token, login_url).await;
+            }
+            Err(error)
+        }
+    }
+}
+
+/// The access token of a reply body, when it is text that is not blank.
+fn stranded_access_token(body: &str) -> Option<String> {
+    let Ok(serde_json::Value::Object(members)) = serde_json::from_str(body) else {
+        return None;
+    };
+    members
+        .get("access_token")
+        .and_then(serde_json::Value::as_str)
+        .filter(|token| !token.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// Sends one revocation request for `token` to `login_url`. A blank token is
+/// no token: nothing is sent and the result is success.
+async fn send_revocation(http: &SfHttpClient, token: &str, login_url: &str) -> Result<()> {
+    if token.trim().is_empty() {
+        return Ok(());
+    }
+    let form_data = HashMap::from([("token".to_string(), token.to_string())]);
+    let response = http
+        .send_once(
+            http.post(format!("{}/services/oauth2/revoke", login_url))
+                .form(form_data),
+        )
+        .await?;
+    read_revocation_response(response).await
 }
 
 /// Builds the error for a token endpoint reply whose status is not a success.
@@ -83,8 +131,9 @@ pub(crate) fn parse_error_response(status: u16, body: &str) -> Error {
 /// members are `refresh_token`, `id`, `token_type`, `scope`, `signature` and
 /// `issued_at`; each is read as absent when it is missing or is not a string,
 /// so none of them turns a reply into an error. A reply that holds an access
-/// token but no usable `instance_url` is an error from which the access token
-/// cannot be recovered. The error messages are fixed and hold no part of the
+/// token but no usable `instance_url` is an error that returns no token;
+/// [`read_token_reply`] revokes that token before the error is returned. The
+/// error messages are fixed and hold no part of the
 /// reply.
 pub(crate) fn parse_token_response(body: &str) -> Result<TokenResponse> {
     let json_error = |message: &str| Error::new(ErrorKind::Json(message.to_string()));
@@ -285,7 +334,7 @@ impl OAuthClient {
             )
             .await?;
 
-        read_token_response(response).await
+        read_token_reply(&http, response, login_url).await
     }
 
     /// Exchanges a JWT for an access token with Salesforce's OAuth 2.0 token
@@ -462,20 +511,14 @@ impl OAuthClient {
     /// # }
     /// ```
     ///
+    /// A `token` that is empty or only white space is no token: nothing is
+    /// sent and the result is success.
+    ///
     /// The token parameter is not logged to prevent credential exposure.
     #[instrument(skip(self, token))]
     pub async fn revoke_token(&self, token: &str, login_url: &str) -> Result<()> {
-        let form_data = HashMap::from([("token".to_string(), token.to_string())]);
-
         let http = self.http()?;
-        let response = http
-            .send_once(
-                http.post(format!("{}/services/oauth2/revoke", login_url))
-                    .form(form_data),
-            )
-            .await?;
-
-        read_revocation_response(response).await
+        send_revocation(&http, token, login_url).await
     }
 
     /// Revoke the access token that the client's transport holds.
@@ -590,7 +633,7 @@ impl WebFlowAuth {
             )
             .await?;
 
-        read_token_response(response).await
+        read_token_reply(&self.http_client, response, login_url).await
     }
 }
 
@@ -1117,6 +1160,146 @@ mod tests {
                 seen[0].uri().to_string(),
                 "https://login.example.com/services/oauth2/tokeninfo"
             );
+        }
+
+        /// Runs the refresh flow and the web flow, each against its own
+        /// service that answers with `replies`, and returns each flow's name,
+        /// result and recorded requests.
+        async fn both_flows(
+            replies: Vec<(u16, &'static str)>,
+        ) -> Vec<(
+            &'static str,
+            Result<TokenResponse>,
+            crate::test_transport::Seen,
+        )> {
+            use crate::test_transport::sequence;
+
+            let (service, seen) = sequence(replies.clone());
+            let client =
+                OAuthClient::with_http_client(OAuthConfig::new("client-1"), client_over(service));
+            let refresh = client.refresh_token("refresh-1", LOGIN).await;
+
+            let (service, web_seen) = sequence(replies);
+            let auth = WebFlowAuth::with_http_client(
+                OAuthConfig::new("client-1").with_redirect_uri("https://app.example.com/cb"),
+                client_over(service),
+            )
+            .unwrap();
+            let web = auth.exchange_code("code-1", LOGIN).await;
+            vec![("refresh", refresh, seen), ("web", web, web_seen)]
+        }
+
+        const TOKEN_URL: &str = "https://login.example.com/services/oauth2/token";
+        const REVOKE_URL: &str = "https://login.example.com/services/oauth2/revoke";
+
+        fn sent(seen: &crate::test_transport::Seen) -> Vec<(String, Vec<u8>)> {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .map(|request| (request.uri().to_string(), request.body().to_vec()))
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_token_without_a_usable_instance_url_is_revoked_before_the_error() {
+            let bodies: [&'static str; 6] = [
+                r#"{"access_token":"A1","note":"MARKER-1"}"#,
+                r#"{"access_token":"A1","instance_url":null}"#,
+                r#"{"access_token":"A1","instance_url":""}"#,
+                r#"{"access_token":"A1","instance_url":"  \t"}"#,
+                r#"{"access_token":"A1","instance_url":12345}"#,
+                r#"{"access_token":"A1","instance_url":["MARKER-1"]}"#,
+            ];
+            for body in bodies {
+                for (flow, result, seen) in both_flows(vec![(200, body), (200, "")]).await {
+                    let err = result.unwrap_err();
+                    assert!(
+                        matches!(&err.kind, ErrorKind::Json(message) if message.contains("instance_url")),
+                        "{flow} {body}: {:?}",
+                        err.kind
+                    );
+                    assert!(err.source.is_none(), "{flow} {body}");
+                    for text in error_texts(&err) {
+                        assert!(!text.contains("A1"), "{flow} {body}: {text}");
+                        assert!(!text.contains("MARKER-1"), "{flow} {body}: {text}");
+                    }
+                    let sent = sent(&seen);
+                    assert_eq!(sent.len(), 2, "{flow} {body}");
+                    assert_eq!(sent[0].0, TOKEN_URL, "{flow} {body}");
+                    assert_eq!(sent[1].0, REVOKE_URL, "{flow} {body}");
+                    assert_eq!(sent[1].1, b"token=A1", "{flow} {body}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_refused_revocation_leaves_the_original_error() {
+            let body = r#"{"access_token":"A1","instance_url":""}"#;
+            let refusal = r#"{"error":"unsupported_token_type","error_description":"MARKER-1"}"#;
+            for (flow, result, seen) in both_flows(vec![(200, body), (400, refusal)]).await {
+                let err = result.unwrap_err();
+                assert!(
+                    matches!(&err.kind, ErrorKind::Json(message) if message.contains("instance_url")),
+                    "{flow}: {:?}",
+                    err.kind
+                );
+                for text in error_texts(&err) {
+                    assert!(!text.contains("MARKER-1"), "{flow}: {text}");
+                }
+                assert_eq!(sent(&seen).len(), 2, "{flow}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_reply_with_no_token_sends_no_revocation() {
+            let url = r#""https://example.my.salesforce.com""#;
+            let mut bodies: Vec<String> = vec![
+                format!(r#"{{"instance_url":{url}}}"#),
+                format!(r#"{{"access_token":null,"instance_url":{url}}}"#),
+                format!(r#"{{"access_token":12345,"instance_url":{url}}}"#),
+                r#"{"access_token":["A1"]}"#.to_string(),
+                "not json".to_string(),
+            ];
+            for blank in BLANKS {
+                bodies.push(format!(
+                    r#"{{"access_token":{blank},"instance_url":{url}}}"#
+                ));
+                bodies.push(format!(r#"{{"access_token":{blank}}}"#));
+            }
+            for body in bodies {
+                let body: &'static str = Box::leak(body.into_boxed_str());
+                for (flow, result, seen) in both_flows(vec![(200, body)]).await {
+                    assert!(result.is_err(), "{flow} {body}");
+                    let sent = sent(&seen);
+                    assert_eq!(sent.len(), 1, "{flow} {body}");
+                    assert_eq!(sent[0].0, TOKEN_URL, "{flow} {body}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_failure_status_or_a_complete_reply_sends_no_revocation() {
+            let ok = r#"{"access_token":"A1","instance_url":"https://example.my.salesforce.com"}"#;
+            let refused =
+                r#"{"access_token":"A1","error":"invalid_grant","error_description":"d"}"#;
+            for (status, body) in [(200, ok), (400, refused), (500, "A1")] {
+                for (flow, _, seen) in both_flows(vec![(status, body)]).await {
+                    assert_eq!(sent(&seen).len(), 1, "{flow} {status}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn revoke_token_with_a_blank_token_sends_nothing() {
+            for blank in ["", "   ", "\t\n"] {
+                let (service, seen) = recording(200, "");
+                let client = OAuthClient::with_http_client(
+                    OAuthConfig::new("client-1"),
+                    client_over(service),
+                );
+                client.revoke_token(blank, LOGIN).await.unwrap();
+                assert!(seen.lock().unwrap().is_empty(), "{blank:?}");
+            }
         }
 
         #[tokio::test]
