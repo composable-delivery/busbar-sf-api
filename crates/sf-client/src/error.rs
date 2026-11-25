@@ -59,6 +59,7 @@ impl Error {
 
 /// The kind of error that occurred.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ErrorKind {
     /// HTTP request failed.
     #[error("HTTP error: {status} {message}")]
@@ -91,6 +92,17 @@ pub enum ErrorKind {
     /// Connection error.
     #[error("Connection error: {0}")]
     Connection(String),
+
+    /// The request was refused before it was sent, so nothing reached the
+    /// network. Not retryable.
+    ///
+    /// The error's `source()` is the refusal, an
+    /// [`AuthorizeError`](crate::AuthorizeError) when the transport's
+    /// [`Authorize`](crate::Authorize) layer refused the request, or
+    /// [`AuthorizeError::PlacementNotApplied`](crate::AuthorizeError::PlacementNotApplied)
+    /// when the request asked for a credential that no service applied.
+    #[error("Request refused: {0}")]
+    RequestRefused(String),
 
     /// JSON serialization/deserialization error.
     #[error("JSON error: {0}")]

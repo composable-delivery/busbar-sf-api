@@ -38,6 +38,25 @@ impl SfHttpClient {
     }
 
     /// Create a new HTTP client that sends with the given service.
+    ///
+    /// `service` is the whole stack: each request goes to it as built, and
+    /// the client adds no layer around or inside it. A request built with
+    /// [`RequestBuilder::credential`] carries a [`Placement`](crate::Placement)
+    /// in its extensions and no credential. [`Authorize`](crate::Authorize)
+    /// in the stack writes the credential and removes the `Placement`, so it
+    /// must sit between this client and the service that sends the request,
+    /// as in `with_service(Authorize::new(inner, token, instance_url)?, config)`.
+    ///
+    /// The client cannot check that a credential was applied: it hands the
+    /// request to the outermost layer, before any `Authorize` in the stack
+    /// has run. The service that sends a request to the network must do it:
+    /// it refuses, without sending, every request that still carries a
+    /// `Placement`, by returning a boxed
+    /// [`AuthorizeError::PlacementNotApplied`](crate::AuthorizeError::PlacementNotApplied).
+    /// The client returns that refusal as
+    /// [`ErrorKind::RequestRefused`](crate::ErrorKind::RequestRefused) and
+    /// does not retry it. [`ReqwestService`](crate::ReqwestService) does this;
+    /// a service that does not sends such a request without a credential.
     pub fn with_service<S>(service: S, config: ClientConfig) -> Self
     where
         S: tower::Service<HttpRequest, Response = HttpResponse> + Clone + Send + Sync + 'static,

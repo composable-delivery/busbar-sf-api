@@ -6,6 +6,7 @@
 //! other service can be supplied with
 //! [`SfHttpClient::with_service`](crate::SfHttpClient::with_service).
 
+use crate::authorize::AuthorizeError;
 use crate::error::{Error, ErrorKind};
 
 /// An HTTP request with a fully buffered body.
@@ -22,10 +23,26 @@ pub type HttpService = tower::util::BoxCloneSyncService<HttpRequest, HttpRespons
 
 /// Maps an error returned by a transport service to an [`Error`].
 ///
-/// A boxed `reqwest::Error` maps exactly as `From<reqwest::Error>` does
-/// (when the `reqwest` feature is enabled); any other error maps to
-/// [`ErrorKind::Connection`].
+/// - A boxed [`AuthorizeError`], from [`Authorize`](crate::Authorize) or from
+///   a service that refuses a request whose [`Placement`](crate::Placement)
+///   no service applied, maps to [`ErrorKind::RequestRefused`], which is not
+///   retryable, because the request was refused before it was sent and
+///   sending it again is refused the same way. The `AuthorizeError` is the
+///   error's `source()`.
+/// - A boxed `reqwest::Error` maps exactly as `From<reqwest::Error>` does
+///   (when the `reqwest` feature is enabled).
+/// - Any other error maps to [`ErrorKind::Connection`], which is retryable.
 pub(crate) fn transport_error(err: BoxError) -> Error {
+    let err = match err.downcast::<AuthorizeError>() {
+        Ok(refusal) => {
+            return Error {
+                kind: ErrorKind::RequestRefused(refusal.to_string()),
+                source: Some(refusal),
+            };
+        }
+        Err(err) => err,
+    };
+
     #[cfg(feature = "reqwest")]
     let err = match err.downcast::<reqwest::Error>() {
         Ok(err) => return Error::from(*err),
@@ -48,7 +65,8 @@ mod reqwest_service {
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
-    use super::{HttpRequest, HttpResponse};
+    use super::{BoxError, HttpRequest, HttpResponse};
+    use crate::authorize::{AuthorizeError, Placement};
     use crate::config::ClientConfig;
     use crate::error::{Error, ErrorKind, Result};
 
@@ -59,6 +77,14 @@ mod reqwest_service {
     ///
     /// Each call converts the request to a reqwest request, sends it, and
     /// buffers the whole response body, keeping the status, version and headers.
+    ///
+    /// A request that still carries a [`Placement`] in its extensions asked
+    /// for a credential that no service, such as
+    /// [`Authorize`](crate::Authorize), applied. It is refused before any
+    /// network I/O with a boxed [`AuthorizeError::PlacementNotApplied`], which
+    /// [`SfHttpClient`](crate::SfHttpClient) returns as the non-retryable
+    /// [`ErrorKind::RequestRefused`]. Every other error is a boxed
+    /// `reqwest::Error`.
     #[derive(Debug, Clone)]
     pub struct ReqwestService {
         client: reqwest::Client,
@@ -132,9 +158,9 @@ mod reqwest_service {
 
     impl tower::Service<HttpRequest> for ReqwestService {
         type Response = HttpResponse;
-        type Error = reqwest::Error;
+        type Error = BoxError;
         type Future =
-            Pin<Box<dyn Future<Output = std::result::Result<HttpResponse, reqwest::Error>> + Send>>;
+            Pin<Box<dyn Future<Output = std::result::Result<HttpResponse, BoxError>> + Send>>;
 
         fn poll_ready(
             &mut self,
@@ -144,6 +170,11 @@ mod reqwest_service {
         }
 
         fn call(&mut self, request: HttpRequest) -> Self::Future {
+            if request.extensions().get::<Placement>().is_some() {
+                return Box::pin(std::future::ready(Err(BoxError::from(
+                    AuthorizeError::PlacementNotApplied,
+                ))));
+            }
             let client = self.client.clone();
             Box::pin(async move {
                 let request = reqwest::Request::try_from(request)?;

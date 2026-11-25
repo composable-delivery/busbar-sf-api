@@ -607,9 +607,33 @@ impl OAuthClient {
     /// never holds the token text. Revokes only that access token; the
     /// refresh token stays valid. The reply is handled as in
     /// [`revoke_token`](Self::revoke_token).
+    ///
+    /// Only a client made with [`OAuthClient::with_http_client`] has a
+    /// transport that can hold the token.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::Config`] without sending anything when the client
+    /// was made with [`OAuthClient::new`].
+    ///
+    /// Returns [`ErrorKind::Http`] when the request cannot be sent, including
+    /// when the transport refuses it because no service applied the token, as
+    /// [`ReqwestService`] does without
+    /// [`Authorize`](busbar_sf_client::Authorize); the source is the
+    /// [`busbar_sf_client::Error`].
+    ///
+    /// Returns [`ErrorKind::OAuth`] when the reply has a status other than a
+    /// success and a JSON error body, and [`ErrorKind::Http`] naming the
+    /// status when that body is not JSON.
     #[instrument(skip(self))]
     pub async fn revoke_access(&self, instance_url: &str) -> Result<()> {
-        let http = self.http()?;
+        let Some(http) = &self.http_client else {
+            return Err(Error::new(ErrorKind::Config(
+                "revoke_access needs a client made with OAuthClient::with_http_client \
+                 whose transport applies the access token"
+                    .to_string(),
+            )));
+        };
         let response = http
             .send_once(
                 http.post(format!(
@@ -1475,28 +1499,89 @@ mod tests {
             );
             let fields = form_fields(&seen[0]);
             assert_eq!(field(&fields, "token"), Some(original));
+            assert_eq!(
+                seen[0].headers()[http::header::CONTENT_TYPE],
+                "application/x-www-form-urlencoded"
+            );
             assert!(!seen[0].headers().contains_key(http::header::AUTHORIZATION));
+            assert_eq!(seen[0].extensions().get::<Placement>(), None);
         }
 
+        #[cfg(feature = "reqwest")]
         #[tokio::test]
-        async fn revoke_access_without_authorize_carries_only_the_placement() {
-            let (service, seen) = recording(200, "");
-            let client =
-                OAuthClient::with_http_client(OAuthConfig::new("client-1"), client_over(service));
+        async fn revoke_access_without_a_supplied_client_is_refused_and_sends_nothing() {
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::any())
+                .respond_with(wiremock::ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
+            let client = OAuthClient::new(OAuthConfig::new("client-1"));
 
-            client
-                .revoke_access("https://example.my.salesforce.com")
-                .await
-                .unwrap();
+            let err = client.revoke_access(&server.uri()).await.unwrap_err();
 
-            let seen = seen.lock().unwrap();
-            assert_eq!(seen.len(), 1);
-            assert!(seen[0].body().is_empty());
-            assert!(!seen[0].headers().contains_key(http::header::AUTHORIZATION));
-            assert_eq!(
-                seen[0].extensions().get::<Placement>(),
-                Some(&Placement::RevocationForm)
+            assert!(matches!(err.kind, ErrorKind::Config(_)), "{err:?}");
+            assert!(server.received_requests().await.unwrap().is_empty());
+        }
+
+        #[cfg(feature = "reqwest")]
+        #[tokio::test]
+        async fn revoke_access_through_reqwest_without_authorize_is_refused_and_sends_nothing() {
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::any())
+                .respond_with(wiremock::ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
+            let client = OAuthClient::with_http_client(
+                OAuthConfig::new("client-1"),
+                SfHttpClient::new(ClientConfig::default()).unwrap(),
             );
+
+            let err = client.revoke_access(&server.uri()).await.unwrap_err();
+
+            assert!(server.received_requests().await.unwrap().is_empty());
+            let client_error = std::error::Error::source(&err)
+                .and_then(|source| source.downcast_ref::<busbar_sf_client::Error>())
+                .expect("the source is the client's error");
+            assert!(!client_error.is_retryable());
+            let refusal = client_error
+                .source
+                .as_deref()
+                .and_then(|source| source.downcast_ref::<busbar_sf_client::AuthorizeError>());
+            assert_eq!(
+                refusal,
+                Some(&busbar_sf_client::AuthorizeError::PlacementNotApplied)
+            );
+        }
+
+        #[cfg(feature = "reqwest")]
+        #[tokio::test]
+        async fn revoke_access_through_authorize_over_reqwest_sends_the_token_once() {
+            use wiremock::matchers::{body_string, header, method, path};
+
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(method("POST"))
+                .and(path("/services/oauth2/revoke"))
+                .and(header("content-type", "application/x-www-form-urlencoded"))
+                .and(body_string("token=tok-1"))
+                .respond_with(wiremock::ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let config = ClientConfig::default();
+            let authorize = Authorize::new(
+                busbar_sf_client::ReqwestService::new(&config).unwrap(),
+                AccessToken::new("tok-1"),
+                &server.uri(),
+            )
+            .unwrap();
+            let client = OAuthClient::with_http_client(
+                OAuthConfig::new("client-1"),
+                SfHttpClient::with_service(authorize, config),
+            );
+
+            client.revoke_access(&server.uri()).await.unwrap();
+
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
         }
 
         #[tokio::test]

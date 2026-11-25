@@ -89,6 +89,11 @@ pub enum AuthorizeError {
     /// body.
     #[error("revocation request must have an empty body")]
     BodyNotEmpty,
+    /// The request reached the service that sends it with a [`Placement`]
+    /// still in its extensions: a credential was requested and no service,
+    /// such as [`Authorize`], applied it. The request is not sent.
+    #[error("a credential placement was requested and no service applied it")]
+    PlacementNotApplied,
 }
 
 /// A [`tower::Service`] that writes its [`AccessToken`] into each request
@@ -107,6 +112,11 @@ pub enum AuthorizeError {
 /// - [`Placement::RevocationForm`] sets the body to `token=<token>`, form
 ///   encoded, and `Content-Type: application/x-www-form-urlencoded`. It sets
 ///   no `Authorization` header. A request that already has a body is refused.
+///
+/// A request with a [`Placement`] is passed to the inner service with the
+/// credential applied and the [`Placement`] removed from its extensions, so a
+/// service that sends requests can refuse any request that still carries one
+/// with [`AuthorizeError::PlacementNotApplied`].
 ///
 /// The credential is applied on every call, so retries are authorized too.
 #[derive(Debug, Clone)]
@@ -200,13 +210,16 @@ where
 }
 
 /// Writes the credential into `request` as its [`Placement`] says, when the
-/// request is addressed to `origin`.
+/// request is addressed to `origin`, and removes the [`Placement`].
+///
+/// A request this refuses is dropped by the caller, so removing the
+/// [`Placement`] before the checks never lets a refused request through.
 fn apply(
     token: &AccessToken,
     origin: &url::Origin,
     request: &mut HttpRequest,
 ) -> Result<(), AuthorizeError> {
-    let Some(placement) = request.extensions().get::<Placement>().copied() else {
+    let Some(placement) = request.extensions_mut().remove::<Placement>() else {
         return Ok(());
     };
     if origin_of(&request.uri().to_string()).as_ref() != Some(origin) {
@@ -610,6 +623,29 @@ mod tests {
             Some(&AuthorizeError::AuthorizationPresent)
         );
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_inner_service_sees_no_placement() {
+        for (placement, request) in [
+            (Placement::BearerHeader, builder()),
+            (
+                Placement::SoapSessionHeader,
+                builder().xml(soap_body("<soap:Body/>")),
+            ),
+            (Placement::RevocationForm, builder()),
+        ] {
+            let request = request.credential(placement).to_http().unwrap();
+            let (result, seen) = send("tok", request).await;
+            result.unwrap();
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1, "{placement:?}");
+            assert_eq!(
+                seen[0].extensions().get::<Placement>(),
+                None,
+                "{placement:?}"
+            );
+        }
     }
 
     #[test]

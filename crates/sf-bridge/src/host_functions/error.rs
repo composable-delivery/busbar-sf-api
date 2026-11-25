@@ -29,6 +29,7 @@ pub(crate) fn sanitize_rest_error(err: &busbar_sf_rest::Error) -> (String, Strin
                         ClientErrorKind::PreconditionFailed(_) => "PRECONDITION_FAILED".to_string(),
                         ClientErrorKind::Timeout => "TIMEOUT".to_string(),
                         ClientErrorKind::Connection(_) => "CONNECTION_ERROR".to_string(),
+                        ClientErrorKind::RequestRefused(_) => "REQUEST_REFUSED".to_string(),
                         ClientErrorKind::Json(_) => "JSON_ERROR".to_string(),
                         ClientErrorKind::InvalidUrl(_) => "INVALID_URL".to_string(),
                         ClientErrorKind::Serialization(_) => "SERIALIZATION_ERROR".to_string(),
@@ -36,6 +37,7 @@ pub(crate) fn sanitize_rest_error(err: &busbar_sf_rest::Error) -> (String, Strin
                         ClientErrorKind::SalesforceApi { error_code, .. } => error_code.clone(),
                         ClientErrorKind::RetriesExhausted { .. } => "RETRIES_EXHAUSTED".to_string(),
                         ClientErrorKind::Other(_) => "CLIENT_ERROR".to_string(),
+                        _ => "CLIENT_ERROR".to_string(),
                     }
                 } else {
                     "CLIENT_ERROR".to_string()
