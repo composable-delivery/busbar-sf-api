@@ -31,14 +31,24 @@ autotests = false
 
 [features]
 # Preserve current behavior: depending on busbar-sf-api includes all API surfaces.
-default = ["full"]
+default = ["full", "reqwest"]
+
+# Forwards the reqwest transport to every enabled member crate.
+reqwest = [
+    "busbar-sf-client?/reqwest",
+    "busbar-sf-auth?/reqwest",
+    "busbar-sf-rest?/reqwest",
+    "busbar-sf-bulk?/reqwest",
+    "busbar-sf-metadata?/reqwest",
+    "busbar-sf-tooling?/reqwest",
+]
 
 full = ["auth", "rest", "bulk", "metadata", "tooling"]
 
 client = ["dep:busbar-sf-client"]
 auth = ["client", "dep:busbar-sf-auth"]
 rest = ["auth", "dep:busbar-sf-rest"]
-bulk = ["auth", "dep:busbar-sf-bulk"]
+bulk = ["auth", "dep:busbar-sf-bulk", "busbar-sf-bulk/query-builder"]
 metadata = ["auth", "dep:busbar-sf-metadata"]
 tooling = ["auth", "dep:busbar-sf-tooling"]
 

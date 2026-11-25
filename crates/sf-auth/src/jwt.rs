@@ -10,7 +10,7 @@ use tracing::debug;
 
 use crate::credentials::SalesforceCredentials;
 use crate::error::Result;
-use crate::oauth::{default_http_client, read_token_reply};
+use crate::oauth::{default_http_client, read_token_reply, LazyClient};
 
 /// JWT Bearer authentication for server-to-server integration.
 ///
@@ -31,6 +31,8 @@ pub struct JwtAuth {
     /// Client supplied by the caller; the default client is built when
     /// authenticating without one.
     http_client: Option<SfHttpClient>,
+    /// The default client, built by the first authentication that needs it.
+    default_http: LazyClient,
 }
 
 impl std::fmt::Debug for JwtAuth {
@@ -52,17 +54,31 @@ impl JwtAuth {
     /// * `consumer_key` - The consumer key from the connected app
     /// * `username` - The Salesforce username to authenticate as
     /// * `private_key` - The private key in PEM format (RSA)
+    ///
+    /// Present with the `reqwest` feature; without it use
+    /// [`with_http_client`](Self::with_http_client).
+    #[cfg(feature = "reqwest")]
     pub fn new(
         consumer_key: impl Into<String>,
         username: impl Into<String>,
         private_key: impl Into<Vec<u8>>,
+    ) -> Self {
+        Self::build(consumer_key, username, private_key, None)
+    }
+
+    fn build(
+        consumer_key: impl Into<String>,
+        username: impl Into<String>,
+        private_key: impl Into<Vec<u8>>,
+        http_client: Option<SfHttpClient>,
     ) -> Self {
         Self {
             consumer_key: consumer_key.into(),
             username: username.into(),
             private_key: private_key.into(),
             expiration: SignedDuration::from_mins(3),
-            http_client: None,
+            http_client,
+            default_http: LazyClient::default(),
         }
     }
 
@@ -76,13 +92,13 @@ impl JwtAuth {
         private_key: impl Into<Vec<u8>>,
         http_client: SfHttpClient,
     ) -> Self {
-        Self {
-            http_client: Some(http_client),
-            ..Self::new(consumer_key, username, private_key)
-        }
+        Self::build(consumer_key, username, private_key, Some(http_client))
     }
 
     /// Load the private key from a file.
+    ///
+    /// Present with the `reqwest` feature.
+    #[cfg(feature = "reqwest")]
     pub fn from_key_file(
         consumer_key: impl Into<String>,
         username: impl Into<String>,
@@ -134,7 +150,7 @@ impl JwtAuth {
 
         let client = match &self.http_client {
             Some(client) => client.clone(),
-            None => default_http_client()?,
+            None => self.default_http.get_or_build(default_http_client)?,
         };
 
         let form_data = HashMap::from([
@@ -218,6 +234,7 @@ mod tests {
         pem
     }
 
+    #[cfg(feature = "reqwest")]
     #[test]
     fn debug_does_not_show_the_private_key() {
         let auth = JwtAuth::new("consumer_key", "user@example.com", "KEY-BYTES-123");
@@ -472,6 +489,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "reqwest")]
     #[test]
     fn test_jwt_auth_creation() {
         let auth = JwtAuth::new(
@@ -484,12 +502,14 @@ mod tests {
         assert_eq!(auth.username, "user@example.com");
     }
 
+    #[cfg(feature = "reqwest")]
     fn claims_of(assertion: &str) -> serde_json::Value {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
         let payload = assertion.split('.').nth(1).unwrap();
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap()
     }
 
+    #[cfg(feature = "reqwest")]
     #[test]
     fn claims_hold_whole_seconds_and_the_default_lifetime() {
         let auth = JwtAuth::new("key", "user", generated_key());
@@ -505,6 +525,7 @@ mod tests {
         assert_eq!(claims["aud"], "https://login.example.com");
     }
 
+    #[cfg(feature = "reqwest")]
     #[test]
     fn claims_hold_the_chosen_lifetime() {
         let auth = JwtAuth::new("key", "user", generated_key())
@@ -516,6 +537,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "reqwest")]
     #[test]
     fn test_jwt_auth_with_expiration() {
         let auth = JwtAuth::new("key", "user", b"key".to_vec())

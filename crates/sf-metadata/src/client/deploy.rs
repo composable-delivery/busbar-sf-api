@@ -184,7 +184,7 @@ impl super::MetadataClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::super::tests::{body_text, plain_client};
     use crate::deploy::DeployOptions;

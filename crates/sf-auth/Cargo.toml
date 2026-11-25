@@ -12,6 +12,10 @@ rust-version.workspace = true
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+[features]
+default = ["reqwest"]
+reqwest = ["busbar-sf-client/reqwest"]
+
 [dependencies]
 busbar-sf-client.workspace = true
 tokio.workspace = true

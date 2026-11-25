@@ -982,7 +982,7 @@ impl super::MetadataClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::super::MetadataClient;
     use crate::deploy::DeployStatus;

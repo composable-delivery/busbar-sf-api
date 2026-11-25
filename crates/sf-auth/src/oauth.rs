@@ -9,8 +9,11 @@
 //! deprecated due to security concerns.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
-use busbar_sf_client::{ClientConfig, Placement, ReqwestService, Response, SfHttpClient};
+#[cfg(feature = "reqwest")]
+use busbar_sf_client::{ClientConfig, ReqwestService};
+use busbar_sf_client::{Placement, Response, SfHttpClient};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -179,8 +182,69 @@ async fn read_revocation_response(response: Response) -> Result<()> {
 }
 
 /// The client the constructors without a client argument build.
+#[cfg(feature = "reqwest")]
 pub(crate) fn default_http_client() -> Result<SfHttpClient> {
     Ok(SfHttpClient::new(ClientConfig::default())?)
+}
+
+/// Without the `reqwest` feature no constructor leaves the client out, so
+/// this is not reached; it refuses rather than panics.
+#[cfg(not(feature = "reqwest"))]
+pub(crate) fn default_http_client() -> Result<SfHttpClient> {
+    Err(no_default_transport())
+}
+
+/// The client of the token exchange when the caller supplies none: its
+/// transport follows no redirect.
+#[cfg(feature = "reqwest")]
+fn default_no_redirect_http_client() -> Result<SfHttpClient> {
+    let config = ClientConfig::default();
+    let service = ReqwestService::without_redirects(&config)?;
+    Ok(SfHttpClient::with_service(service, config))
+}
+
+/// Without the `reqwest` feature this refuses rather than panics.
+#[cfg(not(feature = "reqwest"))]
+fn default_no_redirect_http_client() -> Result<SfHttpClient> {
+    Err(no_default_transport())
+}
+
+/// A default client built at most once and shared by the clones of the value
+/// that holds it.
+///
+/// Building a client loads the TLS roots and starts a connection pool, so
+/// the first request builds it and later requests reuse it. A failed build
+/// is not remembered: the next request tries again.
+#[derive(Clone, Default)]
+pub(crate) struct LazyClient(Arc<Mutex<Option<SfHttpClient>>>);
+
+impl LazyClient {
+    /// The held client, built with `build` when none is held yet.
+    pub(crate) fn get_or_build(
+        &self,
+        build: impl FnOnce() -> Result<SfHttpClient>,
+    ) -> Result<SfHttpClient> {
+        // A panic in `build` leaves the slot as it was, so a poisoned lock
+        // still guards a valid value.
+        let mut held = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(client) = held.as_ref() {
+            return Ok(client.clone());
+        }
+        let client = build()?;
+        *held = Some(client.clone());
+        Ok(client)
+    }
+}
+
+/// The error for a request that has no client to send through.
+#[cfg(not(feature = "reqwest"))]
+fn no_default_transport() -> Error {
+    Error::new(ErrorKind::Config(
+        "no HTTP client: the `reqwest` feature is off and none was supplied".to_string(),
+    ))
 }
 
 /// OAuth 2.0 configuration for a connected app.
@@ -252,6 +316,11 @@ pub struct OAuthClient {
     /// Client supplied by the caller; the default client is built when a
     /// request is sent without one.
     http_client: Option<SfHttpClient>,
+    /// The default client, built by the first request that needs it.
+    default_http: LazyClient,
+    /// The default client of the token exchange, whose transport follows no
+    /// redirect, built by the first exchange.
+    default_exchange_http: LazyClient,
 }
 
 impl std::fmt::Debug for OAuthClient {
@@ -265,10 +334,16 @@ impl std::fmt::Debug for OAuthClient {
 impl OAuthClient {
     /// Create a new OAuth client that sends with a default [`SfHttpClient`],
     /// built when the first request is sent.
+    ///
+    /// Present with the `reqwest` feature; without it use
+    /// [`with_http_client`](Self::with_http_client).
+    #[cfg(feature = "reqwest")]
     pub fn new(config: OAuthConfig) -> Self {
         Self {
             config,
             http_client: None,
+            default_http: LazyClient::default(),
+            default_exchange_http: LazyClient::default(),
         }
     }
 
@@ -278,6 +353,8 @@ impl OAuthClient {
         Self {
             config,
             http_client: Some(http_client),
+            default_http: LazyClient::default(),
+            default_exchange_http: LazyClient::default(),
         }
     }
 
@@ -285,7 +362,7 @@ impl OAuthClient {
     fn http(&self) -> Result<SfHttpClient> {
         match &self.http_client {
             Some(client) => Ok(client.clone()),
-            None => default_http_client(),
+            None => self.default_http.get_or_build(default_http_client),
         }
     }
 
@@ -294,11 +371,9 @@ impl OAuthClient {
     fn exchange_http(&self) -> Result<SfHttpClient> {
         match &self.http_client {
             Some(client) => Ok(client.clone()),
-            None => {
-                let config = ClientConfig::default();
-                let service = ReqwestService::without_redirects(&config)?;
-                Ok(SfHttpClient::with_service(service, config))
-            }
+            None => self
+                .default_exchange_http
+                .get_or_build(default_no_redirect_http_client),
         }
     }
 
@@ -362,6 +437,7 @@ impl OAuthClient {
     /// # use busbar_sf_auth::{
     /// #     ClientId, HandlerName, OAuthClient, OAuthConfig, SubjectToken,
     /// # };
+    /// # #[cfg(feature = "reqwest")]
     /// # async fn example() -> Result<(), busbar_sf_auth::Error> {
     /// let client = OAuthClient::new(OAuthConfig::new("unused"));
     ///
@@ -501,6 +577,7 @@ impl OAuthClient {
     ///
     /// ```no_run
     /// # use busbar_sf_auth::{OAuthClient, OAuthConfig};
+    /// # #[cfg(feature = "reqwest")]
     /// # async fn example() -> Result<(), busbar_sf_auth::Error> {
     /// let config = OAuthConfig::new("consumer_key");
     /// let client = OAuthClient::new(config);
@@ -563,7 +640,17 @@ impl std::fmt::Debug for WebFlowAuth {
 }
 
 impl WebFlowAuth {
-    /// Create a new web flow authenticator.
+    /// Create a new web flow authenticator that sends with a default
+    /// [`SfHttpClient`].
+    ///
+    /// Present with the `reqwest` feature; without it use
+    /// [`with_http_client`](Self::with_http_client).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::Config`] when `config` has no redirect URI, and
+    /// the error of building the default client.
+    #[cfg(feature = "reqwest")]
     pub fn new(config: OAuthConfig) -> Result<Self> {
         Self::with_http_client(config, default_http_client()?)
     }
@@ -740,6 +827,39 @@ struct OAuthErrorResponse {
 mod tests {
     use super::*;
     use crate::credentials::Credentials;
+    use busbar_sf_client::ClientConfig;
+
+    const _: () = {
+        const fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<OAuthClient>();
+        assert_send_sync::<LazyClient>();
+    };
+
+    #[cfg(feature = "reqwest")]
+    #[test]
+    fn lazy_client_builds_once_and_clones_share_it() {
+        use std::cell::Cell;
+
+        let builds = Cell::new(0_u32);
+        let build = || {
+            builds.set(builds.get() + 1);
+            default_http_client()
+        };
+        let lazy = LazyClient::default();
+        let shared = lazy.clone();
+        lazy.get_or_build(build).unwrap();
+        lazy.get_or_build(build).unwrap();
+        shared.get_or_build(build).unwrap();
+        assert_eq!(builds.get(), 1);
+    }
+
+    #[test]
+    fn lazy_client_does_not_remember_a_failed_build() {
+        let lazy = LazyClient::default();
+        let failure = || Err(Error::new(ErrorKind::Config("no client".to_string())));
+        assert!(lazy.get_or_build(failure).is_err());
+        assert!(lazy.get_or_build(failure).is_err());
+    }
 
     #[test]
     fn test_oauth_config() {
@@ -766,6 +886,7 @@ mod tests {
         assert!(!debug_output.contains("super_secret_value"));
     }
 
+    #[cfg(feature = "reqwest")]
     #[test]
     fn test_web_flow_auth_url() {
         let config = OAuthConfig::new("my_client_id")
@@ -1416,6 +1537,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_revoke_token_success() {
         use wiremock::matchers::{body_string_contains, header, method, path};
@@ -1442,6 +1564,7 @@ mod tests {
         assert!(result.is_ok(), "Token revocation should succeed");
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_revoke_token_idempotency() {
         use wiremock::matchers::{method, path};
@@ -1475,6 +1598,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_revoke_token_failure() {
         use wiremock::matchers::{method, path};
@@ -1507,6 +1631,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_revoke_token_non_json_error() {
         use wiremock::matchers::{method, path};

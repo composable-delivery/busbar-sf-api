@@ -1048,6 +1048,7 @@ mod tests {
     /// the reply. The mock server is plain HTTP, so these tests call the
     /// method that sends to an already validated endpoint; the public method
     /// accepts only `https`.
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn the_default_client_follows_no_redirect() {
         use wiremock::matchers::{method, path};

@@ -16,7 +16,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 busbar-sf-client.workspace = true
 busbar-sf-auth.workspace = true
 busbar-sf-rest = { workspace = true, optional = true }
-reqwest.workspace = true
 tokio.workspace = true
 futures.workspace = true
 serde.workspace = true
@@ -28,7 +27,8 @@ bytes.workspace = true
 urlencoding.workspace = true
 
 [features]
-default = ["query-builder"]
+default = ["query-builder", "reqwest"]
+reqwest = ["busbar-sf-client/reqwest", "busbar-sf-auth/reqwest", "busbar-sf-rest?/reqwest"]
 query-builder = ["busbar-sf-rest"]
 dependencies = ["busbar-sf-client/dependencies"]
 

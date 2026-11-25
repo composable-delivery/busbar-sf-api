@@ -7,7 +7,9 @@ use std::time::Duration;
 use tokio::time::sleep;
 use tracing::instrument;
 
-use busbar_sf_client::{ClientConfig, SalesforceClient};
+#[cfg(feature = "reqwest")]
+use busbar_sf_client::ClientConfig;
+use busbar_sf_client::SalesforceClient;
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::types::*;
@@ -55,6 +57,9 @@ pub struct BulkApiClient {
 
 impl BulkApiClient {
     /// Create a new Bulk API client.
+    ///
+    /// Present with the `reqwest` feature; without it use [`from_client`](Self::from_client).
+    #[cfg(feature = "reqwest")]
     pub fn new(instance_url: impl Into<String>, access_token: impl Into<String>) -> Result<Self> {
         let client = SalesforceClient::new(instance_url, access_token)?;
         Ok(Self {
@@ -65,6 +70,9 @@ impl BulkApiClient {
     }
 
     /// Create a new Bulk API client with custom HTTP configuration.
+    ///
+    /// Present with the `reqwest` feature.
+    #[cfg(feature = "reqwest")]
     pub fn with_config(
         instance_url: impl Into<String>,
         access_token: impl Into<String>,
@@ -751,7 +759,7 @@ impl BulkApiClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::*;
 

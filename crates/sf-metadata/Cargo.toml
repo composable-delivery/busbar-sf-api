@@ -13,7 +13,8 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-default = []
+default = ["reqwest"]
+reqwest = ["busbar-sf-client/reqwest", "busbar-sf-auth/reqwest"]
 typed = ["dep:busbar-sf-types", "dep:zip", "dep:quick-xml"]
 
 [dependencies]

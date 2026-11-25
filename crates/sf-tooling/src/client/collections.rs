@@ -214,7 +214,7 @@ impl super::ToolingClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::super::ToolingClient;
 

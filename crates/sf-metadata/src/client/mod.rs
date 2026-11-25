@@ -1,5 +1,6 @@
 //! Metadata API client.
 
+#[cfg(feature = "reqwest")]
 use busbar_sf_auth::{Credentials, SalesforceCredentials};
 use busbar_sf_client::{Placement, SalesforceClient, SOAP_ENVELOPE_OPEN};
 
@@ -28,11 +29,17 @@ pub struct MetadataClient {
 
 impl MetadataClient {
     /// Create a new Metadata API client from credentials.
+    ///
+    /// Present with the `reqwest` feature; without it use [`from_client`](Self::from_client).
+    #[cfg(feature = "reqwest")]
     pub fn new(credentials: &SalesforceCredentials) -> Result<Self> {
         Self::from_parts(credentials.instance_url(), credentials.access_token())
     }
 
     /// Create a new Metadata API client from instance URL and access token.
+    ///
+    /// Present with the `reqwest` feature; without it use [`from_client`](Self::from_client).
+    #[cfg(feature = "reqwest")]
     pub fn from_parts(instance_url: impl Into<String>, token: impl Into<String>) -> Result<Self> {
         Ok(Self::from_client(SalesforceClient::new(
             instance_url,
@@ -100,7 +107,7 @@ impl MetadataClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use std::convert::Infallible;
     use std::sync::{Arc, Mutex};

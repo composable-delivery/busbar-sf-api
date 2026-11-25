@@ -3,6 +3,7 @@
 //! All credential types implement custom Debug to redact sensitive data.
 
 use crate::error::{Error, ErrorKind, Result};
+#[cfg(feature = "reqwest")]
 use crate::sfdx_auth_url::SfdxAuthUrl;
 
 /// Trait for Salesforce credentials.
@@ -127,6 +128,7 @@ impl SalesforceCredentials {
     /// # Ok(())
     /// # }
     /// ```
+    #[cfg(feature = "reqwest")]
     pub async fn revoke_session(&self, revoke_refresh: bool, login_url: &str) -> Result<()> {
         use crate::oauth::{OAuthClient, OAuthConfig};
 
@@ -254,6 +256,7 @@ impl SalesforceCredentials {
     /// # Ok(())
     /// # }
     /// ```
+    #[cfg(feature = "reqwest")]
     pub async fn from_sfdx_auth_url(auth_url: &str) -> Result<Self> {
         use crate::oauth::{OAuthClient, OAuthConfig};
 
@@ -519,6 +522,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_from_sfdx_auth_url_with_client_secret() {
         use wiremock::matchers::{method, path};
@@ -553,6 +557,7 @@ mod tests {
         assert_eq!(creds.refresh_token(), Some("refresh789"));
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_from_sfdx_auth_url_without_client_secret() {
         use wiremock::matchers::{method, path};
@@ -598,6 +603,7 @@ mod tests {
         assert_eq!(creds.refresh_token(), Some("refresh789"));
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_from_sfdx_auth_url_sandbox() {
         use wiremock::matchers::{method, path};
@@ -634,6 +640,7 @@ mod tests {
         assert_eq!(creds.access_token(), "test_access_token_sandbox");
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_from_sfdx_auth_url_with_username() {
         use wiremock::matchers::{method, path};
@@ -668,6 +675,7 @@ mod tests {
         assert_eq!(creds.access_token(), "test_access_token_with_user");
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_from_sfdx_auth_url_invalid_too_few_parts() {
         // Auth URL with only 2 parts (missing refresh token)
@@ -681,6 +689,7 @@ mod tests {
             .contains("expected client_id:client_secret:refresh_token"));
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_revoke_session_access_token() {
         use wiremock::matchers::{body_string_contains, method, path};
@@ -703,6 +712,7 @@ mod tests {
         assert!(result.is_ok(), "Revoking access token should succeed");
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_revoke_session_refresh_token() {
         use wiremock::matchers::{body_string_contains, method, path};
@@ -730,6 +740,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_revoke_session_no_refresh_token() {
         let creds =
