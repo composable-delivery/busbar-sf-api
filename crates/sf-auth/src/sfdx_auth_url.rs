@@ -28,8 +28,9 @@ impl SfdxAuthUrl {
     /// # Errors
     ///
     /// Returns [`ErrorKind::InvalidInput`] when the text does not start with
-    /// `force://`, has no `@`, or has fewer than three `:`-separated
-    /// credential parts.
+    /// `force://`, has no `@`, has fewer than three `:`-separated credential
+    /// parts, or has an empty client id, refresh token or instance. The text is
+    /// split at the last `@`, so a username containing `@` is accepted.
     pub fn parse(auth_url: &str) -> Result<Self> {
         let Some(url) = auth_url.strip_prefix("force://") else {
             return Err(Error::new(ErrorKind::InvalidInput(
@@ -37,26 +38,44 @@ impl SfdxAuthUrl {
             )));
         };
 
-        // Split at @ to separate credentials from the instance
-        let Some((credentials_part, instance)) = url.split_once('@') else {
+        // Split at the last @: the username may itself contain an @.
+        let Some((credentials_part, instance)) = url.rsplit_once('@') else {
             return Err(Error::new(ErrorKind::InvalidInput(
                 "Invalid auth URL format: missing @".to_string(),
             )));
         };
 
         // client_id:client_secret:refresh_token[:username]
-        let cred_parts: Vec<&str> = credentials_part.splitn(4, ':').collect();
-        if cred_parts.len() < 3 {
+        let mut parts = credentials_part.splitn(4, ':');
+        let (Some(client_id), Some(client_secret), Some(refresh_token)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
             return Err(Error::new(ErrorKind::InvalidInput(
                 "Invalid auth URL format: expected client_id:client_secret:refresh_token[:username]"
                     .to_string(),
             )));
+        };
+
+        if client_id.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidInput(
+                "Invalid auth URL format: empty client id".to_string(),
+            )));
+        }
+        if refresh_token.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidInput(
+                "Invalid auth URL format: empty refresh token".to_string(),
+            )));
+        }
+        if instance.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidInput(
+                "Invalid auth URL format: empty instance".to_string(),
+            )));
         }
 
         Ok(Self {
-            client_id: cred_parts[0].to_string(),
-            client_secret: (!cred_parts[1].is_empty()).then(|| cred_parts[1].to_string()),
-            refresh_token: cred_parts[2].to_string(),
+            client_id: client_id.to_string(),
+            client_secret: (!client_secret.is_empty()).then(|| client_secret.to_string()),
+            refresh_token: refresh_token.to_string(),
             instance: instance.to_string(),
         })
     }
@@ -126,6 +145,32 @@ mod tests {
         assert_eq!(url.client_secret(), Some("secret456"));
         assert_eq!(url.refresh_token(), "refresh789");
         assert_eq!(url.instance(), "host");
+    }
+
+    #[test]
+    fn username_containing_at_does_not_leak_into_the_instance() {
+        let url = SfdxAuthUrl::parse(
+            "force://client123:secret456:refresh789:user@example.com@login.salesforce.com",
+        )
+        .unwrap();
+        assert_eq!(url.refresh_token(), "refresh789");
+        assert_eq!(url.instance(), "login.salesforce.com");
+    }
+
+    #[test]
+    fn empty_client_id_refresh_token_and_instance_are_refused() {
+        for input in [
+            "force://:SECRET-VALUE:REFRESH-VALUE@host",
+            "force://client123:SECRET-VALUE:@host",
+            "force://client123:SECRET-VALUE:REFRESH-VALUE@",
+        ] {
+            let err = SfdxAuthUrl::parse(input).unwrap_err();
+            assert!(matches!(err.kind, ErrorKind::InvalidInput(_)), "{input}");
+            let text = err.to_string();
+            for part in ["client123", "SECRET-VALUE", "REFRESH-VALUE", "host"] {
+                assert!(!text.contains(part), "{input}: {text}");
+            }
+        }
     }
 
     #[test]
