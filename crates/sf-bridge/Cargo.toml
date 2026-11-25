@@ -1,6 +1,6 @@
 [package]
 name = "busbar-sf-bridge"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/composable-delivery/busbar-sf-api"
@@ -31,12 +31,12 @@ metadata = ["rest", "dep:busbar-sf-metadata"]
 
 [dependencies]
 # Internal crates
-busbar-sf-wasm-types = { version = "0.0.3", path = "../sf-wasm-types" }
-busbar-sf-rest = { version = "0.0.3", path = "../sf-rest", optional = true }
-busbar-sf-client = { version = "0.0.3", path = "../sf-client", optional = true }
-busbar-sf-bulk = { version = "0.0.3", path = "../sf-bulk", optional = true }
-busbar-sf-tooling = { version = "0.0.3", path = "../sf-tooling", optional = true }
-busbar-sf-metadata = { version = "0.0.3", path = "../sf-metadata", optional = true }
+busbar-sf-wasm-types = { version = "0.0.4", path = "../sf-wasm-types" }
+busbar-sf-rest = { version = "0.0.4", path = "../sf-rest", optional = true }
+busbar-sf-client = { version = "0.0.4", path = "../sf-client", optional = true }
+busbar-sf-bulk = { version = "0.0.4", path = "../sf-bulk", optional = true }
+busbar-sf-tooling = { version = "0.0.4", path = "../sf-tooling", optional = true }
+busbar-sf-metadata = { version = "0.0.4", path = "../sf-metadata", optional = true }
 
 # Extism host SDK
 extism = "1"
@@ -64,5 +64,5 @@ tracing = "0.1"
 [dev-dependencies]
 tokio = { version = "1.40", features = ["full"] }
 wiremock = "0.6"
-busbar-sf-auth = { version = "0.0.3", path = "../sf-auth" }
+busbar-sf-auth = { version = "0.0.4", path = "../sf-auth" }
 jiff = "1.0"

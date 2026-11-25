@@ -86,13 +86,15 @@ base64.workspace = true
 [[bin]]
 name = "setup-scratch-org"
 path = "src/bin/setup_scratch_org.rs"
+required-features = ["full", "reqwest"]
 
 [[test]]
 name = "integration"
 path = "tests/integration.rs"
+required-features = ["full", "reqwest"]
 
 [workspace.package]
-version = "0.0.3"
+version = "0.0.4"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/composable-delivery/busbar-sf-api"
@@ -153,13 +155,15 @@ mockito = "1.5"
 tokio-test = "0.4"
 
 # Internal crates (busbar-sf-* naming, directory names stay as sf-*)
-busbar-sf-client = { version = "0.0.3", path = "crates/sf-client" }
-busbar-sf-auth = { version = "0.0.3", path = "crates/sf-auth" }
-busbar-sf-rest = { version = "0.0.3", path = "crates/sf-rest" }
-busbar-sf-bulk = { version = "0.0.3", path = "crates/sf-bulk" }
-busbar-sf-metadata = { version = "0.0.3", path = "crates/sf-metadata" }
-busbar-sf-wasm-types = { version = "0.0.3", path = "crates/sf-wasm-types" }
-busbar-sf-tooling = { version = "0.0.3", path = "crates/sf-tooling" }
+# default-features = false so a dependent that leaves the `reqwest` feature off does not
+# compile reqwest; each dependent forwards its own `reqwest` feature.
+busbar-sf-client = { version = "0.0.4", path = "crates/sf-client", default-features = false }
+busbar-sf-auth = { version = "0.0.4", path = "crates/sf-auth", default-features = false }
+busbar-sf-rest = { version = "0.0.4", path = "crates/sf-rest", default-features = false }
+busbar-sf-bulk = { version = "0.0.4", path = "crates/sf-bulk", default-features = false }
+busbar-sf-metadata = { version = "0.0.4", path = "crates/sf-metadata", default-features = false }
+busbar-sf-wasm-types = { version = "0.0.4", path = "crates/sf-wasm-types" }
+busbar-sf-tooling = { version = "0.0.4", path = "crates/sf-tooling", default-features = false }
 # busbar-sf-bridge is intentionally NOT listed here: it's excluded from this
 # workspace (see [workspace] exclude above) so the public CI/lockfile never
 # needs to resolve its optional busbar-capability dependency, which lives in

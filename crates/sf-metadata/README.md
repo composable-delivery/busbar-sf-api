@@ -22,7 +22,7 @@ Enable the `typed` feature to use fully-typed metadata structures from `busbar-s
 
 ```toml
 [dependencies]
-busbar-sf-metadata = { version = "0.0.3", features = ["typed"] }
+busbar-sf-metadata = { version = "0.0.4", features = ["typed"] }
 busbar-sf-types = "0.0.1"
 ```
 

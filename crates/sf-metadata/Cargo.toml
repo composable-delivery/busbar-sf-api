@@ -26,8 +26,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 base64.workspace = true
-# LOCAL ONLY: the unreleased clone of busbar-sf-types. Not for publication.
-busbar-sf-types = { path = "../../../sf-types-review/crates/sf-types", optional = true, features = ["deploy", "metadata_api"] }
+# Needs busbar-sf-types 0.0.2. LOCAL ONLY: `path` points at the unreleased clone of
+# busbar-sf-types and is removed once 0.0.2 is published.
+busbar-sf-types = { version = "0.0.2", path = "../../../sf-types-review/crates/sf-types", optional = true, features = ["deploy", "metadata_api"] }
 zip = { workspace = true, optional = true }
 quick-xml = { workspace = true, features = ["serialize"], optional = true }
 
