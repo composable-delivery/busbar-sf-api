@@ -133,10 +133,25 @@ mod reqwest_service {
             Ok(Self { client })
         }
 
-        /// Wraps an existing `reqwest::Client`, whose own redirect policy
-        /// applies.
-        pub fn from_client(client: reqwest::Client) -> Self {
-            Self { client }
+        /// Builds the reqwest client from a caller-configured
+        /// `reqwest::ClientBuilder`, such as one with a proxy, root
+        /// certificates or a connector of the caller's choice.
+        ///
+        /// The service sets the redirect policy of `builder` to the one
+        /// [`new`](Self::new) uses, replacing any policy the caller set: a
+        /// redirect is followed only to the scheme, host and port of the
+        /// request it answers, so a request body or header that carries a
+        /// credential is never sent to another origin.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`ErrorKind::Config`] when reqwest cannot build the client.
+        pub fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self> {
+            let client = builder
+                .redirect(same_origin_redirects())
+                .build()
+                .map_err(|e| Error::with_source(ErrorKind::Config(e.to_string()), e))?;
+            Ok(Self { client })
         }
     }
 
@@ -269,5 +284,242 @@ mod reqwest_service {
             assert_eq!(status, http::StatusCode::TEMPORARY_REDIRECT);
             assert_eq!(server.received_requests().await.unwrap().len(), 1);
         }
+
+        #[tokio::test]
+        async fn from_builder_overrides_a_following_redirect_policy() {
+            let first = MockServer::start().await;
+            let other = MockServer::start().await;
+            redirect_from_start(&first, &format!("{}/end", other.uri())).await;
+            end_at(&other).await;
+
+            let service = ReqwestService::from_builder(
+                reqwest::Client::builder().redirect(reqwest::redirect::Policy::limited(10)),
+            )
+            .unwrap();
+            let status = post_start(service, &first).await;
+
+            assert_eq!(status, http::StatusCode::TEMPORARY_REDIRECT);
+            assert!(other.received_requests().await.unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_soap_session_id_is_not_delivered_to_another_origin_by_a_redirect() {
+            let first = MockServer::start().await;
+            let other = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/services/Soap/m/68.0"))
+                .respond_with(
+                    ResponseTemplate::new(307)
+                        .insert_header("Location", format!("{}/end", other.uri()).as_str()),
+                )
+                .mount(&first)
+                .await;
+            end_at(&other).await;
+
+            let reqwest = ReqwestService::from_builder(
+                reqwest::Client::builder().redirect(reqwest::redirect::Policy::limited(10)),
+            )
+            .unwrap();
+            let service = crate::Authorize::new(
+                reqwest,
+                crate::AccessToken::new("soap-secret"),
+                &first.uri(),
+            )
+            .unwrap();
+            let client = crate::SfHttpClient::with_service(service, ClientConfig::default());
+
+            let err = client
+                .send(
+                    client
+                        .post(format!("{}/services/Soap/m/68.0", first.uri()))
+                        .text(format!(
+                            "{}<soap:Body/></soap:Envelope>",
+                            crate::authorize::SOAP_ENVELOPE_OPEN
+                        ))
+                        .credential(Placement::SoapSessionHeader),
+                )
+                .await
+                .expect_err("the redirect is returned, not followed");
+
+            assert!(
+                matches!(err.kind, ErrorKind::Http { status: 307, .. }),
+                "{err:?}"
+            );
+            let sent = first.received_requests().await.unwrap();
+            assert_eq!(sent.len(), 1);
+            assert!(String::from_utf8_lossy(&sent[0].body).contains("soap-secret"));
+            assert!(other.received_requests().await.unwrap().is_empty());
+        }
+
+        /// A configuration that retries up to three times, quickly.
+        fn retrying() -> ClientConfig {
+            ClientConfig::builder()
+                .with_retry(
+                    crate::RetryConfig::default()
+                        .with_max_attempts(3)
+                        .with_initial_delay(std::time::Duration::from_millis(10)),
+                )
+                .build()
+        }
+
+        #[tokio::test]
+        async fn a_placement_no_service_applied_is_refused_and_never_sent() {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
+            let client = crate::SfHttpClient::new(retrying()).unwrap();
+
+            let err = client
+                .send(
+                    client
+                        .get(format!("{}/services/data", server.uri()))
+                        .credential(Placement::BearerHeader),
+                )
+                .await
+                .expect_err("no service applies the credential");
+
+            assert!(server.received_requests().await.unwrap().is_empty());
+            assert!(matches!(err.kind, ErrorKind::RequestRefused(_)), "{err:?}");
+            assert!(!err.is_retryable());
+            let refusal = err
+                .source
+                .as_deref()
+                .and_then(|source| source.downcast_ref::<AuthorizeError>());
+            assert_eq!(refusal, Some(&AuthorizeError::PlacementNotApplied));
+        }
+
+        #[tokio::test]
+        async fn a_placement_authorize_applied_is_sent_once_with_the_header() {
+            use std::sync::{Arc, Mutex};
+
+            use wiremock::matchers::header;
+
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(header("Authorization", "Bearer tok-1"))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let placements: Arc<Mutex<Vec<Option<Placement>>>> = Arc::default();
+            let seen = placements.clone();
+            let reqwest = ReqwestService::new(&ClientConfig::default()).unwrap();
+            let inner = tower::service_fn(move |request: HttpRequest| {
+                seen.lock()
+                    .unwrap()
+                    .push(request.extensions().get::<Placement>().copied());
+                reqwest.clone().oneshot(request)
+            });
+            let service =
+                crate::Authorize::new(inner, crate::AccessToken::new("tok-1"), &server.uri())
+                    .unwrap();
+            let client = crate::SfHttpClient::with_service(service, retrying());
+
+            let response = client
+                .send(
+                    client
+                        .get(format!("{}/services/data", server.uri()))
+                        .credential(Placement::BearerHeader),
+                )
+                .await
+                .unwrap();
+
+            assert!(response.is_success());
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
+            assert_eq!(*placements.lock().unwrap(), [None]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod transport_error_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::{AccessToken, Authorize, ClientConfig, Placement, SfHttpClient};
+
+    const INSTANCE: &str = "https://example.my.salesforce.com";
+
+    /// A client with retry on, over an `Authorize` layer, and the number of
+    /// requests that reached the service inside it.
+    fn client_with_counter() -> (SfHttpClient, Arc<AtomicUsize>) {
+        let sent = Arc::new(AtomicUsize::new(0));
+        let counter = sent.clone();
+        let inner = tower::service_fn(move |_request: HttpRequest| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async {
+                Ok::<_, BoxError>(
+                    http::Response::builder()
+                        .status(200)
+                        .body(bytes::Bytes::new())
+                        .expect("a status and an empty body make a response"),
+                )
+            }
+        });
+        let service = Authorize::new(inner, AccessToken::new("secret-token"), INSTANCE)
+            .expect("the instance URL has an origin");
+        let client = SfHttpClient::with_service(service, ClientConfig::default());
+        (client, sent)
+    }
+
+    fn refusal_of(err: &Error) -> &AuthorizeError {
+        err.source
+            .as_deref()
+            .and_then(|source| source.downcast_ref::<AuthorizeError>())
+            .expect("the source is the AuthorizeError")
+    }
+
+    #[tokio::test]
+    async fn a_request_to_another_origin_is_refused_once_and_never_sent() {
+        let (client, sent) = client_with_counter();
+
+        let err = client
+            .send(
+                client
+                    .get("https://other.example.com/services/data")
+                    .credential(Placement::BearerHeader),
+            )
+            .await
+            .expect_err("the request is for another origin");
+
+        assert_eq!(sent.load(Ordering::SeqCst), 0);
+        assert!(matches!(err.kind, ErrorKind::RequestRefused(_)), "{err:?}");
+        assert!(!err.is_retryable());
+        assert!(matches!(refusal_of(&err), AuthorizeError::OriginMismatch));
+        assert!(!err.to_string().contains("secret-token"));
+    }
+
+    #[tokio::test]
+    async fn a_request_with_an_authorization_header_is_refused_and_never_sent() {
+        let (client, sent) = client_with_counter();
+
+        let err = client
+            .send(
+                client
+                    .get(format!("{INSTANCE}/services/data"))
+                    .header("Authorization", "Bearer other")
+                    .credential(Placement::BearerHeader),
+            )
+            .await
+            .expect_err("the request already has an Authorization header");
+
+        assert_eq!(sent.load(Ordering::SeqCst), 0);
+        assert!(matches!(err.kind, ErrorKind::RequestRefused(_)), "{err:?}");
+        assert!(!err.is_retryable());
+        assert!(matches!(
+            refusal_of(&err),
+            AuthorizeError::AuthorizationPresent
+        ));
+    }
+
+    #[test]
+    fn another_boxed_error_is_a_retryable_connection_failure() {
+        let err = transport_error(BoxError::from("the pipe broke"));
+
+        assert!(matches!(&err.kind, ErrorKind::Connection(m) if m == "the pipe broke"));
+        assert!(err.is_retryable());
     }
 }
