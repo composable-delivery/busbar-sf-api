@@ -130,7 +130,7 @@ jiff = { version = "1.0", features = ["serde"] }
 bytes = "1.7"
 zeroize = "1.9"
 tempfile = "3.12"
-zip = { version = "9.8", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 dirs = "6.0"
 
 # Crypto (for JWT)
