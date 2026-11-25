@@ -413,6 +413,7 @@ impl BulkApiClient {
     }
 
     /// Wait for a query job to complete (internal implementation).
+    #[cfg(feature = "query-builder")]
     #[instrument(skip(self))]
     async fn wait_for_query_job_internal(&self, job_id: &str) -> Result<QueryJob> {
         let start = std::time::Instant::now();

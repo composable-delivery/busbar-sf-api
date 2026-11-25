@@ -263,6 +263,7 @@ pub(crate) struct CreateQueryJobRequest {
 
 impl CreateQueryJobRequest {
     /// Create a new query job request (internal).
+    #[cfg(any(feature = "query-builder", test))]
     pub(crate) fn new(soql: impl Into<String>) -> Self {
         Self {
             query: soql.into(),
