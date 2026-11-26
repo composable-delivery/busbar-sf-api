@@ -28,11 +28,14 @@ tracing.workspace = true
 base64.workspace = true
 # Needs busbar-sf-types 0.0.2. LOCAL ONLY: `path` points at the unreleased clone of
 # busbar-sf-types and is removed once 0.0.2 is published.
-busbar-sf-types = { version = "0.0.2", path = "../../../sf-types-review/crates/sf-types", optional = true, features = ["deploy", "metadata_api"] }
+busbar-sf-types = { version = "0.0.2", path = "../../../sf-types-review/crates/sf-types", optional = true, features = ["deploy", "metadata_api", "packaging", "registry"] }
 zip = { workspace = true, optional = true }
 quick-xml = { workspace = true, features = ["serialize"], optional = true }
 
 [dev-dependencies]
+# The component types the tests and doc examples of the `typed` feature deploy. LOCAL ONLY
+# `path`, as above.
+busbar-sf-types = { version = "0.0.2", path = "../../../sf-types-review/crates/sf-types", features = ["apex", "custommetadata", "integration", "objects", "reports"] }
 wiremock.workspace = true
 tower.workspace = true
 http.workspace = true

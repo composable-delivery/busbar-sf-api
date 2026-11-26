@@ -88,8 +88,75 @@ pub enum ErrorKind {
     Timeout,
     #[error("IO error: {0}")]
     Io(String),
+    /// An archive of typed components was asked for before any component was added to it.
+    #[error("an archive of no components is not deployed")]
+    NoComponents,
+    /// A typed component has no `fullName`, so it has no file name and no manifest member.
+    #[error("a {metadata_type} component has no full name")]
+    MissingFullName {
+        /// The Metadata API name of the component's type.
+        metadata_type: &'static str,
+    },
+    /// The `fullName` of a typed component is not usable as a file name: it is `.` or `..`,
+    /// or holds a path separator or a control character.
+    #[error("the full name of a {metadata_type} component is not a file name")]
+    InvalidFullName {
+        /// The Metadata API name of the component's type.
+        metadata_type: &'static str,
+    },
+    /// Two typed components of one type and one `fullName` were added to one archive.
+    #[error("two {metadata_type} components have the same full name")]
+    DuplicateComponent {
+        /// The Metadata API name of the components' type.
+        metadata_type: &'static str,
+    },
+    /// A typed component, or the manifest that lists the components, was not written as XML.
+    #[error("a {metadata_type} component does not serialize to XML")]
+    ComponentNotSerialized {
+        /// The Metadata API name of the component's type; `Package` for the manifest.
+        metadata_type: &'static str,
+    },
+    /// A typed component is of a type that is not deployed from its typed value alone.
+    #[error("{metadata_type} components are not deployed from typed values: {reason}")]
+    UnsupportedComponent {
+        /// The Metadata API name of the component's type.
+        metadata_type: &'static str,
+        /// Why the type is refused.
+        reason: UnsupportedComponent,
+    },
     #[error("{0}")]
     Other(String),
+}
+
+/// Why a metadata type is refused by [`ErrorKind::UnsupportedComponent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum UnsupportedComponent {
+    /// The registry of metadata types has no type of that name, so the directory and the
+    /// file suffix of the component are unknown.
+    #[error("the registry of metadata types does not list the type")]
+    Unregistered,
+    /// A component of the type is a metadata file and one or more content files beside it,
+    /// such as the body of an Apex class or the files of a Lightning web component.
+    #[error("the type needs content files beside its metadata file")]
+    ContentFile,
+    /// A component of the type is an element of the file of its parent component, such as a
+    /// custom field of a custom object.
+    #[error("the type is written inside the file of its parent type {parent}")]
+    Child {
+        /// The Metadata API name of the parent type.
+        parent: &'static str,
+    },
+    /// A component of the type is stored in a folder, such as a report.
+    #[error("the type is stored in folders")]
+    InFolder,
+    /// The type is a folder of other components, such as a report folder.
+    #[error("the type is a folder")]
+    Folder,
+    /// The registry gives the type a file layout other than one XML file named for the
+    /// component in the type's directory.
+    #[error("the type has a file layout that is not one XML file per component")]
+    Layout,
 }
 
 /// Build a comprehensive, human-readable summary of a failed deploy from the
