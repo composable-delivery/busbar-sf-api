@@ -174,7 +174,7 @@ mod tests {
 
     use super::super::tests::{body_text, plain_client};
     use super::*;
-    use crate::error::{ErrorKind, UnsupportedComponent};
+    use crate::error::{ErrorKind, UnsupportedReason};
 
     const VALIDATE_FINAL: &str =
         include_str!("../../tests/fixtures/deploy/validate-with-tests-final.xml");
@@ -291,7 +291,7 @@ mod tests {
                 error.kind,
                 ErrorKind::UnsupportedComponent {
                     metadata_type: "ApexClass",
-                    reason: UnsupportedComponent::ContentFile,
+                    reason: UnsupportedReason::ContentFile,
                 }
             ),
             "{error:?}"

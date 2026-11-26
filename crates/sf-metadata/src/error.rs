@@ -52,6 +52,7 @@ impl Error {
 struct HttpStatus(u16);
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ErrorKind {
     #[error("Client error: {0}")]
     Client(String),
@@ -122,7 +123,7 @@ pub enum ErrorKind {
         /// The Metadata API name of the component's type.
         metadata_type: &'static str,
         /// Why the type is refused.
-        reason: UnsupportedComponent,
+        reason: UnsupportedReason,
     },
     #[error("{0}")]
     Other(String),
@@ -131,11 +132,20 @@ pub enum ErrorKind {
 /// Why a metadata type is refused by [`ErrorKind::UnsupportedComponent`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
-pub enum UnsupportedComponent {
+pub enum UnsupportedReason {
     /// The registry of metadata types has no type of that name, so the directory and the
     /// file suffix of the component are unknown.
     #[error("the registry of metadata types does not list the type")]
     Unregistered,
+    /// The registry does not list the type, and the name of the type ends in `Settings`, as
+    /// the name of each type of org settings does, such as `SecuritySettings`.
+    ///
+    /// The registry has one entry, `Settings`, for every type of org settings, and nothing
+    /// states which types it stands for or what a component of one is named.
+    #[error(
+        "the registry of metadata types does not list the type, which is named as org settings are"
+    )]
+    Settings,
     /// A component of the type is a metadata file and one or more content files beside it,
     /// such as the body of an Apex class or the files of a Lightning web component.
     #[error("the type needs content files beside its metadata file")]
@@ -147,16 +157,18 @@ pub enum UnsupportedComponent {
         /// The Metadata API name of the parent type.
         parent: &'static str,
     },
-    /// A component of the type is stored in a folder, such as a report.
-    #[error("the type is stored in folders")]
+    /// The file of a component of the type is in a subdirectory of the type's directory, named
+    /// for a folder or for a component: a report is in the directory of its report folder, and
+    /// a territory model is in a directory of its own name.
+    #[error("the type's files are in subdirectories of its directory")]
     InFolder,
     /// The type is a folder of other components, such as a report folder.
     #[error("the type is a folder")]
     Folder,
-    /// The registry gives the type a file layout other than one XML file named for the
-    /// component in the type's directory.
-    #[error("the type has a file layout that is not one XML file per component")]
-    Layout,
+    /// The registry gives the type a way of finding its files that is none of the ones this
+    /// crate knows, or no file suffix.
+    #[error("the type's files are not one XML file per component")]
+    OtherFileLayout,
 }
 
 /// Build a comprehensive, human-readable summary of a failed deploy from the

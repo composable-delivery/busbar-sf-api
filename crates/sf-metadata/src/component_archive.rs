@@ -9,14 +9,20 @@
 //! Only a type whose component is one XML file is written. A type that needs more, or that the
 //! registry does not list, is refused with [`ErrorKind::UnsupportedComponent`]:
 //!
-//! | [`UnsupportedComponent`] | Refused types | Examples |
+//! | [`UnsupportedReason`] | Refused types | Examples |
 //! |---|---|---|
-//! | `Unregistered` | types the registry does not list by their Metadata API name | `SecuritySettings` |
+//! | `Settings` | types of org settings, which the registry lists only as `Settings` | `SecuritySettings` |
+//! | `Unregistered` | other types the registry does not list by their Metadata API name | |
 //! | `ContentFile` | types with content files beside the metadata file | `ApexClass`, `StaticResource`, `LightningComponentBundle` |
 //! | `Child` | types written inside their parent's file | `CustomField`, `CustomLabel` |
-//! | `InFolder` | types stored in folders | `Report`, `Dashboard` |
+//! | `InFolder` | types whose files are in subdirectories of the type's directory | `Report`, `Dashboard`, `Territory2Model` |
 //! | `Folder` | folder types | `ReportFolder` |
-//! | `Layout` | types with any other file layout | `CustomPageWebLink` |
+//! | `OtherFileLayout` | types the registry gives a file layout this crate does not know | none of the current registry |
+//!
+//! The `fullName` is written as it is given, in the file's name and in the manifest. An org
+//! takes the name of a page layout with spaces and parentheses that way, and takes the
+//! percent-encoded form a retrieved archive has (`%28`, `%29`) as well, so a name is never
+//! encoded or decoded here.
 //!
 //! # Examples
 //!
@@ -51,14 +57,14 @@ use std::fmt;
 use std::io::{Cursor, Write};
 
 use busbar_sf_types::common::MetadataWithContent;
-use busbar_sf_types::descriptor::Described;
+use busbar_sf_types::descriptor::{Described, TypeDescriptor, TypeKind};
 use busbar_sf_types::packaging::packages::{Package, PackageTypeMembers};
 use busbar_sf_types::registry::{self, Adapter, RegisteredType};
 use busbar_sf_types::traits::{MetadataType, XmlSerializable};
 use zip::write::SimpleFileOptions;
 use zip::{DateTime, ZipWriter};
 
-use crate::error::{Error, ErrorKind, Result, UnsupportedComponent};
+use crate::error::{Error, ErrorKind, Result, UnsupportedReason};
 
 /// The path of the manifest in the archive.
 const MANIFEST_PATH: &str = "package.xml";
@@ -100,7 +106,7 @@ impl ComponentArchive {
     ///
     /// The path is the type's directory, the component's `fullName` and the type's suffix,
     /// such as `objects/Invoice__c.object`. A type that has one component of a fixed name,
-    /// such as `CustomLabels`, takes that name and needs no `fullName`.
+    /// `CustomLabels`, takes that name: its `fullName` is absent or is that name.
     ///
     /// # Errors
     ///
@@ -109,7 +115,8 @@ impl ComponentArchive {
     /// - [`ErrorKind::UnsupportedComponent`] when the type is not one XML file per component
     ///   or is not in the registry,
     /// - [`ErrorKind::MissingFullName`] when the component has no `fullName` or an empty one,
-    /// - [`ErrorKind::InvalidFullName`] when the `fullName` is not usable as a file name,
+    /// - [`ErrorKind::InvalidFullName`] when the `fullName` is not usable as a file name, or
+    ///   is not the fixed name of a type that has one,
     /// - [`ErrorKind::DuplicateComponent`] when the archive holds a component of the same
     ///   type and `fullName`,
     /// - [`ErrorKind::ComponentNotSerialized`] when the component does not serialize.
@@ -194,6 +201,14 @@ impl ComponentArchive {
     /// Writes the archive as a zip file: `package.xml`, then each component's file in the
     /// order of [`paths`](Self::paths).
     ///
+    /// The files are at the root of the archive, with no directory for the package around
+    /// them, so the bytes are deployed with the `singlePackage` option true; an org finds no
+    /// `package.xml` in them otherwise.
+    /// [`MetadataClient::deploy_component_archive`](crate::MetadataClient::deploy_component_archive)
+    /// sets the option, and a caller that sends the bytes with
+    /// [`MetadataClient::deploy_archive`](crate::MetadataClient::deploy_archive) sets it
+    /// itself.
+    ///
     /// The same components and API version give the same bytes.
     ///
     /// # Errors
@@ -231,6 +246,7 @@ impl fmt::Debug for ComponentArchive {
 }
 
 /// Where the registry puts the file of a component of one metadata type.
+#[derive(Debug)]
 struct Location {
     metadata_type: &'static str,
     directory: &'static str,
@@ -241,45 +257,67 @@ struct Location {
 }
 
 impl Location {
-    /// Returns the location of the components of `T`, or the reason `T` is not one XML file
-    /// per component.
+    /// Returns the location of the components of `T`, or an
+    /// [`ErrorKind::UnsupportedComponent`] with the reason `T` is not one XML file per
+    /// component.
     fn of<T: MetadataType>() -> Result<Self> {
         let metadata_type = T::METADATA_TYPE_NAME;
-        let unsupported = |reason| {
+        Self::of_type(metadata_type, T::DESCRIPTOR).map_err(|reason| {
             Error::new(ErrorKind::UnsupportedComponent {
                 metadata_type,
                 reason,
             })
-        };
+        })
+    }
+
+    /// Returns the location of the components of the type named `metadata_type` and described
+    /// by `descriptor`.
+    fn of_type(
+        metadata_type: &str,
+        descriptor: &TypeDescriptor,
+    ) -> std::result::Result<Self, UnsupportedReason> {
         let Some(entry) = registry::type_named(metadata_type) else {
-            return Err(unsupported(UnsupportedComponent::Unregistered));
+            return Err(match descriptor.kind() {
+                TypeKind::Settings => UnsupportedReason::Settings,
+                _ => UnsupportedReason::Unregistered,
+            });
         };
-        let top_level = registry::types()
-            .iter()
-            .any(|candidate| std::ptr::eq(candidate, entry));
-        if !top_level {
-            let reason =
-                registry::parent_of(entry).map_or(UnsupportedComponent::Layout, |parent| {
-                    UnsupportedComponent::Child {
-                        parent: parent.name(),
-                    }
-                });
-            return Err(unsupported(reason));
+        // The registry gives some types with content, such as `UserAuthCertificate`, no
+        // adapter that says so; the type's base does.
+        if descriptor.extends(MetadataWithContent::DESCRIPTOR) {
+            return Err(UnsupportedReason::ContentFile);
         }
-        if has_content_files(entry) || T::DESCRIPTOR.extends(MetadataWithContent::DESCRIPTOR) {
-            return Err(unsupported(UnsupportedComponent::ContentFile));
+        Self::of_entry(entry)
+    }
+
+    /// Returns the location the registry entry `entry` gives the components of its type.
+    ///
+    /// [`Adapter::Decomposed`] splits a component in the source format only: in the Metadata
+    /// API format a custom object is one file, as a type of [`Adapter::Default`] is.
+    fn of_entry(entry: &'static RegisteredType) -> std::result::Result<Self, UnsupportedReason> {
+        if let Some(parent) = registry::parent_of(entry) {
+            return Err(UnsupportedReason::Child {
+                parent: parent.name(),
+            });
         }
+        let suffix = match entry.adapter() {
+            Adapter::Default | Adapter::Decomposed => entry.suffix(),
+            Adapter::MatchingContentFile
+            | Adapter::MixedContent
+            | Adapter::Bundle
+            | Adapter::DigitalExperience
+            | Adapter::UiBundles => return Err(UnsupportedReason::ContentFile),
+            _ => None,
+        };
         if entry.folder_content_type().is_some() {
-            return Err(unsupported(UnsupportedComponent::Folder));
+            return Err(UnsupportedReason::Folder);
         }
-        if entry.in_folder() || entry.folder_type().is_some() {
-            return Err(unsupported(UnsupportedComponent::InFolder));
+        if entry.folder_type().is_some() {
+            return Err(UnsupportedReason::InFolder);
         }
-        let Some(suffix) = entry.suffix().filter(|_| is_one_xml_file(entry)) else {
-            return Err(unsupported(UnsupportedComponent::Layout));
-        };
+        let suffix = suffix.ok_or(UnsupportedReason::OtherFileLayout)?;
         Ok(Self {
-            metadata_type,
+            metadata_type: entry.name(),
             directory: entry.directory_name(),
             suffix,
             fixed_name: entry.ignore_parsed_full_name().then_some(entry.name()),
@@ -287,44 +325,23 @@ impl Location {
     }
 
     /// Returns the name of `component` in its file's path and in the manifest.
+    ///
+    /// A component of a type with a fixed name has that name, and its `fullName` is absent or
+    /// states it.
     fn component_name<'a, T: MetadataType>(&self, component: &'a T) -> Result<&'a str> {
-        if let Some(name) = self.fixed_name {
-            return Ok(name);
-        }
         let metadata_type = self.metadata_type;
-        match component.api_name() {
-            None | Some("") => Err(Error::new(ErrorKind::MissingFullName { metadata_type })),
-            Some(name) if is_file_name(name) => Ok(name),
-            Some(_) => Err(Error::new(ErrorKind::InvalidFullName { metadata_type })),
+        let invalid = || Error::new(ErrorKind::InvalidFullName { metadata_type });
+        match (self.fixed_name, component.api_name()) {
+            (Some(fixed), None) => Ok(fixed),
+            (Some(fixed), Some(name)) if name == fixed => Ok(fixed),
+            (Some(_), Some(_)) => Err(invalid()),
+            (None, None | Some("")) => {
+                Err(Error::new(ErrorKind::MissingFullName { metadata_type }))
+            }
+            (None, Some(name)) if is_file_name(name) => Ok(name),
+            (None, Some(_)) => Err(invalid()),
         }
     }
-}
-
-/// Whether the registry's adapter of `entry` finds content files beside the metadata file.
-fn has_content_files(entry: &RegisteredType) -> bool {
-    matches!(
-        entry.adapter(),
-        Adapter::MatchingContentFile
-            | Adapter::MixedContent
-            | Adapter::Bundle
-            | Adapter::DigitalExperience
-            | Adapter::UiBundles
-    )
-}
-
-/// Whether a component of `entry` is, in the Metadata API format, one XML file named
-/// `fullName.suffix`: the registry states nothing that changes the file's name or splits it.
-///
-/// [`Adapter::Decomposed`] splits a component in the source format only; in the Metadata API
-/// format a custom object is one file.
-fn is_one_xml_file(entry: &RegisteredType) -> bool {
-    matches!(entry.adapter(), Adapter::Default | Adapter::Decomposed)
-        && entry.meta_file_suffix().is_none()
-        && entry.legacy_suffix().is_none()
-        && entry.version_separator().is_none()
-        && entry.alias_for().is_none()
-        && entry.is_addressable()
-        && !entry.unaddressable_without_parent()
 }
 
 /// Whether `name` is one path segment that names a file.
@@ -352,12 +369,13 @@ fn zip_error(error: zip::result::ZipError) -> Error {
 mod tests {
     use std::io::Read;
 
-    use busbar_sf_types::descriptor::{TypeDescriptor, TypeKind};
     use busbar_sf_types::metadata::apex::{ApexClass, StaticResource};
     use busbar_sf_types::metadata::custommetadata::{CustomLabel, CustomLabels, CustomPageWebLink};
     use busbar_sf_types::metadata::integration::RemoteSiteSetting;
+    use busbar_sf_types::metadata::layouts::Layout;
     use busbar_sf_types::metadata::objects::{CustomField, CustomObject};
     use busbar_sf_types::metadata::reports::{Report, ReportFolder};
+    use busbar_sf_types::metadata::useraccess::UserAuthCertificate;
     use serde::{Deserialize, Serialize};
     use zip::ZipArchive;
 
@@ -451,7 +469,7 @@ mod tests {
         kind
     }
 
-    fn unsupported<T: MetadataType>(component: &T) -> UnsupportedComponent {
+    fn unsupported<T: MetadataType>(component: &T) -> UnsupportedReason {
         match refusal(component) {
             ErrorKind::UnsupportedComponent {
                 metadata_type,
@@ -571,18 +589,38 @@ mod tests {
     }
 
     #[test]
-    fn a_type_of_one_fixed_name_takes_it_whatever_its_full_name() {
+    fn a_type_of_one_fixed_name_takes_it_without_a_full_name_or_with_that_one() {
+        for full_name in [None, Some("CustomLabels".to_string())] {
+            let named = CustomLabels {
+                full_name,
+                ..labels()
+            };
+            let mut archive = ComponentArchive::new(API_VERSION);
+            archive.add(&named).unwrap();
+            assert_eq!(
+                archive.paths().collect::<Vec<_>>(),
+                ["labels/CustomLabels.labels"]
+            );
+            assert_eq!(archive.package().types[0].members, ["CustomLabels"]);
+        }
+    }
+
+    #[test]
+    fn a_type_of_one_fixed_name_is_refused_with_another_full_name() {
         let named = CustomLabels {
-            full_name: Some("Ignored".to_string()),
+            full_name: Some("Other".to_string()),
             ..labels()
         };
-        let mut archive = ComponentArchive::new(API_VERSION);
-        archive.add(&named).unwrap();
-        assert_eq!(
-            archive.paths().collect::<Vec<_>>(),
-            ["labels/CustomLabels.labels"]
+        let kind = refusal(&named);
+        assert!(
+            matches!(
+                kind,
+                ErrorKind::InvalidFullName {
+                    metadata_type: "CustomLabels"
+                }
+            ),
+            "{kind:?}"
         );
-        assert_eq!(archive.package().types[0].members, ["CustomLabels"]);
     }
 
     #[test]
@@ -679,13 +717,13 @@ mod tests {
             full_name: Some("Billing".to_string()),
             ..ApexClass::default()
         };
-        assert_eq!(unsupported(&class), UnsupportedComponent::ContentFile);
+        assert_eq!(unsupported(&class), UnsupportedReason::ContentFile);
 
         let resource = StaticResource {
             full_name: Some("Logo".to_string()),
             ..StaticResource::default()
         };
-        assert_eq!(unsupported(&resource), UnsupportedComponent::ContentFile);
+        assert_eq!(unsupported(&resource), UnsupportedReason::ContentFile);
         assert_eq!(
             refusal(&resource).to_string(),
             "StaticResource components are not deployed from typed values: \
@@ -701,7 +739,7 @@ mod tests {
         };
         assert_eq!(
             unsupported(&field),
-            UnsupportedComponent::Child {
+            UnsupportedReason::Child {
                 parent: "CustomObject"
             }
         );
@@ -712,7 +750,7 @@ mod tests {
         };
         assert_eq!(
             unsupported(&label),
-            UnsupportedComponent::Child {
+            UnsupportedReason::Child {
                 parent: "CustomLabels"
             }
         );
@@ -724,48 +762,107 @@ mod tests {
             full_name: Some("Sales/Pipeline".to_string()),
             ..Report::default()
         };
-        assert_eq!(unsupported(&report), UnsupportedComponent::InFolder);
+        assert_eq!(unsupported(&report), UnsupportedReason::InFolder);
 
         let folder = ReportFolder {
             full_name: Some("Sales".to_string()),
             ..ReportFolder::default()
         };
-        assert_eq!(unsupported(&folder), UnsupportedComponent::Folder);
+        assert_eq!(unsupported(&folder), UnsupportedReason::Folder);
     }
 
     #[test]
-    fn a_type_with_another_file_layout_is_refused() {
+    fn a_type_whose_base_holds_content_is_refused_whatever_its_adapter() {
+        let entry = registry::type_named("UserAuthCertificate").unwrap();
+        assert_eq!(entry.adapter(), Adapter::Default);
+        let certificate = UserAuthCertificate {
+            full_name: Some("Signing".to_string()),
+            ..UserAuthCertificate::default()
+        };
+        assert_eq!(unsupported(&certificate), UnsupportedReason::ContentFile);
+    }
+
+    #[test]
+    fn a_type_with_a_legacy_suffix_is_placed_by_its_suffix() {
         let link = CustomPageWebLink {
             full_name: Some("Help".to_string()),
             ..CustomPageWebLink::default()
         };
-        assert_eq!(unsupported(&link), UnsupportedComponent::Layout);
+        let mut archive = ComponentArchive::new(API_VERSION);
+        archive.add(&link).unwrap();
+        assert_eq!(
+            archive.paths().collect::<Vec<_>>(),
+            ["weblinks/Help.weblink"]
+        );
+    }
+
+    #[test]
+    fn a_full_name_with_spaces_and_parentheses_is_written_as_it_is() {
+        let layout = Layout {
+            full_name: Some("Account-Sales (Marketing) Layout".to_string()),
+            ..Layout::default()
+        };
+        let mut archive = ComponentArchive::new(API_VERSION);
+        archive.add(&layout).unwrap();
+        assert_eq!(
+            archive.paths().collect::<Vec<_>>(),
+            ["layouts/Account-Sales (Marketing) Layout.layout"]
+        );
+        assert_eq!(
+            archive.package().types[0].members,
+            ["Account-Sales (Marketing) Layout"]
+        );
+        let zip = archive.to_zip().unwrap();
+        let xml = file_text(&zip, "layouts/Account-Sales (Marketing) Layout.layout");
+        assert_eq!(Layout::from_metadata_xml(&xml).unwrap(), layout);
+    }
+
+    /// Declares a metadata type that is not one of the types crate's, named `$name` in the
+    /// Metadata API and of the kind `$kind`.
+    macro_rules! mock_type {
+        ($type:ident, $name:literal, $kind:expr) => {
+            impl Described for $type {
+                const DESCRIPTOR: &'static TypeDescriptor =
+                    &TypeDescriptor::new(stringify!($type), Some($name), $kind, "tests", "typed");
+            }
+
+            impl MetadataType for $type {
+                const METADATA_TYPE_NAME: &'static str = $name;
+
+                fn api_name(&self) -> Option<&str> {
+                    self.full_name.as_deref()
+                }
+            }
+        };
     }
 
     /// A metadata type the registry does not list.
     #[derive(Debug, Clone, Serialize, Deserialize)]
     struct Unlisted {
-        #[serde(rename = "fullName")]
         full_name: Option<String>,
     }
+    mock_type!(Unlisted, "Unlisted", TypeKind::MetadataComponent);
 
-    static UNLISTED_DESCRIPTOR: TypeDescriptor = TypeDescriptor::new(
-        "Unlisted",
-        Some("Unlisted"),
-        TypeKind::MetadataComponent,
-        "tests",
-        "typed",
-    );
-
-    impl Described for Unlisted {
-        const DESCRIPTOR: &'static TypeDescriptor = &UNLISTED_DESCRIPTOR;
+    /// A type of org settings, which the registry does not list by its name.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct UnlistedSettings {
+        full_name: Option<String>,
     }
+    mock_type!(UnlistedSettings, "UnlistedSettings", TypeKind::Settings);
 
-    impl MetadataType for Unlisted {
-        const METADATA_TYPE_NAME: &'static str = "Unlisted";
+    /// A type the registry places whose value does not serialize.
+    #[derive(Debug, Clone, Deserialize)]
+    struct Unwritable {
+        full_name: Option<String>,
+    }
+    mock_type!(Unwritable, "RemoteSiteSetting", TypeKind::MetadataComponent);
 
-        fn api_name(&self) -> Option<&str> {
-            self.full_name.as_deref()
+    /// The text of the error [`Unwritable`] fails to serialize with.
+    const UNWRITABLE_SECRET: &str = "the content of the component";
+
+    impl Serialize for Unwritable {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> std::result::Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom(UNWRITABLE_SECRET))
         }
     }
 
@@ -774,6 +871,166 @@ mod tests {
         let unlisted = Unlisted {
             full_name: Some("Anything".to_string()),
         };
-        assert_eq!(unsupported(&unlisted), UnsupportedComponent::Unregistered);
+        assert_eq!(unsupported(&unlisted), UnsupportedReason::Unregistered);
     }
+
+    #[test]
+    fn an_unlisted_type_of_the_settings_kind_is_refused_as_settings() {
+        let settings = UnlistedSettings {
+            full_name: Some("Unlisted".to_string()),
+        };
+        assert_eq!(unsupported(&settings), UnsupportedReason::Settings);
+    }
+
+    #[test]
+    fn a_component_that_does_not_serialize_is_refused_without_the_writers_error() {
+        let unwritable = Unwritable {
+            full_name: Some("Alpha".to_string()),
+        };
+        let mut archive = ComponentArchive::new(API_VERSION);
+
+        let error = archive.add(&unwritable).unwrap_err();
+
+        assert!(
+            matches!(
+                error.kind,
+                ErrorKind::ComponentNotSerialized {
+                    metadata_type: "RemoteSiteSetting"
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(error.source.is_none(), "{error:?}");
+        assert!(!format!("{error:?} {error}").contains(UNWRITABLE_SECRET));
+        assert!(archive.is_empty());
+        assert_eq!(archive.package().types, []);
+    }
+
+    /// The names of the top-level registry types `of_entry` answers with `reason`, sorted.
+    fn refused_for(reason: UnsupportedReason) -> Vec<&'static str> {
+        registry::types()
+            .iter()
+            .filter(|entry| Location::of_entry(entry).err() == Some(reason))
+            .map(RegisteredType::name)
+            .collect()
+    }
+
+    /// The top-level registry types `of_entry` places.
+    fn placed() -> impl Iterator<Item = (&'static RegisteredType, Location)> {
+        registry::types()
+            .iter()
+            .filter_map(|entry| Some((entry, Location::of_entry(entry).ok()?)))
+    }
+
+    #[test]
+    fn every_registry_type_is_placed_or_refused_for_a_pinned_reason() {
+        assert_eq!(refused_for(UnsupportedReason::ContentFile), CONTENT_FILE);
+        assert_eq!(refused_for(UnsupportedReason::InFolder), IN_FOLDER);
+        assert_eq!(refused_for(UnsupportedReason::Folder), FOLDER);
+        assert_eq!(refused_for(UnsupportedReason::OtherFileLayout), [""; 0]);
+        let refused = CONTENT_FILE.len() + IN_FOLDER.len() + FOLDER.len();
+        assert_eq!(placed().count() + refused, registry::types().len());
+
+        for parent in registry::types() {
+            for child in parent.children() {
+                assert_eq!(
+                    Location::of_entry(child).err(),
+                    Some(UnsupportedReason::Child {
+                        parent: parent.name()
+                    }),
+                    "{}",
+                    child.name()
+                );
+            }
+        }
+    }
+
+    /// What the registry states of the placed types besides directory and suffix. A regenerated
+    /// registry that states more of one fails here, before a component is written to a path
+    /// that statement changes.
+    #[test]
+    fn a_placed_type_has_nothing_that_changes_its_one_file() {
+        let mut fixed_names = Vec::new();
+        let mut legacy_suffixes = Vec::new();
+        for (entry, location) in placed() {
+            let name = entry.name();
+            assert_eq!(location.metadata_type, name);
+            assert!(is_file_name(location.directory), "{name}");
+            assert!(is_file_name(location.suffix), "{name}");
+            assert!(!entry.in_folder(), "{name}");
+            assert_eq!(entry.meta_file_suffix(), None, "{name}");
+            assert_eq!(entry.version_separator(), None, "{name}");
+            assert_eq!(entry.alias_for(), None, "{name}");
+            assert!(entry.is_addressable(), "{name}");
+            assert!(!entry.unaddressable_without_parent(), "{name}");
+            fixed_names.extend(location.fixed_name);
+            legacy_suffixes.extend(entry.legacy_suffix().map(|_| name));
+        }
+        assert_eq!(fixed_names, ["CustomLabels"]);
+        // An org validates `weblinks/<name>.weblink`, the suffix and not the legacy suffix.
+        assert_eq!(legacy_suffixes, ["CustomPageWebLink"]);
+    }
+
+    const CONTENT_FILE: &[&str] = &[
+        "AccessControlPolicy",
+        "AiAgentDefinitionVersion",
+        "AiAuthoringBundle",
+        "ApexClass",
+        "ApexComponent",
+        "ApexPage",
+        "ApexTrigger",
+        "AppFrameworkTemplateBundle",
+        "AuraDefinitionBundle",
+        "Certificate",
+        "ContentAsset",
+        "ContentTypeBundle",
+        "DataPipeline",
+        "DataWeaveResource",
+        "DigitalExperienceBundle",
+        "DiscoveryAIModel",
+        "DiscoveryStory",
+        "Document",
+        "DocumentTemplate",
+        "EclairGeoData",
+        "EmailTemplate",
+        "ExperienceBundle",
+        "ExperiencePropertyTypeBundle",
+        "GenAiFunction",
+        "GenAiPlannerBundle",
+        "InboundCertificate",
+        "IntegArtifactDef",
+        "LightningComponentBundle",
+        "LightningTypeBundle",
+        "NetworkBranding",
+        "Orchestration",
+        "Scontrol",
+        "SiteDotCom",
+        "SlackApp",
+        "StaticResource",
+        "UIBundle",
+        "UiPlugin",
+        "UiViewDefinition",
+        "UiWidgetBundle",
+        "ViewDefinition",
+        "WaveComponent",
+        "WaveDashboard",
+        "WaveDataflow",
+        "WaveLens",
+        "WaveRecipe",
+        "WaveTemplateBundle",
+    ];
+    const IN_FOLDER: &[&str] = &[
+        "Dashboard",
+        "Report",
+        "Territory2",
+        "Territory2Model",
+        "Territory2Rule",
+    ];
+    const FOLDER: &[&str] = &[
+        "DashboardFolder",
+        "DocumentFolder",
+        "EmailFolder",
+        "EmailTemplateFolder",
+        "ReportFolder",
+    ];
 }

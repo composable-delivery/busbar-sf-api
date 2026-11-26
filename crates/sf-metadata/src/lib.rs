@@ -101,7 +101,7 @@ pub use deploy::{CancelDeployResult, ComponentFailure, DeployOptions, DeployResu
 pub use describe::{
     DescribeMetadataResult, DescribeValueTypeResult, MetadataType, PicklistEntry, ValueTypeField,
 };
-pub use error::{Error, ErrorKind, Result, UnsupportedComponent};
+pub use error::{Error, ErrorKind, Result, UnsupportedReason};
 pub use list::MetadataComponent;
 pub use retrieve::{
     PackageManifest, PackageTypeMembers, RetrieveMessage, RetrieveOptions, RetrieveResult,
