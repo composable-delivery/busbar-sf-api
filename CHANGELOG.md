@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `busbar-sf-auth`: `SfdxAuthUrl` parses a `force://` auth URL.
 - `busbar-sf-auth`: `SalesforceCredentials::revoke_session_with_http_client` and `SalesforceCredentials::from_sfdx_auth_url_with_http_client` send their request through a caller-supplied `SfHttpClient` and are available without the `reqwest` feature; `revoke_session` and `from_sfdx_auth_url` run the same code with the default client.
 - `busbar-sf-metadata`: `MetadataClient::from_client` builds a client over a `SalesforceClient`, `MetadataClient::deploy_archive` and `MetadataClient::deploy_status` deploy a zip archive and poll it (`typed` feature), and `Error::http_status` returns the status of a non-2xx answer.
-- `busbar-sf-metadata`: the `typed_deploy` module builds and parses the deploy and `checkDeployStatus` messages (`typed` feature).
+- `busbar-sf-metadata`: the `typed_deploy` module builds and parses the deploy and `checkDeployStatus` messages (`typed` feature), and re-exports the generated `DeployOptions`, `AsyncResult`, `DeployResult` and `DeployStatus` that `deploy_archive` and `deploy_status` use, apart from the hand-written types of the same names at the crate root.
 
 ### Changed
 

@@ -13,6 +13,9 @@ impl super::MetadataClient {
     /// in the correct directory structure (e.g., `classes/MyClass.cls`).
     ///
     /// Returns the async process ID for tracking the deployment.
+    ///
+    /// With the `typed` feature, `deploy_archive` is the same operation with
+    /// the generated options type, which holds every member the API declares.
     pub async fn deploy(&self, package_zip: &[u8], options: DeployOptions) -> Result<String> {
         let encoded_zip = general_purpose::STANDARD.encode(package_zip);
 

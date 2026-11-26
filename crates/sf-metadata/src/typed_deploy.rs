@@ -3,11 +3,24 @@
 //! The functions here build the `deploy` and `checkDeployStatus` operation
 //! elements from [`DeployOptions`] and read the replies into [`AsyncResult`]
 //! and [`DeployResult`]. They perform no I/O.
+//!
+//! [`DeployOptions`], [`AsyncResult`], [`DeployResult`] and [`DeployStatus`]
+//! here are the types `busbar-sf-types` generates from the Metadata API's
+//! declarations, re-exported. They are what
+//! [`MetadataClient::deploy_archive`](crate::MetadataClient::deploy_archive)
+//! and [`MetadataClient::deploy_status`](crate::MetadataClient::deploy_status)
+//! take and return, and hold every member the API declares. The types of the
+//! same names at the crate root ([`crate::DeployOptions`],
+//! [`crate::DeployResult`], [`crate::DeployStatus`]) are a smaller hand-written
+//! set, available without the `typed` feature, that
+//! [`MetadataClient::deploy`](crate::MetadataClient::deploy) and
+//! [`MetadataClient::check_deploy_status`](crate::MetadataClient::check_deploy_status)
+//! use.
 
 use base64::{engine::general_purpose, Engine as _};
 use busbar_sf_client::security::xml;
-use busbar_sf_types::metadata::deploy::DeployOptions;
-use busbar_sf_types::metadata::metadata_api::{AsyncResult, DeployResult};
+pub use busbar_sf_types::metadata::deploy::DeployOptions;
+pub use busbar_sf_types::metadata::metadata_api::{AsyncResult, DeployResult, DeployStatus};
 use serde::Deserialize;
 
 use crate::error::{Error, ErrorKind, Result};

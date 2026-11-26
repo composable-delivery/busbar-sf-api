@@ -1,14 +1,15 @@
-use busbar_sf_types::metadata::deploy::DeployOptions;
-use busbar_sf_types::metadata::metadata_api::{AsyncResult, DeployResult};
-
 use crate::error::Result;
 use crate::typed_deploy::{
     check_deploy_status_body, deploy_body, parse_check_deploy_status_response,
-    parse_deploy_response,
+    parse_deploy_response, AsyncResult, DeployOptions, DeployResult,
 };
 
 impl super::MetadataClient {
-    /// Start a deployment of `archive` with the generated [`DeployOptions`].
+    /// Start a deployment of `archive` with the generated
+    /// [`typed_deploy::DeployOptions`](DeployOptions).
+    ///
+    /// [`deploy`](Self::deploy) is the same operation with the hand-written
+    /// [`crate::DeployOptions`], available without the `typed` feature.
     ///
     /// Returns the [`AsyncResult`] of the `deploy` call; its `id` names the
     /// deployment for [`deploy_status`](Self::deploy_status).
@@ -22,7 +23,12 @@ impl super::MetadataClient {
         parse_deploy_response(&response)
     }
 
-    /// Read the state of the deployment `id` as the generated [`DeployResult`].
+    /// Read the state of the deployment `id` as the generated
+    /// [`typed_deploy::DeployResult`](DeployResult).
+    ///
+    /// [`check_deploy_status`](Self::check_deploy_status) is the same operation
+    /// read into the hand-written [`crate::DeployResult`], available without
+    /// the `typed` feature.
     pub async fn deploy_status(&self, id: &str, include_details: bool) -> Result<DeployResult> {
         let body = check_deploy_status_body(id, include_details);
         let response = self.call("checkDeployStatus", &body).await?;
