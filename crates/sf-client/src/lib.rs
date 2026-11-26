@@ -82,7 +82,7 @@ pub use request::{RequestBuilder, RequestMethod};
 pub use response::{ApiUsage, Response, ResponseExt};
 pub use retry::{BackoffStrategy, RetryConfig, RetryPolicy};
 pub use salesforce_client::{QueryResult, SalesforceClient};
-pub use transport::{BoxError, HttpRequest, HttpResponse, HttpService};
+pub use transport::{BodyLimitExceeded, BoxError, HttpRequest, HttpResponse, HttpService};
 
 #[cfg(feature = "reqwest")]
 pub use transport::ReqwestService;

@@ -104,6 +104,17 @@ pub enum ErrorKind {
     #[error("Request refused: {0}")]
     RequestRefused(String),
 
+    /// The response body is longer than
+    /// [`ClientConfig::max_response_bytes`](crate::ClientConfig::max_response_bytes),
+    /// so it was not returned. Not retryable.
+    ///
+    /// `limit` is the limit in bytes. The error holds none of the body.
+    #[error("Response too large: the body exceeds {limit} bytes")]
+    ResponseTooLarge {
+        /// The limit the body exceeded, in bytes.
+        limit: usize,
+    },
+
     /// JSON serialization/deserialization error.
     #[error("JSON error: {0}")]
     Json(String),
@@ -210,6 +221,9 @@ mod tests {
 
         let err = Error::new(ErrorKind::Authentication("invalid".to_string()));
         assert!(!err.is_retryable());
+
+        let err = Error::new(ErrorKind::ResponseTooLarge { limit: 1 });
+        assert!(!err.is_retryable());
     }
 
     #[test]
@@ -284,6 +298,10 @@ mod tests {
             (
                 ErrorKind::Connection("refused".into()),
                 "Connection error: refused",
+            ),
+            (
+                ErrorKind::ResponseTooLarge { limit: 1024 },
+                "Response too large: the body exceeds 1024 bytes",
             ),
             (
                 ErrorKind::Json("unexpected EOF".into()),

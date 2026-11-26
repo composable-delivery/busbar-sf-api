@@ -21,6 +21,30 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// A cloneable, type-erased transport service.
 pub type HttpService = tower::util::BoxCloneSyncService<HttpRequest, HttpResponse, BoxError>;
 
+/// The error a transport service returns when it stops reading a response
+/// body that is longer than its limit.
+///
+/// [`SfHttpClient`](crate::SfHttpClient) returns it as
+/// [`ErrorKind::ResponseTooLarge`], which is not retried. It holds the limit
+/// and none of the body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the response body exceeds {limit} bytes")]
+pub struct BodyLimitExceeded {
+    limit: usize,
+}
+
+impl BodyLimitExceeded {
+    /// Creates the error for a body longer than `limit` bytes.
+    pub fn new(limit: usize) -> Self {
+        Self { limit }
+    }
+
+    /// Returns the limit the body exceeded, in bytes.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+}
+
 /// Maps an error returned by a transport service to an [`Error`].
 ///
 /// - A boxed [`AuthorizeError`], from [`Authorize`](crate::Authorize) or from
@@ -29,6 +53,8 @@ pub type HttpService = tower::util::BoxCloneSyncService<HttpRequest, HttpRespons
 ///   retryable, because the request was refused before it was sent and
 ///   sending it again is refused the same way. The `AuthorizeError` is the
 ///   error's `source()`.
+/// - A boxed [`BodyLimitExceeded`] maps to [`ErrorKind::ResponseTooLarge`],
+///   which is not retryable, with the `BodyLimitExceeded` as its `source()`.
 /// - A boxed `reqwest::Error` maps exactly as `From<reqwest::Error>` does
 ///   (when the `reqwest` feature is enabled).
 /// - Any other error maps to [`ErrorKind::Connection`], which is retryable.
@@ -38,6 +64,17 @@ pub(crate) fn transport_error(err: BoxError) -> Error {
             return Error {
                 kind: ErrorKind::RequestRefused(refusal.to_string()),
                 source: Some(refusal),
+            };
+        }
+        Err(err) => err,
+    };
+    let err = match err.downcast::<BodyLimitExceeded>() {
+        Ok(exceeded) => {
+            return Error {
+                kind: ErrorKind::ResponseTooLarge {
+                    limit: exceeded.limit(),
+                },
+                source: Some(exceeded),
             };
         }
         Err(err) => err,
@@ -65,7 +102,7 @@ mod reqwest_service {
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
-    use super::{BoxError, HttpRequest, HttpResponse};
+    use super::{BodyLimitExceeded, BoxError, HttpRequest, HttpResponse};
     use crate::authorize::{AuthorizeError, Placement};
     use crate::config::ClientConfig;
     use crate::error::{Error, ErrorKind, Result};
@@ -78,6 +115,15 @@ mod reqwest_service {
     /// Each call converts the request to a reqwest request, sends it, and
     /// buffers the whole response body, keeping the status, version and headers.
     ///
+    /// The body is read up to the service's limit, which is
+    /// [`ClientConfig::max_response_bytes`] for a service built from a
+    /// [`ClientConfig`]. A response whose known length exceeds the limit is
+    /// refused before its body is read, and a body of unknown or understated
+    /// length is refused once the bytes received exceed the limit, so no more
+    /// than the limit plus one chunk is read. The refusal is a boxed
+    /// [`BodyLimitExceeded`], which [`SfHttpClient`](crate::SfHttpClient)
+    /// returns as the non-retryable [`ErrorKind::ResponseTooLarge`].
+    ///
     /// A request that still carries a [`Placement`] in its extensions asked
     /// for a credential that no service, such as
     /// [`Authorize`](crate::Authorize), applied. It is refused before any
@@ -88,11 +134,13 @@ mod reqwest_service {
     #[derive(Debug, Clone)]
     pub struct ReqwestService {
         client: reqwest::Client,
+        max_response_bytes: usize,
     }
 
     impl ReqwestService {
         /// Builds the reqwest client from the timeouts, pool settings, user
-        /// agent and compression settings of `config`.
+        /// agent and compression settings of `config`, and reads each
+        /// response body up to `config.max_response_bytes`.
         ///
         /// The client follows a redirect only to the scheme, host and port of
         /// the request it answers, so a request body or header that carries a
@@ -130,7 +178,10 @@ mod reqwest_service {
                 .build()
                 .map_err(|e| Error::with_source(ErrorKind::Config(e.to_string()), e))?;
 
-            Ok(Self { client })
+            Ok(Self {
+                client,
+                max_response_bytes: config.max_response_bytes,
+            })
         }
 
         /// Builds the reqwest client from a caller-configured
@@ -143,6 +194,11 @@ mod reqwest_service {
         /// request it answers, so a request body or header that carries a
         /// credential is never sent to another origin.
         ///
+        /// Each response body is read up to
+        /// [`ClientConfig::DEFAULT_MAX_RESPONSE_BYTES`];
+        /// [`with_max_response_bytes`](Self::with_max_response_bytes) sets
+        /// another limit.
+        ///
         /// # Errors
         ///
         /// Returns [`ErrorKind::Config`] when reqwest cannot build the client.
@@ -151,8 +207,46 @@ mod reqwest_service {
                 .redirect(same_origin_redirects())
                 .build()
                 .map_err(|e| Error::with_source(ErrorKind::Config(e.to_string()), e))?;
-            Ok(Self { client })
+            Ok(Self {
+                client,
+                max_response_bytes: ClientConfig::DEFAULT_MAX_RESPONSE_BYTES,
+            })
         }
+
+        /// Reads each response body up to `limit` bytes.
+        ///
+        /// An [`SfHttpClient`](crate::SfHttpClient) also refuses a body longer
+        /// than its own [`ClientConfig::max_response_bytes`], so the smaller
+        /// of the two limits applies.
+        #[must_use]
+        pub fn with_max_response_bytes(mut self, limit: usize) -> Self {
+            self.max_response_bytes = limit;
+            self
+        }
+    }
+
+    /// Reads the body of `response`, refusing it with [`BodyLimitExceeded`]
+    /// once it is known to be longer than `limit` bytes.
+    async fn read_body(
+        mut response: reqwest::Response,
+        limit: usize,
+    ) -> std::result::Result<bytes::Bytes, BoxError> {
+        // `content_length` is the exact length of the body as it will be
+        // delivered: none when it is decoded from a `Content-Encoding`, zero
+        // for a response that has no body, such as the answer to a HEAD.
+        let known = response.content_length();
+        if known.is_some_and(|len| !usize::try_from(len).is_ok_and(|len| len <= limit)) {
+            return Err(BodyLimitExceeded::new(limit).into());
+        }
+        let capacity = known.and_then(|len| usize::try_from(len).ok()).unwrap_or(0);
+        let mut body = bytes::BytesMut::with_capacity(capacity);
+        while let Some(chunk) = response.chunk().await? {
+            if chunk.len() > limit.saturating_sub(body.len()) {
+                return Err(BodyLimitExceeded::new(limit).into());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body.freeze())
     }
 
     /// Follows a redirect to the origin of the request it answers, at most
@@ -191,6 +285,7 @@ mod reqwest_service {
                 ))));
             }
             let client = self.client.clone();
+            let limit = self.max_response_bytes;
             Box::pin(async move {
                 let request = reqwest::Request::try_from(request)?;
                 let response = client.execute(request).await?;
@@ -198,7 +293,7 @@ mod reqwest_service {
                 let status = response.status();
                 let version = response.version();
                 let headers = response.headers().clone();
-                let body = response.bytes().await?;
+                let body = read_body(response, limit).await?;
 
                 let mut out = http::Response::new(body);
                 *out.status_mut() = status;
@@ -360,6 +455,142 @@ mod reqwest_service {
                         .with_initial_delay(std::time::Duration::from_millis(10)),
                 )
                 .build()
+        }
+
+        /// The response limit of the body-limit tests.
+        const LIMIT: usize = 1024;
+
+        /// A client over a `ReqwestService` that retries and holds at most
+        /// [`LIMIT`] bytes of a body.
+        fn capped() -> crate::SfHttpClient {
+            let config = ClientConfig {
+                max_response_bytes: LIMIT,
+                ..retrying()
+            };
+            crate::SfHttpClient::new(config).unwrap()
+        }
+
+        /// Mounts a `GET /body` on `server` that answers 200 with `body`.
+        async fn body_at(server: &MockServer, body: Vec<u8>) {
+            Mock::given(method("GET"))
+                .and(path("/body"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+                .mount(server)
+                .await;
+        }
+
+        fn assert_too_large(err: &Error) {
+            assert!(
+                matches!(err.kind, ErrorKind::ResponseTooLarge { limit: LIMIT }),
+                "{err:?}"
+            );
+            assert!(!err.is_retryable());
+            let rendered = format!("{err} {err:?}");
+            assert!(!rendered.contains("ZZZZ"), "{rendered}");
+        }
+
+        #[tokio::test]
+        async fn a_body_one_byte_over_the_limit_is_refused_once() {
+            let server = MockServer::start().await;
+            body_at(&server, vec![b'Z'; LIMIT + 1]).await;
+            let client = capped();
+
+            let err = client
+                .send(client.get(format!("{}/body", server.uri())))
+                .await
+                .expect_err("the body exceeds the limit");
+
+            assert_too_large(&err);
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_body_exactly_at_the_limit_is_returned() {
+            let server = MockServer::start().await;
+            body_at(&server, vec![b'Z'; LIMIT]).await;
+            let client = capped();
+
+            let response = client
+                .send(client.get(format!("{}/body", server.uri())))
+                .await
+                .unwrap();
+
+            assert_eq!(response.bytes().await.unwrap().len(), LIMIT);
+        }
+
+        /// Serves every connection a chunked 200 response with no
+        /// `Content-Length` that sends 512-byte chunks until the client stops
+        /// reading, and returns the base URL and the number of connections.
+        async fn endless_chunked_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>)
+        {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use std::sync::Arc;
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let connections = Arc::new(AtomicUsize::new(0));
+            let counter = connections.clone();
+            tokio::spawn(async move {
+                while let Ok((mut socket, _)) = listener.accept().await {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    tokio::spawn(async move {
+                        let mut request = Vec::new();
+                        let mut buf = [0u8; 1024];
+                        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                            match socket.read(&mut buf).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => request.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                        let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+                        if socket.write_all(head).await.is_err() {
+                            return;
+                        }
+                        let mut chunk = b"200\r\n".to_vec();
+                        chunk.extend_from_slice(&[b'Z'; 512]);
+                        chunk.extend_from_slice(b"\r\n");
+                        while socket.write_all(&chunk).await.is_ok() {}
+                    });
+                }
+            });
+            (format!("http://{address}"), connections)
+        }
+
+        #[tokio::test]
+        async fn an_endless_chunked_body_without_a_length_is_refused_once() {
+            let (base, connections) = endless_chunked_server().await;
+            let client = capped();
+
+            let err = client
+                .send(client.get(format!("{base}/body")))
+                .await
+                .expect_err("the body exceeds the limit");
+
+            assert_too_large(&err);
+            assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn from_builder_reads_up_to_the_limit_it_is_given() {
+            let server = MockServer::start().await;
+            body_at(&server, vec![b'Z'; LIMIT + 1]).await;
+            let service = ReqwestService::from_builder(reqwest::Client::builder())
+                .unwrap()
+                .with_max_response_bytes(LIMIT);
+            let client = crate::SfHttpClient::with_service(service, retrying());
+
+            let err = client
+                .send(client.get(format!("{}/body", server.uri())))
+                .await
+                .expect_err("the body exceeds the service's limit");
+
+            assert_too_large(&err);
+            assert!(err
+                .source
+                .as_deref()
+                .is_some_and(|source| source.is::<BodyLimitExceeded>()));
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
         }
 
         #[tokio::test]

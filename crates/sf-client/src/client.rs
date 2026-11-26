@@ -57,6 +57,16 @@ impl SfHttpClient {
     /// [`ErrorKind::RequestRefused`](crate::ErrorKind::RequestRefused) and
     /// does not retry it. [`ReqwestService`](crate::ReqwestService) does this;
     /// a service that does not sends such a request without a credential.
+    ///
+    /// The client refuses every response whose buffered body is longer than
+    /// [`ClientConfig::max_response_bytes`] with
+    /// [`ErrorKind::ResponseTooLarge`](crate::ErrorKind::ResponseTooLarge),
+    /// and does not retry it. It sees the body only once the service has
+    /// buffered all of it, so the service bounds the memory a response takes:
+    /// it stops reading a body once it exceeds `max_response_bytes` and
+    /// returns a boxed [`BodyLimitExceeded`](crate::BodyLimitExceeded), which
+    /// the client returns as the same `ResponseTooLarge`.
+    /// [`ReqwestService`](crate::ReqwestService) does this.
     pub fn with_service<S>(service: S, config: ClientConfig) -> Self
     where
         S: tower::Service<HttpRequest, Response = HttpResponse> + Clone + Send + Sync + 'static,
@@ -155,8 +165,13 @@ impl SfHttpClient {
     /// status.
     ///
     /// There is no retry, and a 429 or 5xx status is not converted to an
-    /// error: the caller reads the status and the body. Only a failure to
-    /// build or send the request is an `Err`.
+    /// error: the caller reads the status and the body.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request cannot be built or sent, and
+    /// [`ErrorKind::ResponseTooLarge`] when the response body is longer than
+    /// [`ClientConfig::max_response_bytes`].
     pub async fn send_once(&self, request: RequestBuilder) -> Result<Response> {
         self.transport(&request).await
     }
@@ -205,6 +220,10 @@ impl SfHttpClient {
             .oneshot(http_request)
             .await
             .map_err(transport_error)?;
+        let limit = self.config.max_response_bytes;
+        if response.body().len() > limit {
+            return Err(Error::new(ErrorKind::ResponseTooLarge { limit }));
+        }
         let response = Response::from_http(response);
 
         if self.config.enable_tracing {
@@ -322,6 +341,97 @@ mod tests {
 
         assert_eq!(response.status(), 500);
         assert_eq!(response.text().await.unwrap(), "fault body");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// A client over a caller-supplied service that answers every request
+    /// with `reply`, with retry on and a 16-byte response limit, and the
+    /// number of requests that reached the service.
+    fn limited_client_over<F>(
+        reply: F,
+    ) -> (SfHttpClient, std::sync::Arc<std::sync::atomic::AtomicUsize>)
+    where
+        F: Fn() -> std::result::Result<HttpResponse, BoxError> + Clone + Send + Sync + 'static,
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let service = tower::service_fn(move |_request: HttpRequest| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(reply())
+        });
+        let config = ClientConfig::builder()
+            .with_retry(
+                crate::RetryConfig::default()
+                    .with_max_attempts(3)
+                    .with_initial_delay(Duration::from_millis(10)),
+            )
+            .with_max_response_bytes(16)
+            .build();
+        (SfHttpClient::with_service(service, config), calls)
+    }
+
+    #[tokio::test]
+    async fn a_caller_service_body_over_the_limit_is_refused_once() {
+        use std::sync::atomic::Ordering;
+
+        let (client, calls) = limited_client_over(|| {
+            Ok(http::Response::builder()
+                .status(200)
+                .body(bytes::Bytes::from_static(b"ZZZZZZZZZZZZZZZZZ"))
+                .expect("a status and a body make a response"))
+        });
+
+        let err = client
+            .send(client.get("https://example.my.salesforce.com/x"))
+            .await
+            .expect_err("the body is one byte over the limit");
+
+        assert!(
+            matches!(err.kind, ErrorKind::ResponseTooLarge { limit: 16 }),
+            "{err:?}"
+        );
+        assert!(!err.is_retryable());
+        assert!(!format!("{err} {err:?}").contains("ZZZZ"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_caller_service_body_at_the_limit_is_returned() {
+        let (client, _calls) = limited_client_over(|| {
+            Ok(http::Response::builder()
+                .status(200)
+                .body(bytes::Bytes::from_static(b"ZZZZZZZZZZZZZZZZ"))
+                .expect("a status and a body make a response"))
+        });
+
+        let response = client
+            .send_once(client.get("https://example.my.salesforce.com/x"))
+            .await
+            .unwrap();
+
+        assert_eq!(response.bytes().await.unwrap().len(), 16);
+    }
+
+    #[tokio::test]
+    async fn a_caller_service_that_stops_reading_is_refused_once() {
+        use std::sync::atomic::Ordering;
+
+        let (client, calls) =
+            limited_client_over(|| Err(Box::new(crate::BodyLimitExceeded::new(16)) as BoxError));
+
+        let err = client
+            .send(client.get("https://example.my.salesforce.com/x"))
+            .await
+            .expect_err("the service refused the body");
+
+        assert!(
+            matches!(err.kind, ErrorKind::ResponseTooLarge { limit: 16 }),
+            "{err:?}"
+        );
+        assert!(!err.is_retryable());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

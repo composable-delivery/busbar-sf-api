@@ -30,6 +30,9 @@ pub(crate) fn sanitize_rest_error(err: &busbar_sf_rest::Error) -> (String, Strin
                         ClientErrorKind::Timeout => "TIMEOUT".to_string(),
                         ClientErrorKind::Connection(_) => "CONNECTION_ERROR".to_string(),
                         ClientErrorKind::RequestRefused(_) => "REQUEST_REFUSED".to_string(),
+                        ClientErrorKind::ResponseTooLarge { .. } => {
+                            "RESPONSE_TOO_LARGE".to_string()
+                        }
                         ClientErrorKind::Json(_) => "JSON_ERROR".to_string(),
                         ClientErrorKind::InvalidUrl(_) => "INVALID_URL".to_string(),
                         ClientErrorKind::Serialization(_) => "SERIALIZATION_ERROR".to_string(),
