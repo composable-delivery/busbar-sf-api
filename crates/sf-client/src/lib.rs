@@ -73,7 +73,7 @@ mod transport;
 pub mod types;
 
 pub use authorize::{
-    AccessToken, Authorize, AuthorizeError, AuthorizeLayer, Placement, SOAP_ENVELOPE_OPEN,
+    AccessToken, Authorize, AuthorizeError, AuthorizeLayer, Placement, SoapApi, SOAP_ENVELOPE_OPEN,
 };
 pub use client::SfHttpClient;
 pub use config::{ClientConfig, ClientConfigBuilder, CompressionConfig};

@@ -336,7 +336,7 @@ mod reqwest_service {
                             "{}<soap:Body/></soap:Envelope>",
                             crate::authorize::SOAP_ENVELOPE_OPEN
                         ))
-                        .credential(Placement::SoapSessionHeader),
+                        .credential(Placement::SoapSessionHeader(crate::SoapApi::Metadata)),
                 )
                 .await
                 .expect_err("the redirect is returned, not followed");

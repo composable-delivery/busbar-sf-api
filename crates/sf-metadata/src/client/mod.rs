@@ -2,7 +2,7 @@
 
 #[cfg(feature = "reqwest")]
 use busbar_sf_auth::{Credentials, SalesforceCredentials};
-use busbar_sf_client::{Placement, SalesforceClient, SOAP_ENVELOPE_OPEN};
+use busbar_sf_client::{Placement, SalesforceClient, SoapApi, SOAP_ENVELOPE_OPEN};
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::types::DEFAULT_API_VERSION;
@@ -19,7 +19,7 @@ mod xml_helpers;
 /// Salesforce Metadata API client.
 ///
 /// The client holds no access token. Every request carries a
-/// [`Placement::SoapSessionHeader`]; the transport of the wrapped
+/// [`Placement::SoapSessionHeader`] for [`SoapApi::Metadata`]; the transport of the wrapped
 /// [`SalesforceClient`] writes the credential just before sending.
 #[derive(Debug, Clone)]
 pub struct MetadataClient {
@@ -90,7 +90,7 @@ impl MetadataClient {
             .xml(envelope)
             .header("Content-Type", "text/xml;charset=UTF-8")
             .header("SOAPAction", soap_action)
-            .credential(Placement::SoapSessionHeader);
+            .credential(Placement::SoapSessionHeader(SoapApi::Metadata));
 
         let response = self.client.send_once(request).await?;
         let status = response.status();
@@ -242,7 +242,7 @@ mod tests {
         assert!(!body_text(request).contains(TOKEN));
         assert_eq!(
             request.extensions().get::<Placement>(),
-            Some(&Placement::SoapSessionHeader)
+            Some(&Placement::SoapSessionHeader(SoapApi::Metadata))
         );
         assert_eq!(
             request.uri().to_string(),
@@ -265,8 +265,9 @@ mod tests {
         let request = &seen[0];
         let body = body_text(request);
         assert!(body.starts_with(SOAP_ENVELOPE_OPEN));
-        assert!(body.contains(&format!("<sessionId>{TOKEN}</sessionId>")));
-        assert!(body.contains("SessionHeader"));
+        assert!(body.contains(&format!(
+            r#"<SessionHeader xmlns="http://soap.sforce.com/2006/04/metadata"><sessionId>{TOKEN}</sessionId></SessionHeader>"#
+        )));
         assert_eq!(
             request.headers()[http::header::AUTHORIZATION],
             format!("Bearer {TOKEN}").as_str()

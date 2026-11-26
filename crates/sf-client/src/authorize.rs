@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::transport::{BoxError, HttpRequest, HttpResponse};
 
-/// The opening of the SOAP envelope the Metadata API requests start with, up
+/// The opening of the SOAP 1.1 envelope a SOAP request body starts with, up
 /// to and including the `>` of the `<soap:Envelope ...>` start tag.
 ///
 /// [`Authorize`] inserts the session header immediately after this text for
@@ -23,6 +23,41 @@ use crate::transport::{BoxError, HttpRequest, HttpResponse};
 pub const SOAP_ENVELOPE_OPEN: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">"#;
 
+/// A Salesforce SOAP API whose `SessionHeader` element carries the session
+/// id.
+///
+/// Each API declares `SessionHeader` and its `sessionId` child in the target
+/// namespace of its WSDL, returned by [`namespace`](Self::namespace).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SoapApi {
+    /// The Metadata API, `/services/Soap/m/<version>`.
+    Metadata,
+    /// The Apex API, `/services/Soap/s/<version>`.
+    Apex,
+    /// The Partner API, `/services/Soap/u/<version>`.
+    Partner,
+    /// The Enterprise API, `/services/Soap/c/<version>`.
+    Enterprise,
+    /// The Tooling SOAP API, `/services/Soap/T/<version>`.
+    Tooling,
+}
+
+impl SoapApi {
+    /// Returns the target namespace URI of the API's WSDL, in which its
+    /// `SessionHeader` element is declared.
+    #[must_use]
+    pub const fn namespace(self) -> &'static str {
+        match self {
+            Self::Metadata => "http://soap.sforce.com/2006/04/metadata",
+            Self::Apex => "http://soap.sforce.com/2006/08/apex",
+            Self::Partner => "urn:partner.soap.sforce.com",
+            Self::Enterprise => "urn:enterprise.soap.sforce.com",
+            Self::Tooling => "urn:tooling.soap.sforce.com",
+        }
+    }
+}
+
 /// Where a request carries its credential.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -30,8 +65,9 @@ pub enum Placement {
     /// In the `Authorization: Bearer` header.
     BearerHeader,
     /// In the `Authorization: Bearer` header and in a SOAP `SessionHeader`
-    /// element inserted after [`SOAP_ENVELOPE_OPEN`].
-    SoapSessionHeader,
+    /// element in the [`namespace`](SoapApi::namespace) of the given
+    /// [`SoapApi`], inserted after [`SOAP_ENVELOPE_OPEN`].
+    SoapSessionHeader(SoapApi),
     /// In the form body `token=<access token>`, for an OAuth 2.0 token
     /// revocation request ([RFC 7009](https://datatracker.ietf.org/doc/html/rfc7009)).
     /// The request must have an empty body and no `Authorization` header is
@@ -87,6 +123,11 @@ pub enum AuthorizeError {
     /// [`SOAP_ENVELOPE_OPEN`].
     #[error("request body does not start with the expected SOAP envelope opening")]
     NotSoapEnvelope,
+    /// A SOAP placement was requested but a `<soap:Header` element follows
+    /// [`SOAP_ENVELOPE_OPEN`], optionally after white space, so a second
+    /// header would be written.
+    #[error("request body already has a SOAP header")]
+    SoapHeaderPresent,
     /// The token cannot be written into an HTTP header.
     #[error("access token is not a valid header value")]
     InvalidToken,
@@ -111,9 +152,12 @@ pub enum AuthorizeError {
 /// - A request that already has an `Authorization` header is refused.
 /// - [`Placement::BearerHeader`] sets `Authorization: Bearer <token>`, marked
 ///   sensitive.
-/// - [`Placement::SoapSessionHeader`] sets the same header and inserts a SOAP
-///   `SessionHeader` immediately after [`SOAP_ENVELOPE_OPEN`], with the token
-///   XML-escaped. The body is not parsed.
+/// - [`Placement::SoapSessionHeader`] sets the same header and inserts
+///   `<soap:Header><SessionHeader xmlns="<namespace>"><sessionId><token></sessionId></SessionHeader></soap:Header>`
+///   immediately after [`SOAP_ENVELOPE_OPEN`], with the namespace of the
+///   placement's [`SoapApi`] and the token XML-escaped. A body that does not
+///   start with [`SOAP_ENVELOPE_OPEN`], or in which `<soap:Header` follows it,
+///   is refused. The body is not parsed.
 /// - [`Placement::RevocationForm`] sets the body to `token=<token>`, form
 ///   encoded, and `Content-Type: application/x-www-form-urlencoded`. It sets
 ///   no `Authorization` header. A request that already has a body is refused.
@@ -234,13 +278,20 @@ fn apply(
         return Err(AuthorizeError::AuthorizationPresent);
     }
 
-    if placement == Placement::SoapSessionHeader {
+    if let Placement::SoapSessionHeader(api) = placement {
         let body = request.body();
         let rest = body
             .strip_prefix(SOAP_ENVELOPE_OPEN.as_bytes())
             .ok_or(AuthorizeError::NotSoapEnvelope)?;
+        if rest
+            .trim_ascii_start()
+            .starts_with(SOAP_HEADER_OPEN.as_bytes())
+        {
+            return Err(AuthorizeError::SoapHeaderPresent);
+        }
         let session_header = Zeroizing::new(format!(
-            r#"<soap:Header><SessionHeader xmlns="http://soap.sforce.com/2006/04/metadata"><sessionId>{}</sessionId></SessionHeader></soap:Header>"#,
+            r#"<soap:Header><SessionHeader xmlns="{}"><sessionId>{}</sessionId></SessionHeader></soap:Header>"#,
+            api.namespace(),
             escape_text(token.expose_secret()).as_str()
         ));
         let mut new_body = Vec::with_capacity(body.len() + session_header.len());
@@ -289,6 +340,10 @@ fn apply(
         .insert(http::header::AUTHORIZATION, value);
     Ok(())
 }
+
+/// The start of a SOAP header element under the `soap` prefix that
+/// [`SOAP_ENVELOPE_OPEN`] binds.
+const SOAP_HEADER_OPEN: &str = "<soap:Header";
 
 fn escape_text(value: &str) -> Zeroizing<String> {
     let mut escaped = Zeroizing::new(String::with_capacity(value.len()));
@@ -427,11 +482,21 @@ mod tests {
         assert!(value.is_sensitive());
     }
 
+    /// Each API with the namespace URI its WSDL declares, written out rather
+    /// than read from [`SoapApi::namespace`] so a wrong URI fails the tests.
+    const SOAP_APIS: [(SoapApi, &str); 5] = [
+        (SoapApi::Metadata, "http://soap.sforce.com/2006/04/metadata"),
+        (SoapApi::Apex, "http://soap.sforce.com/2006/08/apex"),
+        (SoapApi::Partner, "urn:partner.soap.sforce.com"),
+        (SoapApi::Enterprise, "urn:enterprise.soap.sforce.com"),
+        (SoapApi::Tooling, "urn:tooling.soap.sforce.com"),
+    ];
+
     #[tokio::test]
     async fn soap_header_is_inserted_after_the_envelope_opening() {
         let request = builder()
             .xml(soap_body("<soap:Body/></soap:Envelope>"))
-            .credential(Placement::SoapSessionHeader)
+            .credential(Placement::SoapSessionHeader(SoapApi::Metadata))
             .to_http()
             .unwrap();
         let (result, seen) = send("tok123", request).await;
@@ -447,24 +512,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn soap_header_is_in_the_namespace_of_each_api() {
+        for (api, namespace) in SOAP_APIS {
+            let request = builder()
+                .xml(soap_body("<soap:Body/></soap:Envelope>"))
+                .credential(Placement::SoapSessionHeader(api))
+                .to_http()
+                .unwrap();
+            let (result, seen) = send("tok123", request).await;
+            result.unwrap();
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1, "{api:?}");
+            let body = std::str::from_utf8(seen[0].body()).unwrap();
+            let expected = format!(
+                "{SOAP_ENVELOPE_OPEN}<soap:Header><SessionHeader xmlns=\"{namespace}\"><sessionId>tok123</sessionId></SessionHeader></soap:Header><soap:Body/></soap:Envelope>"
+            );
+            assert_eq!(body, expected, "{api:?}");
+            assert_eq!(body.matches("<SessionHeader").count(), 1, "{api:?}");
+            assert_eq!(body.matches("<sessionId>").count(), 1, "{api:?}");
+            assert_eq!(seen[0].extensions().get::<Placement>(), None, "{api:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn soap_token_is_xml_escaped() {
-        let request = builder()
-            .xml(soap_body("<soap:Body/>"))
-            .credential(Placement::SoapSessionHeader)
-            .to_http()
-            .unwrap();
-        let (result, seen) = send("a&b<c>d", request).await;
-        result.unwrap();
-        let seen = seen.lock().unwrap();
-        let body = std::str::from_utf8(seen[0].body()).unwrap();
-        assert!(body.contains("<sessionId>a&amp;b&lt;c&gt;d</sessionId>"));
+        for (api, namespace) in SOAP_APIS {
+            let request = builder()
+                .xml(soap_body("<soap:Body/>"))
+                .credential(Placement::SoapSessionHeader(api))
+                .to_http()
+                .unwrap();
+            let (result, seen) = send("a&b<c>d", request).await;
+            result.unwrap();
+            let seen = seen.lock().unwrap();
+            let body = std::str::from_utf8(seen[0].body()).unwrap();
+            assert!(
+                body.contains(&format!(
+                    "<SessionHeader xmlns=\"{namespace}\"><sessionId>a&amp;b&lt;c&gt;d</sessionId>"
+                )),
+                "{api:?}: {body}"
+            );
+            assert!(!body.contains("a&b<c>d"), "{api:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn soap_body_with_a_header_after_the_envelope_opening_is_refused() {
+        for (api, _) in SOAP_APIS {
+            for rest in [
+                "<soap:Header/><soap:Body/></soap:Envelope>",
+                "\n  <soap:Header><SessionHeader/></soap:Header><soap:Body/>",
+            ] {
+                let request = builder()
+                    .xml(soap_body(rest))
+                    .credential(Placement::SoapSessionHeader(api))
+                    .to_http()
+                    .unwrap();
+                let (result, seen) = send("tok", request).await;
+                let err = result.unwrap_err();
+                assert_eq!(
+                    err.downcast_ref::<AuthorizeError>(),
+                    Some(&AuthorizeError::SoapHeaderPresent),
+                    "{api:?} {rest:?}"
+                );
+                assert!(!err.to_string().contains("tok"), "{api:?} {rest:?}");
+                assert!(seen.lock().unwrap().is_empty(), "{api:?} {rest:?}");
+            }
+        }
     }
 
     #[tokio::test]
     async fn soap_content_length_matches_new_body() {
         let mut request = builder()
             .xml(soap_body("<soap:Body/>"))
-            .credential(Placement::SoapSessionHeader)
+            .credential(Placement::SoapSessionHeader(SoapApi::Metadata))
             .to_http()
             .unwrap();
         let old_length = request.body().len();
@@ -486,19 +607,22 @@ mod tests {
 
     #[tokio::test]
     async fn soap_body_without_the_envelope_opening_is_refused() {
-        let request = builder()
-            .xml("<soap:Envelope><soap:Body/></soap:Envelope>")
-            .credential(Placement::SoapSessionHeader)
-            .to_http()
-            .unwrap();
-        let (result, seen) = send("tok", request).await;
-        let err = result.unwrap_err();
-        assert_eq!(
-            err.downcast_ref::<AuthorizeError>(),
-            Some(&AuthorizeError::NotSoapEnvelope)
-        );
-        assert!(!err.to_string().contains("tok"));
-        assert!(seen.lock().unwrap().is_empty());
+        for (api, _) in SOAP_APIS {
+            let request = builder()
+                .xml("<soap:Envelope><soap:Body/></soap:Envelope>")
+                .credential(Placement::SoapSessionHeader(api))
+                .to_http()
+                .unwrap();
+            let (result, seen) = send("tok", request).await;
+            let err = result.unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<AuthorizeError>(),
+                Some(&AuthorizeError::NotSoapEnvelope),
+                "{api:?}"
+            );
+            assert!(!err.to_string().contains("tok"), "{api:?}");
+            assert!(seen.lock().unwrap().is_empty(), "{api:?}");
+        }
     }
 
     #[tokio::test]
@@ -635,7 +759,11 @@ mod tests {
         for (placement, request) in [
             (Placement::BearerHeader, builder()),
             (
-                Placement::SoapSessionHeader,
+                Placement::SoapSessionHeader(SoapApi::Metadata),
+                builder().xml(soap_body("<soap:Body/>")),
+            ),
+            (
+                Placement::SoapSessionHeader(SoapApi::Tooling),
                 builder().xml(soap_body("<soap:Body/>")),
             ),
             (Placement::RevocationForm, builder()),
