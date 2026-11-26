@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `busbar-sf-client`: `HttpRequest`, `HttpResponse`, `HttpService` and `BoxError` name the transport's types; `ReqwestService` is the default transport and `ReqwestService::without_redirects` one that follows no redirect.
 - `busbar-sf-client`: `RequestBuilder::credential` with `Placement` states where a request's credential goes, and `Authorize`, `AuthorizeLayer`, `AccessToken` and `AuthorizeError` apply it inside the transport.
 - `busbar-sf-client`: `SalesforceClient::with_http_client` builds a client over an `SfHttpClient`, and `Response::from_http` builds a response from an `HttpResponse`.
+- `busbar-sf-client`: `ReqwestService::from_builder` takes a `reqwest::ClientBuilder` and sets the same-origin redirect policy of `ReqwestService::new` on it, replacing any policy the caller set, so no `ReqwestService` sends a request body that carries a credential to another origin by a redirect.
 - `busbar-sf-client`: the `reqwest` feature, on by default, gates the reqwest transport.
+- `busbar-sf-wasm-types`: `DEFAULT_API_VERSION` names the API version a `MetadataRetrieveRequest` uses when it names none; its value is unchanged.
 - `busbar-sf-auth`, `busbar-sf-rest`, `busbar-sf-bulk`, `busbar-sf-tooling` and `busbar-sf-metadata`: a `reqwest` feature, on by default, forwards to the `reqwest` feature of `busbar-sf-client` and of the member crates each depends on; the root `busbar-sf-api` crate has a `reqwest` feature, on by default, that forwards to every enabled member. With `default-features = false`, none of these crates compiles reqwest and a caller supplies its own transport.
 - `busbar-sf-auth`: `OAuthClient::with_http_client`, `WebFlowAuth::with_http_client` and `JwtAuth::with_http_client` send every request through a caller-supplied client.
 - `busbar-sf-auth`: `OAuthClient::exchange_token` performs the OAuth 2.0 token exchange, with `SubjectToken`, `ClientId`, `HandlerName`, `TokenExchangeResponse`, `ReplyInstanceUrl`, `TokenExchangeRefusal`, `RefusalSource`, `TokenExchangeUnreadable` and `UnreadableBody`.
@@ -25,7 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `busbar-sf-client`: `ReqwestService::from_builder` takes a `reqwest::ClientBuilder` and sets the same-origin redirect policy of `ReqwestService::new` on it, replacing any policy the caller set, so no `ReqwestService` sends a request body that carries a credential to another origin by a redirect. It replaces `ReqwestService::from_client`, which kept the caller's own redirect policy and is removed.
 - `busbar-sf-auth`: `SfdxAuthUrl::parse` splits the credentials from the instance at the last `@`, so an email-shaped username no longer leaks into the instance, and it refuses an empty client id, refresh token or instance with `ErrorKind::InvalidInput`.
 - `busbar-sf-auth`: `OAuthClient` and `JwtAuth` build their default client once and reuse it, shared by their clones, instead of building one per request; the token exchange's no-redirect client is built once separately.
 - Constructors that build the default reqwest client exist only with the `reqwest` feature, which is on by default: `OAuthClient::new`, `WebFlowAuth::new`, `JwtAuth::new`, `JwtAuth::from_key_file`, `SalesforceCredentials::revoke_session` and `SalesforceCredentials::from_sfdx_auth_url` in `busbar-sf-auth`; `SalesforceRestClient::new` and `with_config`; `BulkApiClient::new` and `with_config`; `ToolingClient::new` and `with_config`; `MetadataClient::new` and `from_parts`. Without the feature use `with_http_client` (`busbar-sf-auth`) or `from_client` (the other crates).
@@ -49,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `busbar-sf-client`: `ReqwestService::from_client`, which kept the caller's own redirect policy; `ReqwestService::from_builder` replaces it.
 - `busbar-sf-client`: `SalesforceClient::access_token`, `RequestBuilder::bearer_auth` and `RequestMethod::to_reqwest`.
 - `busbar-sf-metadata`: `MetadataClient::with_http_client` and `From<reqwest::Error>` for `Error`.
 

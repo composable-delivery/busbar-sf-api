@@ -715,8 +715,11 @@ pub struct MetadataPackageType {
     pub members: Vec<String>,
 }
 
+/// Salesforce API version a [`MetadataRetrieveRequest`] uses when it names none.
+pub const DEFAULT_API_VERSION: &str = "68.0";
+
 fn default_api_version() -> String {
-    "68.0".to_string()
+    DEFAULT_API_VERSION.to_string()
 }
 
 /// Response from a metadata retrieve request (async process ID).
