@@ -1,4 +1,10 @@
-//! Types of the OAuth 2.0 token exchange, [`crate::OAuthClient::exchange_token`].
+//! Types of the OAuth 2.0 token exchange ([RFC 8693]),
+//! [`crate::OAuthClient::exchange_token`].
+//!
+//! [RFC 8693]: https://datatracker.ietf.org/doc/html/rfc8693
+
+use std::collections::HashMap;
+use std::time::Duration;
 
 use busbar_sf_client::Response;
 use url::Url;
@@ -6,15 +12,19 @@ use url::Url;
 use crate::error::{Error, ErrorKind, Result};
 use crate::incomplete_token_reply::IncompleteTokenReply;
 
-/// A JWT presented as the subject of a token exchange.
+/// The `grant_type` of a token exchange request.
+const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
+
+/// The security token presented as the subject of a token exchange, sent as
+/// `subject_token`.
 ///
-/// [`Debug`] prints a fixed redaction. The type has no `Display` and no
-/// `Serialize`.
+/// Its type is the request's `subject_token_type`. [`Debug`] prints a fixed
+/// redaction. The type has no `Display` and no `Serialize`.
 #[derive(Clone)]
 pub struct SubjectToken(String);
 
 impl SubjectToken {
-    /// Wraps the JWT text.
+    /// Wraps the token text.
     pub fn new(token: impl Into<String>) -> Self {
         Self(token.into())
     }
@@ -27,6 +37,324 @@ impl SubjectToken {
 impl std::fmt::Debug for SubjectToken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SubjectToken([REDACTED])")
+    }
+}
+
+/// The security token of the party acting for the subject of a token
+/// exchange, sent as `actor_token`.
+///
+/// [`Debug`] prints a fixed redaction. The type has no `Display` and no
+/// `Serialize`.
+#[derive(Clone)]
+pub struct ActorToken(String);
+
+impl ActorToken {
+    /// Wraps the token text.
+    pub fn new(token: impl Into<String>) -> Self {
+        Self(token.into())
+    }
+
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ActorToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ActorToken([REDACTED])")
+    }
+}
+
+/// The consumer secret of the client app, sent as `client_secret`.
+///
+/// [`Debug`] prints a fixed redaction. The type has no `Display` and no
+/// `Serialize`.
+#[derive(Clone)]
+pub struct ClientSecret(String);
+
+impl ClientSecret {
+    /// Wraps the secret text.
+    pub fn new(secret: impl Into<String>) -> Self {
+        Self(secret.into())
+    }
+
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ClientSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClientSecret([REDACTED])")
+    }
+}
+
+/// A token type identifier of [RFC 8693, section 3], the value of
+/// `subject_token_type`, `actor_token_type`, `requested_token_type` and
+/// `issued_token_type`.
+///
+/// [`From<&str>`](From) maps each URI below to its variant and any other text
+/// to [`Other`](Self::Other). [`Display`](std::fmt::Display) prints the URI.
+///
+/// [RFC 8693, section 3]: https://datatracker.ietf.org/doc/html/rfc8693#section-3
+///
+/// # Example
+///
+/// ```
+/// use busbar_sf_auth::TokenTypeIdentifier;
+///
+/// let jwt = TokenTypeIdentifier::from("urn:ietf:params:oauth:token-type:jwt");
+/// assert_eq!(jwt, TokenTypeIdentifier::Jwt);
+/// assert_eq!(jwt.as_uri(), "urn:ietf:params:oauth:token-type:jwt");
+///
+/// let other = TokenTypeIdentifier::from("urn:example:token-type:custom");
+/// assert_eq!(other.as_uri(), "urn:example:token-type:custom");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TokenTypeIdentifier {
+    /// `urn:ietf:params:oauth:token-type:access_token`, an OAuth 2.0 access
+    /// token.
+    AccessToken,
+    /// `urn:ietf:params:oauth:token-type:refresh_token`, an OAuth 2.0 refresh
+    /// token.
+    RefreshToken,
+    /// `urn:ietf:params:oauth:token-type:id_token`, an OpenID Connect ID
+    /// token.
+    IdToken,
+    /// `urn:ietf:params:oauth:token-type:saml1`, a base64url-encoded SAML 1.1
+    /// assertion.
+    Saml1,
+    /// `urn:ietf:params:oauth:token-type:saml2`, a base64url-encoded SAML 2.0
+    /// assertion.
+    Saml2,
+    /// `urn:ietf:params:oauth:token-type:jwt`, a JWT.
+    Jwt,
+    /// Another token type URI, sent and read as given.
+    Other(String),
+}
+
+impl TokenTypeIdentifier {
+    /// Returns the URI.
+    pub fn as_uri(&self) -> &str {
+        match self {
+            Self::AccessToken => "urn:ietf:params:oauth:token-type:access_token",
+            Self::RefreshToken => "urn:ietf:params:oauth:token-type:refresh_token",
+            Self::IdToken => "urn:ietf:params:oauth:token-type:id_token",
+            Self::Saml1 => "urn:ietf:params:oauth:token-type:saml1",
+            Self::Saml2 => "urn:ietf:params:oauth:token-type:saml2",
+            Self::Jwt => "urn:ietf:params:oauth:token-type:jwt",
+            Self::Other(uri) => uri,
+        }
+    }
+}
+
+impl From<&str> for TokenTypeIdentifier {
+    fn from(uri: &str) -> Self {
+        [
+            Self::AccessToken,
+            Self::RefreshToken,
+            Self::IdToken,
+            Self::Saml1,
+            Self::Saml2,
+            Self::Jwt,
+        ]
+        .into_iter()
+        .find(|known| known.as_uri() == uri)
+        .unwrap_or_else(|| Self::Other(uri.to_string()))
+    }
+}
+
+impl From<String> for TokenTypeIdentifier {
+    fn from(uri: String) -> Self {
+        match Self::from(uri.as_str()) {
+            Self::Other(_) => Self::Other(uri),
+            known => known,
+        }
+    }
+}
+
+impl std::fmt::Display for TokenTypeIdentifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_uri())
+    }
+}
+
+/// A token exchange request ([RFC 8693, section 2.1]), the form
+/// [`OAuthClient::exchange_token`](crate::OAuthClient::exchange_token) sends.
+///
+/// The form always carries `grant_type`
+/// (`urn:ietf:params:oauth:grant-type:token-exchange`), `subject_token`,
+/// `subject_token_type` and `client_id`. Each other parameter is sent only
+/// when its `with_` method set it, with the value as given.
+///
+/// [`Debug`] prints the subject token, the actor token and the client secret
+/// as fixed redactions, and every other member as it is.
+///
+/// [RFC 8693, section 2.1]: https://datatracker.ietf.org/doc/html/rfc8693#section-2.1
+///
+/// # Example
+///
+/// ```
+/// use busbar_sf_auth::{
+///     ClientId, HandlerName, SubjectToken, TokenExchangeRequest, TokenTypeIdentifier,
+/// };
+///
+/// let request = TokenExchangeRequest::new(
+///     ClientId::new("consumer_key"),
+///     SubjectToken::new("header.payload.signature"),
+///     TokenTypeIdentifier::Jwt,
+/// )
+/// .with_token_handler(HandlerName::new("Example_Handler"))
+/// .with_scope("api refresh_token");
+/// assert!(!format!("{request:?}").contains("header.payload.signature"));
+/// ```
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct TokenExchangeRequest {
+    client_id: ClientId,
+    subject_token: SubjectToken,
+    subject_token_type: TokenTypeIdentifier,
+    token_handler: Option<HandlerName>,
+    scope: Option<String>,
+    client_secret: Option<ClientSecret>,
+    actor: Option<(ActorToken, TokenTypeIdentifier)>,
+    requested_token_type: Option<TokenTypeIdentifier>,
+    audience: Option<String>,
+    resource: Option<String>,
+}
+
+impl TokenExchangeRequest {
+    /// Creates a request for `subject_token`, of type `subject_token_type`,
+    /// from the client app whose consumer key is `client_id`.
+    pub fn new(
+        client_id: ClientId,
+        subject_token: SubjectToken,
+        subject_token_type: TokenTypeIdentifier,
+    ) -> Self {
+        Self {
+            client_id,
+            subject_token,
+            subject_token_type,
+            token_handler: None,
+            scope: None,
+            client_secret: None,
+            actor: None,
+            requested_token_type: None,
+            audience: None,
+            resource: None,
+        }
+    }
+
+    /// Sets `token_handler`, the developer name of the Apex token exchange
+    /// handler that validates the subject token.
+    pub fn with_token_handler(mut self, handler: HandlerName) -> Self {
+        self.token_handler = Some(handler);
+        self
+    }
+
+    /// Sets `scope`, the space-delimited scopes requested.
+    pub fn with_scope(mut self, scope: impl Into<String>) -> Self {
+        self.scope = Some(scope.into());
+        self
+    }
+
+    /// Sets `client_secret`, the consumer secret of the client app.
+    pub fn with_client_secret(mut self, secret: ClientSecret) -> Self {
+        self.client_secret = Some(secret);
+        self
+    }
+
+    /// Sets `actor_token` and its `actor_token_type`, which are sent
+    /// together.
+    pub fn with_actor_token(mut self, token: ActorToken, token_type: TokenTypeIdentifier) -> Self {
+        self.actor = Some((token, token_type));
+        self
+    }
+
+    /// Sets `requested_token_type`, the type of token requested.
+    pub fn with_requested_token_type(mut self, token_type: TokenTypeIdentifier) -> Self {
+        self.requested_token_type = Some(token_type);
+        self
+    }
+
+    /// Sets `audience`, the logical name of the service the token is for.
+    pub fn with_audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(audience.into());
+        self
+    }
+
+    /// Sets `resource`, the URI of the service the token is for.
+    pub fn with_resource(mut self, resource: impl Into<String>) -> Self {
+        self.resource = Some(resource.into());
+        self
+    }
+
+    /// The form parameters of the request: the required ones and each
+    /// optional one that is set.
+    pub(crate) fn form(&self) -> HashMap<String, String> {
+        let required = [
+            ("grant_type", TOKEN_EXCHANGE_GRANT),
+            ("subject_token", self.subject_token.expose()),
+            ("subject_token_type", self.subject_token_type.as_uri()),
+            ("client_id", self.client_id.as_str()),
+        ]
+        .map(|(name, value)| (name, Some(value)));
+        let optional = [
+            (
+                "token_handler",
+                self.token_handler.as_ref().map(HandlerName::as_str),
+            ),
+            ("scope", self.scope.as_deref()),
+            (
+                "client_secret",
+                self.client_secret.as_ref().map(ClientSecret::expose),
+            ),
+            (
+                "actor_token",
+                self.actor.as_ref().map(|(token, _)| token.expose()),
+            ),
+            (
+                "actor_token_type",
+                self.actor
+                    .as_ref()
+                    .map(|(_, token_type)| token_type.as_uri()),
+            ),
+            (
+                "requested_token_type",
+                self.requested_token_type
+                    .as_ref()
+                    .map(TokenTypeIdentifier::as_uri),
+            ),
+            ("audience", self.audience.as_deref()),
+            ("resource", self.resource.as_deref()),
+        ];
+        required
+            .into_iter()
+            .chain(optional)
+            .filter_map(|(name, value)| value.map(|value| (name.to_string(), value.to_string())))
+            .collect()
+    }
+}
+
+impl std::fmt::Debug for TokenExchangeRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenExchangeRequest")
+            .field("client_id", &self.client_id)
+            .field("subject_token", &self.subject_token)
+            .field("subject_token_type", &self.subject_token_type)
+            .field("token_handler", &self.token_handler)
+            .field("scope", &self.scope)
+            .field("client_secret", &self.client_secret)
+            .field("actor_token", &self.actor.as_ref().map(|(token, _)| token))
+            .field(
+                "actor_token_type",
+                &self.actor.as_ref().map(|(_, token_type)| token_type),
+            )
+            .field("requested_token_type", &self.requested_token_type)
+            .field("audience", &self.audience)
+            .field("resource", &self.resource)
+            .finish()
     }
 }
 
@@ -64,8 +392,10 @@ impl HandlerName {
 
 /// The reply to a successful token exchange.
 ///
-/// Members other than the two below are ignored. [`Debug`] redacts
-/// `access_token`.
+/// Members of the reply other than those below are ignored. An optional
+/// member is `None` when the reply's member is missing or is not of the type
+/// the field reads. [`Debug`] redacts `access_token`, `refresh_token` and
+/// `signature`.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct TokenExchangeResponse {
@@ -76,6 +406,24 @@ pub struct TokenExchangeResponse {
     /// must compare it with the origin it sent the request to before using
     /// it.
     pub instance_url: Option<String>,
+    /// The reply's `token_type`, usually `Bearer`.
+    pub token_type: Option<String>,
+    /// The reply's `issued_token_type`, the type of the token issued.
+    pub issued_token_type: Option<TokenTypeIdentifier>,
+    /// The reply's `refresh_token`. It is live: revoking it also revokes the
+    /// access tokens issued from it.
+    pub refresh_token: Option<String>,
+    /// The reply's `scope`, the space-delimited scopes granted.
+    pub scope: Option<String>,
+    /// The reply's `id`, the identity URL of the user.
+    pub id: Option<String>,
+    /// The reply's `issued_at`, as the text the reply held.
+    pub issued_at: Option<String>,
+    /// The reply's `expires_in`, a whole number of seconds the access token
+    /// is valid for.
+    pub expires_in: Option<Duration>,
+    /// The reply's `signature`.
+    pub signature: Option<String>,
 }
 
 impl std::fmt::Debug for TokenExchangeResponse {
@@ -83,6 +431,17 @@ impl std::fmt::Debug for TokenExchangeResponse {
         f.debug_struct("TokenExchangeResponse")
             .field("access_token", &"[REDACTED]")
             .field("instance_url", &self.instance_url)
+            .field("token_type", &self.token_type)
+            .field("issued_token_type", &self.issued_token_type)
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("scope", &self.scope)
+            .field("id", &self.id)
+            .field("issued_at", &self.issued_at)
+            .field("expires_in", &self.expires_in)
+            .field("signature", &self.signature.as_ref().map(|_| "[REDACTED]"))
             .finish()
     }
 }
@@ -357,9 +716,26 @@ fn read_success(
             )
         }
     };
+    let text = |name: &str| {
+        members
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
     Ok(TokenExchangeResponse {
         access_token: access_token.to_string(),
         instance_url,
+        token_type: text("token_type"),
+        issued_token_type: text("issued_token_type").map(TokenTypeIdentifier::from),
+        refresh_token: text("refresh_token"),
+        scope: text("scope"),
+        id: text("id"),
+        issued_at: text("issued_at"),
+        expires_in: members
+            .get("expires_in")
+            .and_then(serde_json::Value::as_u64)
+            .map(Duration::from_secs),
+        signature: text("signature"),
     })
 }
 
@@ -402,6 +778,61 @@ mod tests {
 
     const INSTANCE: &str = "https://example.my.salesforce.com";
     const SUBJECT: &str = "eyJ.fake-subject.jwt";
+    const ACTOR: &str = "ACTOR-SECRET-1";
+    const CLIENT_SECRET: &str = "CLIENT-SECRET-1";
+
+    /// A request with only the members RFC 8693 and Salesforce require.
+    fn minimal_request() -> TokenExchangeRequest {
+        TokenExchangeRequest::new(
+            ClientId::new("client-1"),
+            SubjectToken::new(SUBJECT),
+            TokenTypeIdentifier::Jwt,
+        )
+    }
+
+    /// A request with every optional member set.
+    fn full_request() -> TokenExchangeRequest {
+        minimal_request()
+            .with_token_handler(HandlerName::new("Handler_1"))
+            .with_scope("api refresh_token")
+            .with_client_secret(ClientSecret::new(CLIENT_SECRET))
+            .with_actor_token(ActorToken::new(ACTOR), TokenTypeIdentifier::AccessToken)
+            .with_requested_token_type(TokenTypeIdentifier::RefreshToken)
+            .with_audience("https://audience.example.com")
+            .with_resource("https://resource.example.com/api")
+    }
+
+    /// The form fields `request` sends, sorted.
+    async fn sent_form(request: &TokenExchangeRequest) -> Vec<(String, String)> {
+        let (service, seen) = recording(200, r#"{"access_token":"A1"}"#);
+        let client =
+            OAuthClient::with_http_client(OAuthConfig::new("unused-key"), client_over(service));
+        client.exchange_token(request, INSTANCE).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let mut fields = form_fields(&seen[0]);
+        fields.sort();
+        fields
+    }
+
+    fn pairs(fields: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut pairs: Vec<(String, String)> = fields
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        pairs.sort();
+        pairs
+    }
+
+    const MINIMAL_FORM: [(&str, &str); 4] = [
+        ("client_id", "client-1"),
+        (
+            "grant_type",
+            "urn:ietf:params:oauth:grant-type:token-exchange",
+        ),
+        ("subject_token", SUBJECT),
+        ("subject_token_type", "urn:ietf:params:oauth:token-type:jwt"),
+    ];
 
     async fn exchange(
         status: u16,
@@ -410,14 +841,7 @@ mod tests {
         let (service, seen) = recording(status, body);
         let client =
             OAuthClient::with_http_client(OAuthConfig::new("unused-key"), client_over(service));
-        let result = client
-            .exchange_token(
-                &SubjectToken::new(SUBJECT),
-                &ClientId::new("client-1"),
-                &HandlerName::new("Handler_1"),
-                INSTANCE,
-            )
-            .await;
+        let result = client.exchange_token(&full_request(), INSTANCE).await;
         (result, seen, client)
     }
 
@@ -431,7 +855,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_request_is_one_form_post_with_exactly_five_parameters() {
+    async fn the_request_is_one_form_post_to_the_token_endpoint() {
         let (result, seen, _) = exchange(200, r#"{"access_token":"A1"}"#).await;
         result.unwrap();
 
@@ -442,26 +866,225 @@ mod tests {
             seen[0].uri().to_string(),
             "https://example.my.salesforce.com/services/oauth2/token"
         );
+        assert!(seen[0].uri().query().is_none());
         assert_eq!(
             seen[0].headers().get(http::header::CONTENT_TYPE).unwrap(),
             "application/x-www-form-urlencoded"
         );
-        let mut fields = form_fields(&seen[0]);
-        fields.sort();
-        let want: Vec<(String, String)> = [
-            ("client_id", "client-1"),
+    }
+
+    #[tokio::test]
+    async fn a_minimal_request_sends_exactly_the_four_required_parameters() {
+        assert_eq!(sent_form(&minimal_request()).await, pairs(&MINIMAL_FORM));
+    }
+
+    #[tokio::test]
+    async fn each_optional_member_is_sent_exactly_when_set() {
+        let cases: [(TokenExchangeRequest, &[(&str, &str)]); 7] = [
             (
-                "grant_type",
-                "urn:ietf:params:oauth:grant-type:token-exchange",
+                minimal_request().with_token_handler(HandlerName::new("Handler_1")),
+                &[("token_handler", "Handler_1")],
             ),
-            ("subject_token", SUBJECT),
-            ("subject_token_type", "urn:ietf:params:oauth:token-type:jwt"),
-            ("token_handler", "Handler_1"),
-        ]
-        .into_iter()
-        .map(|(name, value)| (name.to_string(), value.to_string()))
-        .collect();
-        assert_eq!(fields, want);
+            (
+                minimal_request().with_scope("api refresh_token"),
+                &[("scope", "api refresh_token")],
+            ),
+            (
+                minimal_request().with_client_secret(ClientSecret::new(CLIENT_SECRET)),
+                &[("client_secret", CLIENT_SECRET)],
+            ),
+            (
+                minimal_request()
+                    .with_actor_token(ActorToken::new(ACTOR), TokenTypeIdentifier::IdToken),
+                &[
+                    ("actor_token", ACTOR),
+                    (
+                        "actor_token_type",
+                        "urn:ietf:params:oauth:token-type:id_token",
+                    ),
+                ],
+            ),
+            (
+                minimal_request().with_requested_token_type(TokenTypeIdentifier::RefreshToken),
+                &[(
+                    "requested_token_type",
+                    "urn:ietf:params:oauth:token-type:refresh_token",
+                )],
+            ),
+            (
+                minimal_request().with_audience("https://audience.example.com"),
+                &[("audience", "https://audience.example.com")],
+            ),
+            (
+                minimal_request().with_resource("https://resource.example.com/api"),
+                &[("resource", "https://resource.example.com/api")],
+            ),
+        ];
+        let mut every = MINIMAL_FORM.to_vec();
+        for (request, added) in cases {
+            let mut want = MINIMAL_FORM.to_vec();
+            want.extend_from_slice(added);
+            every.extend_from_slice(added);
+            assert_eq!(sent_form(&request).await, pairs(&want), "{added:?}");
+        }
+        // The actor type in `full_request` differs from the case above.
+        every.retain(|(name, _)| *name != "actor_token_type");
+        every.push((
+            "actor_token_type",
+            "urn:ietf:params:oauth:token-type:access_token",
+        ));
+        assert_eq!(sent_form(&full_request()).await, pairs(&every));
+    }
+
+    #[tokio::test]
+    async fn the_subject_token_type_is_sent_as_given() {
+        for (token_type, want) in [
+            (
+                TokenTypeIdentifier::Saml2,
+                "urn:ietf:params:oauth:token-type:saml2",
+            ),
+            (
+                TokenTypeIdentifier::AccessToken,
+                "urn:ietf:params:oauth:token-type:access_token",
+            ),
+            (
+                TokenTypeIdentifier::Other("urn:example:token-type:custom".to_string()),
+                "urn:example:token-type:custom",
+            ),
+        ] {
+            let request = TokenExchangeRequest::new(
+                ClientId::new("client-1"),
+                SubjectToken::new(SUBJECT),
+                token_type,
+            );
+            let fields = sent_form(&request).await;
+            let sent: Vec<&str> = fields
+                .iter()
+                .filter(|(name, _)| name == "subject_token_type")
+                .map(|(_, value)| value.as_str())
+                .collect();
+            assert_eq!(sent, [want]);
+        }
+    }
+
+    #[test]
+    fn a_token_type_identifier_maps_each_rfc_uri_to_its_variant() {
+        let known = [
+            TokenTypeIdentifier::AccessToken,
+            TokenTypeIdentifier::RefreshToken,
+            TokenTypeIdentifier::IdToken,
+            TokenTypeIdentifier::Saml1,
+            TokenTypeIdentifier::Saml2,
+            TokenTypeIdentifier::Jwt,
+        ];
+        for variant in known {
+            let uri = variant.as_uri().to_string();
+            assert!(
+                uri.starts_with("urn:ietf:params:oauth:token-type:"),
+                "{uri}"
+            );
+            assert_eq!(TokenTypeIdentifier::from(uri.as_str()), variant);
+            assert_eq!(TokenTypeIdentifier::from(uri.clone()), variant);
+            assert_eq!(variant.to_string(), uri);
+        }
+        let other = "urn:ietf:params:oauth:token-type:JWT";
+        assert_eq!(
+            TokenTypeIdentifier::from(other),
+            TokenTypeIdentifier::Other(other.to_string())
+        );
+        assert_eq!(TokenTypeIdentifier::from(other.to_string()).as_uri(), other);
+    }
+
+    #[tokio::test]
+    async fn a_reply_keeps_every_documented_member() {
+        let (result, _, _) = exchange(
+            200,
+            r#"{"access_token":"A1","instance_url":"https://example.my.salesforce.com","token_type":"Bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","refresh_token":"R1","scope":"api refresh_token","id":"https://login.salesforce.com/id/00D/005","issued_at":"1712345678901","expires_in":7200,"signature":"S1"}"#,
+        )
+        .await;
+        let token = result.unwrap();
+        assert_eq!(token.access_token, "A1");
+        assert_eq!(
+            token.instance_url.as_deref(),
+            Some("https://example.my.salesforce.com")
+        );
+        assert_eq!(token.token_type.as_deref(), Some("Bearer"));
+        assert_eq!(
+            token.issued_token_type,
+            Some(TokenTypeIdentifier::AccessToken)
+        );
+        assert_eq!(token.refresh_token.as_deref(), Some("R1"));
+        assert_eq!(token.scope.as_deref(), Some("api refresh_token"));
+        assert_eq!(
+            token.id.as_deref(),
+            Some("https://login.salesforce.com/id/00D/005")
+        );
+        assert_eq!(token.issued_at.as_deref(), Some("1712345678901"));
+        assert_eq!(token.expires_in, Some(Duration::from_secs(7200)));
+        assert_eq!(token.signature.as_deref(), Some("S1"));
+    }
+
+    #[tokio::test]
+    async fn an_optional_reply_member_of_another_type_is_absent() {
+        let (result, _, _) = exchange(
+            200,
+            r#"{"access_token":"A1","token_type":1,"issued_token_type":[],"refresh_token":2,"scope":{},"id":true,"issued_at":3,"expires_in":"7200","signature":null}"#,
+        )
+        .await;
+        let token = result.unwrap();
+        assert_eq!(token.token_type, None);
+        assert_eq!(token.issued_token_type, None);
+        assert_eq!(token.refresh_token, None);
+        assert_eq!(token.scope, None);
+        assert_eq!(token.id, None);
+        assert_eq!(token.issued_at, None);
+        assert_eq!(token.expires_in, None);
+        assert_eq!(token.signature, None);
+
+        for expires_in in ["-1", "1.5"] {
+            let body = format!(r#"{{"access_token":"A1","expires_in":{expires_in}}}"#);
+            let body: &'static str = Box::leak(body.into_boxed_str());
+            let (result, _, _) = exchange(200, body).await;
+            assert_eq!(result.unwrap().expires_in, None, "{expires_in}");
+        }
+        let (result, _, _) = exchange(
+            200,
+            r#"{"access_token":"A1","issued_token_type":"urn:example:token-type:custom"}"#,
+        )
+        .await;
+        assert_eq!(
+            result.unwrap().issued_token_type,
+            Some(TokenTypeIdentifier::Other(
+                "urn:example:token-type:custom".to_string()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn no_secret_of_the_request_or_the_reply_appears_in_their_debug() {
+        let request = format!("{:?}", full_request());
+        for secret in [SUBJECT, ACTOR, CLIENT_SECRET] {
+            assert!(!request.contains(secret), "{request}");
+        }
+        assert!(request.contains("Handler_1"), "{request}");
+        assert!(request.contains("client-1"), "{request}");
+        assert_eq!(
+            format!("{:?}", ActorToken::new(ACTOR)),
+            "ActorToken([REDACTED])"
+        );
+        assert_eq!(
+            format!("{:?}", ClientSecret::new(CLIENT_SECRET)),
+            "ClientSecret([REDACTED])"
+        );
+
+        let (result, _, _) = exchange(
+            200,
+            r#"{"access_token":"ACCESS-SECRET-1","refresh_token":"REFRESH-SECRET-1","signature":"SIGNATURE-SECRET-1","scope":"api"}"#,
+        )
+        .await;
+        let reply = format!("{:?}", result.unwrap());
+        assert!(!reply.contains("SECRET"), "{reply}");
+        assert!(reply.contains("api"), "{reply}");
     }
 
     #[tokio::test]
@@ -470,12 +1093,7 @@ mod tests {
         let client =
             OAuthClient::with_http_client(OAuthConfig::new("unused-key"), client_over(service));
         client
-            .exchange_token(
-                &SubjectToken::new(SUBJECT),
-                &ClientId::new("client-1"),
-                &HandlerName::new("Handler_1"),
-                "https://example.my.salesforce.com/",
-            )
+            .exchange_token(&minimal_request(), "https://example.my.salesforce.com/")
             .await
             .unwrap();
         assert_eq!(
@@ -725,6 +1343,7 @@ mod tests {
             format!("{:?}", SubjectToken::new(SUBJECT)),
             format!("{:?}", ClientId::new("client-1")),
             format!("{:?}", HandlerName::new("Handler_1")),
+            format!("{:?}", full_request()),
             format!("{:?}", ok.unwrap()),
             format!("{client:?}"),
         ];
@@ -978,12 +1597,7 @@ mod tests {
             let client =
                 OAuthClient::with_http_client(OAuthConfig::new("unused-key"), client_over(service));
             let err = client
-                .exchange_token(
-                    &SubjectToken::new(SUBJECT),
-                    &ClientId::new("client-1"),
-                    &HandlerName::new("Handler_1"),
-                    url,
-                )
+                .exchange_token(&full_request(), url)
                 .await
                 .unwrap_err();
             assert!(
@@ -995,6 +1609,8 @@ mod tests {
                 assert!(!text.contains("MARKER-1"), "{url}: {text}");
                 assert!(!text.contains("example"), "{url}: {text}");
                 assert!(!text.contains(SUBJECT), "{url}: {text}");
+                assert!(!text.contains(ACTOR), "{url}: {text}");
+                assert!(!text.contains(CLIENT_SECRET), "{url}: {text}");
             }
             assert!(seen.lock().unwrap().is_empty(), "{url}");
         }
@@ -1016,12 +1632,7 @@ mod tests {
             let client =
                 OAuthClient::with_http_client(OAuthConfig::new("unused-key"), client_over(service));
             client
-                .exchange_token(
-                    &SubjectToken::new(SUBJECT),
-                    &ClientId::new("client-1"),
-                    &HandlerName::new("Handler_1"),
-                    url,
-                )
+                .exchange_token(&minimal_request(), url)
                 .await
                 .unwrap();
             assert_eq!(seen.lock().unwrap()[0].uri().to_string(), want);
@@ -1058,9 +1669,7 @@ mod tests {
             let result = client
                 .send_token_exchange(
                     &format!("{}/services/oauth2/token", server.uri()),
-                    &SubjectToken::new(SUBJECT),
-                    &ClientId::new("client-1"),
-                    &HandlerName::new("Handler_1"),
+                    &full_request(),
                 )
                 .await;
 
@@ -1084,7 +1693,16 @@ mod tests {
         let token = TokenExchangeResponse {
             access_token: "secret-access".to_string(),
             instance_url: None,
+            token_type: None,
+            issued_token_type: None,
+            refresh_token: Some("secret-refresh".to_string()),
+            scope: None,
+            id: None,
+            issued_at: None,
+            expires_in: None,
+            signature: Some("secret-signature".to_string()),
         };
-        assert!(!format!("{token:?}").contains("secret-access"));
+        let debug = format!("{token:?}");
+        assert!(!debug.contains("secret"), "{debug}");
     }
 }

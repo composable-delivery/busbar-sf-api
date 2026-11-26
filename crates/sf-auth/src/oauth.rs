@@ -21,15 +21,9 @@ use crate::credentials::SalesforceCredentials;
 use crate::error::{Error, ErrorKind, Result};
 use crate::incomplete_token_reply::IncompleteTokenReply;
 use crate::token_exchange::{
-    is_error_code, read_exchange_response, token_endpoint, ClientId, HandlerName, SubjectToken,
+    is_error_code, read_exchange_response, token_endpoint, TokenExchangeRequest,
     TokenExchangeResponse, UNRECOGNIZED_ERROR_CODE,
 };
-
-/// The `grant_type` of a token exchange request.
-const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
-
-/// The `subject_token_type` of a JWT subject token.
-const JWT_SUBJECT_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:jwt";
 
 fn token_error(error: OAuthErrorResponse) -> Error {
     Error::new(ErrorKind::OAuth {
@@ -396,16 +390,16 @@ impl OAuthClient {
         read_token_reply(response).await
     }
 
-    /// Exchanges a JWT for an access token with Salesforce's OAuth 2.0 token
-    /// exchange flow.
+    /// Exchanges a security token for an access token with the OAuth 2.0
+    /// token exchange grant ([RFC 8693]).
     ///
     /// Sends one `POST` to `{instance_url}/services/oauth2/token`. `instance_url`
     /// must be an `https` origin: a host, an optional port, no userinfo, no
     /// query, no fragment and no path other than `/`; nothing is sent for any
-    /// other value. The form carries `grant_type`, `subject_token_type`,
-    /// `subject_token`, `client_id` and `token_handler`; it carries no client
-    /// secret, scope or audience, and the client's [`OAuthConfig`] is not
-    /// read. The reply need not include a refresh token or an instance URL.
+    /// other value. The form-encoded body holds the parameters of `request`,
+    /// as [`TokenExchangeRequest`] describes; the client's [`OAuthConfig`] is
+    /// not read. The reply need not include a refresh token or an instance
+    /// URL.
     ///
     /// A client made with [`OAuthClient::new`] sends through a transport that
     /// follows no redirect, so a redirect is returned as the reply. A client
@@ -415,25 +409,29 @@ impl OAuthClient {
     ///
     /// No argument is logged.
     ///
+    /// [RFC 8693]: https://datatracker.ietf.org/doc/html/rfc8693
+    ///
     /// # Example
     ///
     /// ```no_run
     /// # use busbar_sf_auth::{
     /// #     ClientId, HandlerName, OAuthClient, OAuthConfig, SubjectToken,
+    /// #     TokenExchangeRequest, TokenTypeIdentifier,
     /// # };
     /// # #[cfg(feature = "reqwest")]
     /// # async fn example() -> Result<(), busbar_sf_auth::Error> {
     /// let client = OAuthClient::new(OAuthConfig::new("unused"));
     ///
+    /// let request = TokenExchangeRequest::new(
+    ///     ClientId::new("consumer_key"),
+    ///     SubjectToken::new("header.payload.signature"),
+    ///     TokenTypeIdentifier::Jwt,
+    /// )
+    /// .with_token_handler(HandlerName::new("Example_Handler"));
     /// let token = client
-    ///     .exchange_token(
-    ///         &SubjectToken::new("header.payload.signature"),
-    ///         &ClientId::new("consumer_key"),
-    ///         &HandlerName::new("Example_Handler"),
-    ///         "https://example.my.salesforce.com",
-    ///     )
+    ///     .exchange_token(&request, "https://example.my.salesforce.com")
     ///     .await?;
-    /// println!("{:?}", token.instance_url);
+    /// println!("{:?} {:?}", token.instance_url, token.scope);
     /// # Ok(())
     /// # }
     /// ```
@@ -476,14 +474,11 @@ impl OAuthClient {
     #[instrument(skip_all)]
     pub async fn exchange_token(
         &self,
-        subject_token: &SubjectToken,
-        client_id: &ClientId,
-        handler: &HandlerName,
+        request: &TokenExchangeRequest,
         instance_url: &str,
     ) -> Result<TokenExchangeResponse> {
         let endpoint = token_endpoint(instance_url)?;
-        self.send_token_exchange(&endpoint, subject_token, client_id, handler)
-            .await
+        self.send_token_exchange(&endpoint, request).await
     }
 
     /// Sends the token exchange form to `endpoint`, which the caller has
@@ -491,26 +486,12 @@ impl OAuthClient {
     pub(crate) async fn send_token_exchange(
         &self,
         endpoint: &str,
-        subject_token: &SubjectToken,
-        client_id: &ClientId,
-        handler: &HandlerName,
+        request: &TokenExchangeRequest,
     ) -> Result<TokenExchangeResponse> {
-        let params = HashMap::from([
-            ("grant_type".to_string(), TOKEN_EXCHANGE_GRANT.to_string()),
-            (
-                "subject_token_type".to_string(),
-                JWT_SUBJECT_TOKEN_TYPE.to_string(),
-            ),
-            (
-                "subject_token".to_string(),
-                subject_token.expose().to_string(),
-            ),
-            ("client_id".to_string(), client_id.as_str().to_string()),
-            ("token_handler".to_string(), handler.as_str().to_string()),
-        ]);
-
         let http = self.exchange_http()?;
-        let response = http.send_once(http.post(endpoint).form(params)).await?;
+        let response = http
+            .send_once(http.post(endpoint).form(request.form()))
+            .await?;
 
         read_exchange_response(response).await
     }
