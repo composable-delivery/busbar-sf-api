@@ -2,9 +2,24 @@
 //!
 //! All credential types implement custom Debug to redact sensitive data.
 
+use busbar_sf_client::SfHttpClient;
+
 use crate::error::{Error, ErrorKind, Result};
-#[cfg(feature = "reqwest")]
+use crate::oauth::{OAuthClient, OAuthConfig};
 use crate::sfdx_auth_url::SfdxAuthUrl;
+
+/// The consumer key of the client that only revokes a token; revocation
+/// sends no client identity.
+const REVOKE_CLIENT_ID: &str = "revoke_client";
+
+/// The OAuth configuration an auth URL names: its client id and, when present, secret.
+fn auth_url_config(parsed: &SfdxAuthUrl) -> OAuthConfig {
+    let config = OAuthConfig::new(parsed.client_id());
+    match parsed.client_secret() {
+        Some(secret) => config.with_secret(secret),
+        None => config,
+    }
+}
 
 /// Trait for Salesforce credentials.
 pub trait Credentials: Send + Sync {
@@ -130,9 +145,45 @@ impl SalesforceCredentials {
     /// ```
     #[cfg(feature = "reqwest")]
     pub async fn revoke_session(&self, revoke_refresh: bool, login_url: &str) -> Result<()> {
-        use crate::oauth::{OAuthClient, OAuthConfig};
+        let client = OAuthClient::new(OAuthConfig::new(REVOKE_CLIENT_ID));
+        self.revoke_session_through(&client, revoke_refresh, login_url)
+            .await
+    }
 
-        // Determine which token to revoke
+    /// Revoke the current session, sending the request through `http_client`.
+    ///
+    /// Behaves as [`revoke_session`](Self::revoke_session) and is available
+    /// without the `reqwest` feature. The token to revoke is read from these
+    /// credentials and sent in the request body to
+    /// `{login_url}/services/oauth2/revoke`, so the supplied client's
+    /// transport needs no service that applies a credential, such as
+    /// [`Authorize`](busbar_sf_client::Authorize). Exactly one request is
+    /// sent, and none when an error is returned for a missing refresh token.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::InvalidInput`] without sending anything when
+    /// `revoke_refresh` is true and no refresh token is held. Otherwise
+    /// returns the errors of [`OAuthClient::revoke_token`].
+    pub async fn revoke_session_with_http_client(
+        &self,
+        http_client: &SfHttpClient,
+        revoke_refresh: bool,
+        login_url: &str,
+    ) -> Result<()> {
+        let client =
+            OAuthClient::with_http_client(OAuthConfig::new(REVOKE_CLIENT_ID), http_client.clone());
+        self.revoke_session_through(&client, revoke_refresh, login_url)
+            .await
+    }
+
+    /// Revokes the access token or the refresh token through `client`.
+    async fn revoke_session_through(
+        &self,
+        client: &OAuthClient,
+        revoke_refresh: bool,
+        login_url: &str,
+    ) -> Result<()> {
         let token = if revoke_refresh {
             self.refresh_token.as_ref().ok_or_else(|| {
                 Error::new(ErrorKind::InvalidInput(
@@ -142,10 +193,6 @@ impl SalesforceCredentials {
         } else {
             &self.access_token
         };
-
-        // Create a minimal OAuth client just for revocation
-        let config = OAuthConfig::new("revoke_client");
-        let client = OAuthClient::new(config);
 
         client.revoke_token(token, login_url).await
     }
@@ -258,19 +305,40 @@ impl SalesforceCredentials {
     /// ```
     #[cfg(feature = "reqwest")]
     pub async fn from_sfdx_auth_url(auth_url: &str) -> Result<Self> {
-        use crate::oauth::{OAuthClient, OAuthConfig};
-
         let parsed = SfdxAuthUrl::parse(auth_url)?;
+        let oauth_client = OAuthClient::new(auth_url_config(&parsed));
+        Self::from_parsed_auth_url(&parsed, &oauth_client).await
+    }
+
+    /// Load credentials from an SFDX auth URL, sending the request through
+    /// `http_client`.
+    ///
+    /// Behaves as [`from_sfdx_auth_url`](Self::from_sfdx_auth_url) and is
+    /// available without the `reqwest` feature. Sends one refresh-token
+    /// request to the token endpoint the auth URL's instance selects, through
+    /// a transport that needs no service applying a credential.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`SfdxAuthUrl::parse`], without sending anything,
+    /// and otherwise those of [`OAuthClient::refresh_token`].
+    pub async fn from_sfdx_auth_url_with_http_client(
+        auth_url: &str,
+        http_client: &SfHttpClient,
+    ) -> Result<Self> {
+        let parsed = SfdxAuthUrl::parse(auth_url)?;
+        let oauth_client =
+            OAuthClient::with_http_client(auth_url_config(&parsed), http_client.clone());
+        Self::from_parsed_auth_url(&parsed, &oauth_client).await
+    }
+
+    /// Exchanges the refresh token of a parsed auth URL through `oauth_client`.
+    async fn from_parsed_auth_url(
+        parsed: &SfdxAuthUrl,
+        oauth_client: &OAuthClient,
+    ) -> Result<Self> {
         let instance_url = parsed.instance();
         let refresh_token = parsed.refresh_token();
-
-        // Create OAuth client
-        let mut config = OAuthConfig::new(parsed.client_id());
-        if let Some(secret) = parsed.client_secret() {
-            config = config.with_secret(secret);
-        }
-
-        let oauth_client = OAuthClient::new(config);
 
         // Build token endpoint URL from instance URL
         // For localhost/test servers, use the instance_url directly
@@ -757,5 +825,113 @@ mod tests {
             matches!(err.kind, ErrorKind::InvalidInput(_)),
             "Should return InvalidInput error"
         );
+    }
+}
+
+#[cfg(test)]
+mod supplied_client_tests {
+    use super::*;
+    use crate::test_transport::{client_over, form_fields, recording};
+
+    const TOKEN_JSON: &str = r#"{"access_token":"A1","refresh_token":"R1","instance_url":"https://example.my.salesforce.com"}"#;
+    const LOGIN: &str = "https://login.example.com";
+
+    fn field<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn credentials() -> SalesforceCredentials {
+        SalesforceCredentials::new("https://na1.salesforce.com", "access-1", "62.0")
+            .with_refresh_token("refresh-1")
+    }
+
+    #[tokio::test]
+    async fn revoke_session_sends_the_access_token_once_through_the_supplied_client() {
+        let (service, seen) = recording(200, "");
+
+        credentials()
+            .revoke_session_with_http_client(&client_over(service), false, LOGIN)
+            .await
+            .unwrap();
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].uri().to_string(),
+            "https://login.example.com/services/oauth2/revoke"
+        );
+        assert_eq!(field(&form_fields(&seen[0]), "token"), Some("access-1"));
+    }
+
+    #[tokio::test]
+    async fn revoke_session_sends_the_refresh_token_once_through_the_supplied_client() {
+        let (service, seen) = recording(200, "");
+
+        credentials()
+            .revoke_session_with_http_client(&client_over(service), true, LOGIN)
+            .await
+            .unwrap();
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(field(&form_fields(&seen[0]), "token"), Some("refresh-1"));
+    }
+
+    #[tokio::test]
+    async fn revoke_session_without_a_refresh_token_sends_nothing() {
+        let (service, seen) = recording(200, "");
+        let creds = SalesforceCredentials::new("https://na1.salesforce.com", "access-1", "62.0");
+
+        let err = creds
+            .revoke_session_with_http_client(&client_over(service), true, LOGIN)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err.kind, ErrorKind::InvalidInput(_)), "{err:?}");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn from_sfdx_auth_url_sends_one_refresh_request_through_the_supplied_client() {
+        let (service, seen) = recording(200, TOKEN_JSON);
+
+        let creds = SalesforceCredentials::from_sfdx_auth_url_with_http_client(
+            "force://client-1:secret-1:refresh-1@https://na1.my.salesforce.com",
+            &client_over(service),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(creds.access_token(), "A1");
+        assert_eq!(creds.refresh_token(), Some("refresh-1"));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].uri().to_string(),
+            "https://login.salesforce.com/services/oauth2/token"
+        );
+        let fields = form_fields(&seen[0]);
+        assert_eq!(field(&fields, "grant_type"), Some("refresh_token"));
+        assert_eq!(field(&fields, "client_id"), Some("client-1"));
+        assert_eq!(field(&fields, "client_secret"), Some("secret-1"));
+        assert_eq!(field(&fields, "refresh_token"), Some("refresh-1"));
+    }
+
+    #[tokio::test]
+    async fn from_sfdx_auth_url_that_does_not_parse_sends_nothing() {
+        let (service, seen) = recording(200, TOKEN_JSON);
+
+        let err = SalesforceCredentials::from_sfdx_auth_url_with_http_client(
+            "force://client-1:secret-1@https://na1.my.salesforce.com",
+            &client_over(service),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err.to_string().contains("expected client_id"), "{err}");
+        assert!(seen.lock().unwrap().is_empty());
     }
 }
