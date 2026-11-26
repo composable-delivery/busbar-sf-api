@@ -70,7 +70,8 @@ async fn finished(client: &MetadataClient, id: &str) -> DeployResult {
         .expect("the validation finishes in time")
 }
 
-/// The file names of the components the deployment checked, sorted, without `package.xml`.
+/// The distinct file names of the components the deployment checked, sorted, without
+/// `package.xml`. A labels file is reported once for itself and once for each label in it.
 fn checked_files(result: &DeployResult) -> Vec<&str> {
     let mut files: Vec<&str> = result
         .details
@@ -80,6 +81,7 @@ fn checked_files(result: &DeployResult) -> Vec<&str> {
         .filter(|file| *file != "package.xml")
         .collect();
     files.sort_unstable();
+    files.dedup();
     files
 }
 
