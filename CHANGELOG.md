@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `busbar-sf-auth`: `TokenExchangeRequest` is the RFC 8693 token exchange request, with `TokenTypeIdentifier` for the token type URIs and the redacted secrets `ActorToken` and `ClientSecret`.
 - `busbar-sf-auth`: `ReplyInstanceUrl::as_str` returns the text of an instance URL the reply held.
 - `busbar-sf-auth`: `OAuthClient::revoke_access` revokes the access token held by the client's transport.
-- `busbar-sf-auth`: `IncompleteTokenReply` holds the live access token, the refresh token and the other readable members of a successful token reply that a flow cannot return, and `Error::incomplete_token_reply` returns it.
+- `busbar-sf-auth`: `IncompleteTokenReply` holds the live access token, the refresh token, and the `instance_url`, `id`, `token_type`, `scope` and `issued_at` members of a successful token reply that a flow cannot return, and `Error::incomplete_token_reply` returns it.
 - `busbar-sf-client`: `AccessToken::expose_secret` returns the token text.
 - `busbar-sf-auth`: `SfdxAuthUrl` parses a `force://` auth URL.
 - `busbar-sf-auth`: `SalesforceCredentials::revoke_session_with_http_client` and `SalesforceCredentials::from_sfdx_auth_url_with_http_client` send their request through a caller-supplied `SfHttpClient` and are available without the `reqwest` feature; `revoke_session` and `from_sfdx_auth_url` run the same code with the default client.

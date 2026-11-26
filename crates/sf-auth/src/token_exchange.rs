@@ -110,7 +110,7 @@ impl std::fmt::Debug for ClientSecret {
 /// let other = TokenTypeIdentifier::from("urn:example:token-type:custom");
 /// assert_eq!(other.as_uri(), "urn:example:token-type:custom");
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum TokenTypeIdentifier {
     /// `urn:ietf:params:oauth:token-type:access_token`, an OAuth 2.0 access
@@ -146,6 +146,22 @@ impl TokenTypeIdentifier {
             Self::Jwt => "urn:ietf:params:oauth:token-type:jwt",
             Self::Other(uri) => uri,
         }
+    }
+}
+
+/// Two identifiers are equal when their URIs are, so [`Other`](Self::Other)
+/// holding a URI that has a variant equals that variant.
+impl PartialEq for TokenTypeIdentifier {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_uri() == other.as_uri()
+    }
+}
+
+impl Eq for TokenTypeIdentifier {}
+
+impl std::hash::Hash for TokenTypeIdentifier {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_uri().hash(state);
     }
 }
 
@@ -965,6 +981,21 @@ mod tests {
                 .collect();
             assert_eq!(sent, [want]);
         }
+    }
+
+    #[test]
+    fn token_type_identifiers_of_one_uri_are_equal_and_hash_alike() {
+        use std::collections::HashSet;
+        let spelled = TokenTypeIdentifier::Other(TokenTypeIdentifier::Jwt.as_uri().to_string());
+        assert_eq!(spelled, TokenTypeIdentifier::Jwt);
+        assert_ne!(spelled, TokenTypeIdentifier::Saml2);
+        let set: HashSet<TokenTypeIdentifier> =
+            [spelled, TokenTypeIdentifier::Jwt].into_iter().collect();
+        assert_eq!(set.len(), 1);
+        assert!(matches!(
+            TokenTypeIdentifier::from("urn:ietf:params:oauth:token-type:jwt"),
+            TokenTypeIdentifier::Jwt
+        ));
     }
 
     #[test]
