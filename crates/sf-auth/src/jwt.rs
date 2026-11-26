@@ -143,6 +143,17 @@ impl JwtAuth {
     /// # Returns
     ///
     /// Credentials containing the access token and instance URL.
+    ///
+    /// Sends one request, to `{login_url}/services/oauth2/token`, and no
+    /// other.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::Json`](crate::ErrorKind::Json) whose source is an
+    /// [`IncompleteTokenReply`](crate::IncompleteTokenReply) when a successful
+    /// reply holds an access token but no usable `instance_url`;
+    /// [`Error::incomplete_token_reply`](crate::Error::incomplete_token_reply)
+    /// returns it. That access token is live and is not revoked.
     pub async fn authenticate(&self, login_url: &str) -> Result<SalesforceCredentials> {
         let assertion = self.generate_assertion(login_url)?;
 
@@ -169,7 +180,7 @@ impl JwtAuth {
             )
             .await?;
 
-        let token_response = read_token_reply(&client, response, login_url).await?;
+        let token_response = read_token_reply(response).await?;
 
         Ok(SalesforceCredentials::new(
             token_response.instance_url,
@@ -375,7 +386,15 @@ mod tests {
                 "{body}: {:?}",
                 err.kind
             );
-            assert!(err.source.is_none(), "{body}");
+            // Only a reply that holds a usable access token has a source.
+            assert_eq!(
+                err.incomplete_token_reply().is_some(),
+                names == "instance_url",
+                "{body}"
+            );
+            if names != "instance_url" {
+                assert!(err.source.is_none(), "{body}");
+            }
             for text in error_texts(&err) {
                 assert!(!text.contains("MARKER-1"), "{body}: {text}");
                 assert!(!text.contains("12345"), "{body}: {text}");
@@ -384,15 +403,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_token_without_a_usable_instance_url_is_revoked_before_the_error() {
+    async fn a_token_without_a_usable_instance_url_is_given_to_the_caller_and_not_revoked() {
         use crate::test_transport::{client_over, sequence};
+        use crate::ReplyInstanceUrl;
 
         let key = generated_key();
-        for body in [
-            r#"{"access_token":"A1","note":"MARKER-1"}"#,
-            r#"{"access_token":"A1","instance_url":""}"#,
-            r#"{"access_token":"A1","instance_url":12345}"#,
+        for (body, instance_url) in [
+            (
+                r#"{"access_token":"A1","note":"MARKER-1"}"#,
+                ReplyInstanceUrl::Absent,
+            ),
+            (
+                r#"{"access_token":"A1","instance_url":""}"#,
+                ReplyInstanceUrl::Url(String::new()),
+            ),
+            (
+                r#"{"access_token":"A1","instance_url":12345}"#,
+                ReplyInstanceUrl::NotText,
+            ),
         ] {
+            // A second request would be answered; none must be sent.
             let (service, seen) = sequence(vec![(200, body), (200, "")]);
             let auth = JwtAuth::with_http_client(
                 "consumer_key",
@@ -409,6 +439,11 @@ mod tests {
                 "{body}: {:?}",
                 err.kind
             );
+            let incomplete = err
+                .incomplete_token_reply()
+                .unwrap_or_else(|| panic!("{body}: {:?}", err.kind));
+            assert_eq!(incomplete.access_token().expose_secret(), "A1", "{body}");
+            assert_eq!(incomplete.instance_url(), &instance_url, "{body}");
             for text in error_texts(&err) {
                 assert!(!text.contains("A1"), "{body}: {text}");
                 assert!(!text.contains("MARKER-1"), "{body}: {text}");
@@ -417,13 +452,9 @@ mod tests {
             let uris: Vec<String> = seen.iter().map(|r| r.uri().to_string()).collect();
             assert_eq!(
                 uris,
-                [
-                    "https://login.example.com/services/oauth2/token",
-                    "https://login.example.com/services/oauth2/revoke"
-                ],
+                ["https://login.example.com/services/oauth2/token"],
                 "{body}"
             );
-            assert_eq!(seen[1].body().as_ref(), b"token=A1", "{body}");
         }
     }
 
@@ -445,10 +476,11 @@ mod tests {
                 key.as_str(),
                 client_over(service),
             );
-            assert!(auth
+            let err = auth
                 .authenticate("https://login.example.com")
                 .await
-                .is_err());
+                .unwrap_err();
+            assert!(err.incomplete_token_reply().is_none(), "{body}");
             assert_eq!(seen.lock().unwrap().len(), 1, "{body}");
         }
     }

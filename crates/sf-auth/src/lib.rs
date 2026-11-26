@@ -40,6 +40,7 @@
 
 mod credentials;
 mod error;
+mod incomplete_token_reply;
 mod jwt;
 mod oauth;
 mod sfdx_auth_url;
@@ -50,12 +51,13 @@ mod token_exchange;
 
 pub use credentials::{Credentials, SalesforceCredentials};
 pub use error::{Error, ErrorKind, Result};
+pub use incomplete_token_reply::{IncompleteTokenReply, ReplyInstanceUrl};
 pub use jwt::JwtAuth;
 pub use oauth::{OAuthClient, OAuthConfig, TokenInfo, TokenResponse, WebFlowAuth};
 pub use sfdx_auth_url::SfdxAuthUrl;
 pub use storage::{FileTokenStorage, TokenStorage};
 pub use token_exchange::{
-    ClientId, HandlerName, RefusalSource, ReplyInstanceUrl, SubjectToken, TokenExchangeRefusal,
+    ClientId, HandlerName, RefusalSource, SubjectToken, TokenExchangeRefusal,
     TokenExchangeResponse, TokenExchangeUnreadable, UnreadableBody,
 };
 

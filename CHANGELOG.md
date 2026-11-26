@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `busbar-sf-auth`: `OAuthClient::exchange_token` performs the OAuth 2.0 token exchange, with `SubjectToken`, `ClientId`, `HandlerName`, `TokenExchangeResponse`, `ReplyInstanceUrl`, `TokenExchangeRefusal`, `RefusalSource`, `TokenExchangeUnreadable` and `UnreadableBody`.
 - `busbar-sf-auth`: `ReplyInstanceUrl::as_str` returns the text of an instance URL the reply held.
 - `busbar-sf-auth`: `OAuthClient::revoke_access` revokes the access token held by the client's transport.
+- `busbar-sf-auth`: `IncompleteTokenReply` holds the live access token, the refresh token and the other readable members of a successful token reply that a flow cannot return, and `Error::incomplete_token_reply` returns it.
+- `busbar-sf-client`: `AccessToken::expose_secret` returns the token text.
 - `busbar-sf-auth`: `SfdxAuthUrl` parses a `force://` auth URL.
 - `busbar-sf-metadata`: `MetadataClient::from_client` builds a client over a `SalesforceClient`, `MetadataClient::deploy_archive` and `MetadataClient::deploy_status` deploy a zip archive and poll it (`typed` feature), and `Error::http_status` returns the status of a non-2xx answer.
 - `busbar-sf-metadata`: the `typed_deploy` module builds and parses the deploy and `checkDeployStatus` messages (`typed` feature).
@@ -42,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `busbar-sf-client`: the reqwest transport follows no redirect to another origin.
 - `busbar-sf-auth`: a token reply that holds an `access_token` is read member by member in the refresh, web server and JWT bearer flows; an optional member of another type is read as absent.
 - `busbar-sf-auth`: an `access_token` or `instance_url` that is empty or only white space is an error in the refresh, web server and JWT bearer flows, and an empty `access_token` is an error in the token exchange.
+- `busbar-sf-auth`: no flow sends a request the caller did not ask for. When a successful token reply holds an access token but no usable `instance_url`, `OAuthClient::refresh_token`, `WebFlowAuth::exchange_code` and `JwtAuth::authenticate` send no revocation and return the `ErrorKind::Json` error with an `IncompleteTokenReply` as its source, which holds that live token for the caller to use or to revoke with `OAuthClient::revoke_token`.
+- `busbar-sf-auth`: `OAuthClient::exchange_token` returns the same `IncompleteTokenReply` error when a successful reply's `instance_url` is present and is not a string or `null`; it returned the token with `ReplyInstanceUrl::NotText`. `TokenExchangeResponse::instance_url` is an `Option<String>`, and `ReplyInstanceUrl` describes `IncompleteTokenReply::instance_url`.
 - `busbar-sf-auth`: the error for a refused token request has no source and holds no part of the reply other than an `error` code of the shape `[a-z0-9_]{1,64}` and the `error_description` text; any other code is `unrecognized_error`.
 - `busbar-sf-auth`: `JwtAuth::with_expiration` takes a `jiff::SignedDuration` instead of a `chrono::Duration`, and the `chrono` dependency, which RUSTSEC-2026-0543 reports unmaintained, is replaced by `jiff`; the token file's `stored_at` text is unchanged.
 - `busbar-sf-bulk`, `busbar-sf-client` and `busbar-sf-rest`: the unused `chrono` dependency is removed; no public item changes.

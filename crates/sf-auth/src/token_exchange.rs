@@ -4,6 +4,7 @@ use busbar_sf_client::Response;
 use url::Url;
 
 use crate::error::{Error, ErrorKind, Result};
+use crate::incomplete_token_reply::IncompleteTokenReply;
 
 /// A JWT presented as the subject of a token exchange.
 ///
@@ -70,53 +71,11 @@ impl HandlerName {
 pub struct TokenExchangeResponse {
     /// Access token.
     pub access_token: String,
-    /// The reply's `instance_url`.
-    pub instance_url: ReplyInstanceUrl,
-}
-
-/// The `instance_url` member of a successful token exchange reply.
-///
-/// A reply whose `instance_url` is not text is still a reply with an access
-/// token, and the org has already opened a session for it. Returning
-/// [`NotText`](Self::NotText) instead of an error gives the caller the token,
-/// which it needs in order to revoke that session.
-///
-/// [`Debug`] prints the URL of [`Url`](Self::Url), which is not a secret, and
-/// nothing of the member's content for [`NotText`](Self::NotText).
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ReplyInstanceUrl {
-    /// The member is missing or `null`.
-    Absent,
-    /// The member is a string. The text is whatever the reply held and is
-    /// not checked: the caller must compare it with the origin it sent the
-    /// request to before using it.
-    Url(String),
-    /// The member is present and is not a string or `null`.
-    NotText,
-}
-
-impl ReplyInstanceUrl {
-    /// Returns the text when the reply held a string, and `None` otherwise.
-    ///
-    /// The text is not checked; see [`Url`](Self::Url).
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use busbar_sf_auth::ReplyInstanceUrl;
-    ///
-    /// let url = ReplyInstanceUrl::Url("https://example.my.salesforce.com".to_string());
-    /// assert_eq!(url.as_str(), Some("https://example.my.salesforce.com"));
-    /// assert_eq!(ReplyInstanceUrl::Absent.as_str(), None);
-    /// assert_eq!(ReplyInstanceUrl::NotText.as_str(), None);
-    /// ```
-    pub fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::Url(url) => Some(url),
-            Self::Absent | Self::NotText => None,
-        }
-    }
+    /// The reply's `instance_url`, or `None` when it is missing or `null`.
+    /// The text is whatever the reply held and is not checked: the caller
+    /// must compare it with the origin it sent the request to before using
+    /// it.
+    pub instance_url: Option<String>,
 }
 
 impl std::fmt::Debug for TokenExchangeResponse {
@@ -373,7 +332,9 @@ pub(crate) fn token_endpoint(instance_url: &str) -> Result<String> {
     ))
 }
 
-/// Reads the members of a successful reply.
+/// Reads the members of a successful reply. A usable `access_token` with an
+/// `instance_url` that is not a string or `null` is an error whose source is
+/// an [`IncompleteTokenReply`].
 fn read_success(
     members: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<TokenExchangeResponse> {
@@ -387,9 +348,14 @@ fn read_success(
             ))
         })?;
     let instance_url = match members.get("instance_url") {
-        None | Some(serde_json::Value::Null) => ReplyInstanceUrl::Absent,
-        Some(serde_json::Value::String(url)) => ReplyInstanceUrl::Url(url.clone()),
-        Some(_) => ReplyInstanceUrl::NotText,
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(url)) => Some(url.clone()),
+        Some(_) => {
+            return Err(
+                IncompleteTokenReply::read(access_token.to_string(), members)
+                    .into_error("token exchange reply has an instance_url that is not a string"),
+            )
+        }
     };
     Ok(TokenExchangeResponse {
         access_token: access_token.to_string(),
@@ -528,18 +494,19 @@ mod tests {
         let token = result.unwrap();
         assert_eq!(token.access_token, "A1");
         assert_eq!(
-            token.instance_url,
-            ReplyInstanceUrl::Url("https://example.my.salesforce.com".to_string())
+            token.instance_url.as_deref(),
+            Some("https://example.my.salesforce.com")
         );
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
     async fn success_without_instance_url_or_refresh_token() {
-        let (result, _, _) = exchange(200, r#"{"access_token":"A1"}"#).await;
+        let (result, seen, _) = exchange(200, r#"{"access_token":"A1"}"#).await;
         let token = result.unwrap();
         assert_eq!(token.access_token, "A1");
-        assert_eq!(token.instance_url, ReplyInstanceUrl::Absent);
+        assert_eq!(token.instance_url, None);
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -869,41 +836,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_instance_url_that_is_not_text_still_returns_the_token() {
+    async fn an_instance_url_that_is_not_text_gives_the_token_in_the_error_and_sends_nothing_more()
+    {
+        use crate::ReplyInstanceUrl;
+
         let bodies = [
             r#"{"access_token":"A1","instance_url":12345}"#,
             r#"{"access_token":"A1","instance_url":{"k":"MARKER-1"}}"#,
             r#"{"access_token":"A1","instance_url":["MARKER-1"]}"#,
-            r#"{"access_token":"A1","instance_url":true}"#,
+            r#"{"access_token":"A1","instance_url":true,"id":"https://id.example.com/1"}"#,
         ];
         for body in bodies {
             let (result, seen, _) = exchange(200, body).await;
-            let token = result.unwrap_or_else(|err| panic!("{body}: {:?}", err.kind));
-            assert_eq!(token.access_token, "A1", "{body}");
-            assert_eq!(token.instance_url, ReplyInstanceUrl::NotText, "{body}");
-            let debug = format!("{token:?} {:?}", token.instance_url);
-            assert!(!debug.contains("MARKER-1"), "{debug}");
-            assert!(!debug.contains("12345"), "{debug}");
-            assert!(!debug.contains("A1"), "{debug}");
-            assert_eq!(seen.lock().unwrap().len(), 1);
+            let err = result
+                .err()
+                .unwrap_or_else(|| panic!("{body}: not an error"));
+            assert!(
+                matches!(&err.kind, ErrorKind::Json(message) if message.contains("instance_url")),
+                "{body}: {:?}",
+                err.kind
+            );
+            let incomplete = err
+                .incomplete_token_reply()
+                .unwrap_or_else(|| panic!("{body}: {:?}", err.kind));
+            assert_eq!(incomplete.access_token().expose_secret(), "A1", "{body}");
+            assert_eq!(incomplete.instance_url(), &ReplyInstanceUrl::NotText);
+            if body.contains("\"id\"") {
+                assert_eq!(incomplete.id(), Some("https://id.example.com/1"));
+            }
+            assert!(err.token_exchange_refusal().is_none());
+            assert!(err.token_exchange_unreadable().is_none());
+            for text in error_texts(&err) {
+                assert!(!text.contains("MARKER-1"), "{body}: {text}");
+                assert!(!text.contains("12345"), "{body}: {text}");
+                assert!(!text.contains("A1"), "{body}: {text}");
+            }
+            assert_eq!(seen.lock().unwrap().len(), 1, "{body}");
         }
     }
 
     #[tokio::test]
-    async fn a_null_or_missing_instance_url_is_absent_and_a_string_is_a_url() {
+    async fn a_null_or_missing_instance_url_is_none_and_a_string_is_kept() {
         for (body, want) in [
-            (
-                r#"{"access_token":"A1","instance_url":null}"#,
-                ReplyInstanceUrl::Absent,
-            ),
-            (r#"{"access_token":"A1"}"#, ReplyInstanceUrl::Absent),
+            (r#"{"access_token":"A1","instance_url":null}"#, None),
+            (r#"{"access_token":"A1"}"#, None),
             (
                 r#"{"access_token":"A1","instance_url":"https://x.example.com"}"#,
-                ReplyInstanceUrl::Url("https://x.example.com".to_string()),
+                Some("https://x.example.com"),
             ),
         ] {
-            let (result, _, _) = exchange(200, body).await;
-            assert_eq!(result.unwrap().instance_url, want, "{body}");
+            let (result, seen, _) = exchange(200, body).await;
+            assert_eq!(result.unwrap().instance_url.as_deref(), want, "{body}");
+            assert_eq!(seen.lock().unwrap().len(), 1, "{body}");
         }
     }
 
@@ -1099,7 +1083,7 @@ mod tests {
     fn the_access_token_is_redacted_in_debug() {
         let token = TokenExchangeResponse {
             access_token: "secret-access".to_string(),
-            instance_url: ReplyInstanceUrl::Absent,
+            instance_url: None,
         };
         assert!(!format!("{token:?}").contains("secret-access"));
     }

@@ -19,6 +19,7 @@ use tracing::instrument;
 
 use crate::credentials::SalesforceCredentials;
 use crate::error::{Error, ErrorKind, Result};
+use crate::incomplete_token_reply::IncompleteTokenReply;
 use crate::token_exchange::{
     is_error_code, read_exchange_response, token_endpoint, ClientId, HandlerName, SubjectToken,
     TokenExchangeResponse, UNRECOGNIZED_ERROR_CODE,
@@ -38,47 +39,16 @@ fn token_error(error: OAuthErrorResponse) -> Error {
 }
 
 /// Reads a token endpoint reply: a [`TokenResponse`] on success, an
-/// [`ErrorKind::OAuth`] built by [`parse_error_response`] otherwise.
-///
-/// A success reply that holds an access token but cannot become a
-/// [`TokenResponse`] leaves a token the caller can never receive, so the
-/// token is revoked at `login_url` before the error is returned. The
-/// revocation is best effort: its own failure is dropped and the error
-/// returned is the one for the reply. A reply with no usable access token
-/// sends no revocation.
-pub(crate) async fn read_token_reply(
-    http: &SfHttpClient,
-    response: Response,
-    login_url: &str,
-) -> Result<TokenResponse> {
+/// [`ErrorKind::OAuth`] built by [`parse_error_response`] otherwise. It sends
+/// no request.
+pub(crate) async fn read_token_reply(response: Response) -> Result<TokenResponse> {
     let status = response.status();
     let success = response.is_success();
     let body = response.text().await?;
     if !success {
         return Err(parse_error_response(status, &body));
     }
-    match parse_token_response(&body) {
-        Ok(token) => Ok(token),
-        Err(error) => {
-            if let Some(token) = stranded_access_token(&body) {
-                // The reply's own error is the one to return.
-                let _ = send_revocation(http, &token, login_url).await;
-            }
-            Err(error)
-        }
-    }
-}
-
-/// The access token of a reply body, when it is text that is not blank.
-fn stranded_access_token(body: &str) -> Option<String> {
-    let Ok(serde_json::Value::Object(members)) = serde_json::from_str(body) else {
-        return None;
-    };
-    members
-        .get("access_token")
-        .and_then(serde_json::Value::as_str)
-        .filter(|token| !token.trim().is_empty())
-        .map(str::to_string)
+    parse_token_response(&body)
 }
 
 /// Sends one revocation request for `token` to `login_url`. A blank token is
@@ -134,10 +104,9 @@ pub(crate) fn parse_error_response(status: u16, body: &str) -> Error {
 /// members are `refresh_token`, `id`, `token_type`, `scope`, `signature` and
 /// `issued_at`; each is read as absent when it is missing or is not a string,
 /// so none of them turns a reply into an error. A reply that holds an access
-/// token but no usable `instance_url` is an error that returns no token;
-/// [`read_token_reply`] revokes that token before the error is returned. The
-/// error messages are fixed and hold no part of the
-/// reply.
+/// token but no usable `instance_url` is an error whose source is an
+/// [`IncompleteTokenReply`] holding that token. The error messages are fixed
+/// and hold no part of the reply.
 pub(crate) fn parse_token_response(body: &str) -> Result<TokenResponse> {
     let json_error = |message: &str| Error::new(ErrorKind::Json(message.to_string()));
     let Ok(serde_json::Value::Object(members)) = serde_json::from_str(body) else {
@@ -150,12 +119,16 @@ pub(crate) fn parse_token_response(body: &str) -> Result<TokenResponse> {
             .map(str::to_string)
     };
     let required = |name: &str| text(name).filter(|value| !value.trim().is_empty());
+    let access_token = required("access_token")
+        .ok_or_else(|| json_error("token endpoint reply has no access_token string"))?;
+    let Some(instance_url) = required("instance_url") else {
+        return Err(IncompleteTokenReply::read(access_token, &members)
+            .into_error("token endpoint reply has no instance_url string"));
+    };
     Ok(TokenResponse {
-        access_token: required("access_token")
-            .ok_or_else(|| json_error("token endpoint reply has no access_token string"))?,
+        access_token,
         refresh_token: text("refresh_token"),
-        instance_url: required("instance_url")
-            .ok_or_else(|| json_error("token endpoint reply has no instance_url string"))?,
+        instance_url,
         id: text("id"),
         token_type: text("token_type"),
         scope: text("scope"),
@@ -384,7 +357,18 @@ impl OAuthClient {
 
     /// Refresh an access token using a refresh token.
     ///
+    /// Sends one request, to `{login_url}/services/oauth2/token`, and no
+    /// other.
+    ///
     /// The refresh_token parameter is not logged to prevent credential exposure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::Json`] whose source is an [`IncompleteTokenReply`]
+    /// when a successful reply holds an access token but no usable
+    /// `instance_url`; [`Error::incomplete_token_reply`] returns it. That
+    /// access token, and any refresh token the reply held, are live and are
+    /// not revoked.
     #[instrument(skip(self, refresh_token))]
     pub async fn refresh_token(
         &self,
@@ -409,7 +393,7 @@ impl OAuthClient {
             )
             .await?;
 
-        read_token_reply(&http, response, login_url).await
+        read_token_reply(response).await
     }
 
     /// Exchanges a JWT for an access token with Salesforce's OAuth 2.0 token
@@ -472,12 +456,17 @@ impl OAuthClient {
     /// reply is a JSON object whose `access_token` is missing, is not a
     /// string, or is empty or only white space; neither accessor answers for
     /// it. Without the token, no session the org may have opened can be
-    /// revoked. Any other member, including an `instance_url` that is not text
-    /// ([`ReplyInstanceUrl::NotText`](crate::ReplyInstanceUrl::NotText)), does
-    /// not make a reply with a usable `access_token` an error. A reply with a
-    /// success status that holds an `access_token` of text that is not blank is
-    /// returned with that token. A reply with any other status is a refusal
-    /// even when it holds an `access_token`.
+    /// revoked.
+    ///
+    /// Returns [`ErrorKind::Json`] whose source is an
+    /// [`IncompleteTokenReply`] when a successful reply holds an
+    /// `access_token` of text that is not blank and an `instance_url` that is
+    /// present and is not a string or `null`;
+    /// [`Error::incomplete_token_reply`] returns it. That access token is
+    /// live and is not revoked. A successful reply with such an
+    /// `access_token` and an `instance_url` that is missing, `null` or a
+    /// string is returned, whatever its other members. A reply with any other
+    /// status is a refusal even when it holds an `access_token`.
     ///
     /// Returns [`ErrorKind::Http`] without either source when the request
     /// cannot be sent or when the body of a reply cannot be read. After a
@@ -719,7 +708,18 @@ impl WebFlowAuth {
 
     /// Exchange an authorization code for tokens.
     ///
+    /// Sends one request, to `{login_url}/services/oauth2/token`, and no
+    /// other.
+    ///
     /// The code parameter is not logged to prevent credential exposure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::Json`] whose source is an [`IncompleteTokenReply`]
+    /// when a successful reply holds an access token but no usable
+    /// `instance_url`; [`Error::incomplete_token_reply`] returns it. That
+    /// access token, and any refresh token the reply held, are live and are
+    /// not revoked.
     #[instrument(skip(self, code))]
     pub async fn exchange_code(&self, code: &str, login_url: &str) -> Result<TokenResponse> {
         let redirect_uri = self.config.redirect_uri.as_ref().unwrap();
@@ -744,7 +744,7 @@ impl WebFlowAuth {
             )
             .await?;
 
-        read_token_reply(&self.http_client, response, login_url).await
+        read_token_reply(response).await
     }
 }
 
@@ -1160,7 +1160,15 @@ mod tests {
                     "{body}: {:?}",
                     err.kind
                 );
-                assert!(err.source.is_none(), "{body}");
+                // Only a reply that holds a usable access token has a source.
+                assert_eq!(
+                    err.incomplete_token_reply().is_some(),
+                    names == "instance_url",
+                    "{body}"
+                );
+                if names != "instance_url" {
+                    assert!(err.source.is_none(), "{body}");
+                }
                 for text in error_texts(&err) {
                     assert!(!text.contains("MARKER-1"), "{body}: {text}");
                     assert!(!text.contains("12345"), "{body}: {text}");
@@ -1284,7 +1292,11 @@ mod tests {
                             "{body}: {:?}",
                             err.kind
                         );
-                        assert!(err.source.is_none(), "{body}");
+                        if names == "instance_url" {
+                            assert!(err.incomplete_token_reply().is_some(), "{body}");
+                        } else {
+                            assert!(err.source.is_none(), "{body}");
+                        }
                     }
                 }
             }
@@ -1335,7 +1347,6 @@ mod tests {
         }
 
         const TOKEN_URL: &str = "https://login.example.com/services/oauth2/token";
-        const REVOKE_URL: &str = "https://login.example.com/services/oauth2/revoke";
 
         fn sent(seen: &crate::test_transport::Seen) -> Vec<(String, Vec<u8>)> {
             seen.lock()
@@ -1346,16 +1357,37 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_token_without_a_usable_instance_url_is_revoked_before_the_error() {
-            let bodies: [&'static str; 6] = [
-                r#"{"access_token":"A1","note":"MARKER-1"}"#,
-                r#"{"access_token":"A1","instance_url":null}"#,
-                r#"{"access_token":"A1","instance_url":""}"#,
-                r#"{"access_token":"A1","instance_url":"  \t"}"#,
-                r#"{"access_token":"A1","instance_url":12345}"#,
-                r#"{"access_token":"A1","instance_url":["MARKER-1"]}"#,
+        async fn a_token_without_a_usable_instance_url_is_given_to_the_caller_and_not_revoked() {
+            use crate::ReplyInstanceUrl;
+
+            let bodies: [(&'static str, ReplyInstanceUrl); 6] = [
+                (
+                    r#"{"access_token":"A1","note":"MARKER-1"}"#,
+                    ReplyInstanceUrl::Absent,
+                ),
+                (
+                    r#"{"access_token":"A1","instance_url":null}"#,
+                    ReplyInstanceUrl::Absent,
+                ),
+                (
+                    r#"{"access_token":"A1","instance_url":""}"#,
+                    ReplyInstanceUrl::Url(String::new()),
+                ),
+                (
+                    r#"{"access_token":"A1","instance_url":"  \t"}"#,
+                    ReplyInstanceUrl::Url("  \t".to_string()),
+                ),
+                (
+                    r#"{"access_token":"A1","instance_url":12345}"#,
+                    ReplyInstanceUrl::NotText,
+                ),
+                (
+                    r#"{"access_token":"A1","instance_url":["MARKER-1"]}"#,
+                    ReplyInstanceUrl::NotText,
+                ),
             ];
-            for body in bodies {
+            for (body, instance_url) in bodies {
+                // A second request would be answered; none must be sent.
                 for (flow, result, seen) in both_flows(vec![(200, body), (200, "")]).await {
                     let err = result.unwrap_err();
                     assert!(
@@ -1363,35 +1395,47 @@ mod tests {
                         "{flow} {body}: {:?}",
                         err.kind
                     );
-                    assert!(err.source.is_none(), "{flow} {body}");
+                    let incomplete = err
+                        .incomplete_token_reply()
+                        .unwrap_or_else(|| panic!("{flow} {body}: {:?}", err.kind));
+                    assert_eq!(
+                        incomplete.access_token().expose_secret(),
+                        "A1",
+                        "{flow} {body}"
+                    );
+                    assert_eq!(incomplete.instance_url(), &instance_url, "{flow} {body}");
                     for text in error_texts(&err) {
                         assert!(!text.contains("A1"), "{flow} {body}: {text}");
                         assert!(!text.contains("MARKER-1"), "{flow} {body}: {text}");
                     }
                     let sent = sent(&seen);
-                    assert_eq!(sent.len(), 2, "{flow} {body}");
+                    assert_eq!(sent.len(), 1, "{flow} {body}");
                     assert_eq!(sent[0].0, TOKEN_URL, "{flow} {body}");
-                    assert_eq!(sent[1].0, REVOKE_URL, "{flow} {body}");
-                    assert_eq!(sent[1].1, b"token=A1", "{flow} {body}");
                 }
             }
         }
 
         #[tokio::test]
-        async fn a_refused_revocation_leaves_the_original_error() {
-            let body = r#"{"access_token":"A1","instance_url":""}"#;
+        async fn an_incomplete_reply_gives_its_other_members_and_requests_nothing_more() {
+            let body = r#"{"access_token":"A1","refresh_token":"R1","id":"https://id.example.com/1","token_type":"Bearer","scope":"api","issued_at":"1","instance_url":""}"#;
             let refusal = r#"{"error":"unsupported_token_type","error_description":"MARKER-1"}"#;
             for (flow, result, seen) in both_flows(vec![(200, body), (400, refusal)]).await {
                 let err = result.unwrap_err();
-                assert!(
-                    matches!(&err.kind, ErrorKind::Json(message) if message.contains("instance_url")),
-                    "{flow}: {:?}",
-                    err.kind
-                );
+                let incomplete = err
+                    .incomplete_token_reply()
+                    .unwrap_or_else(|| panic!("{flow}: {:?}", err.kind));
+                assert_eq!(incomplete.access_token().expose_secret(), "A1", "{flow}");
+                assert_eq!(incomplete.refresh_token(), Some("R1"), "{flow}");
+                assert_eq!(incomplete.id(), Some("https://id.example.com/1"), "{flow}");
+                assert_eq!(incomplete.token_type(), Some("Bearer"), "{flow}");
+                assert_eq!(incomplete.scope(), Some("api"), "{flow}");
+                assert_eq!(incomplete.issued_at(), Some("1"), "{flow}");
                 for text in error_texts(&err) {
+                    assert!(!text.contains("A1"), "{flow}: {text}");
+                    assert!(!text.contains("R1"), "{flow}: {text}");
                     assert!(!text.contains("MARKER-1"), "{flow}: {text}");
                 }
-                assert_eq!(sent(&seen).len(), 2, "{flow}");
+                assert_eq!(sent(&seen).len(), 1, "{flow}");
             }
         }
 
@@ -1414,7 +1458,8 @@ mod tests {
             for body in bodies {
                 let body: &'static str = Box::leak(body.into_boxed_str());
                 for (flow, result, seen) in both_flows(vec![(200, body)]).await {
-                    assert!(result.is_err(), "{flow} {body}");
+                    let err = result.unwrap_err();
+                    assert!(err.incomplete_token_reply().is_none(), "{flow} {body}");
                     let sent = sent(&seen);
                     assert_eq!(sent.len(), 1, "{flow} {body}");
                     assert_eq!(sent[0].0, TOKEN_URL, "{flow} {body}");

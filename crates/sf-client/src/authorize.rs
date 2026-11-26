@@ -42,7 +42,8 @@ pub enum Placement {
 /// An access token.
 ///
 /// The text is zeroized on drop. [`Debug`](std::fmt::Debug) prints a fixed
-/// redaction. The type has no `Display` and no `Serialize`.
+/// redaction. The type has no `Display` and no `Serialize`; only
+/// [`expose_secret`](Self::expose_secret) returns the text.
 #[derive(Clone)]
 pub struct AccessToken(Zeroizing<String>);
 
@@ -52,7 +53,11 @@ impl AccessToken {
         Self(Zeroizing::new(token.into()))
     }
 
-    pub(crate) fn expose(&self) -> &str {
+    /// Returns the token text.
+    ///
+    /// The text is a live credential: whatever receives it can act as the
+    /// token's user until the token expires or is revoked.
+    pub fn expose_secret(&self) -> &str {
         self.0.as_str()
     }
 }
@@ -236,7 +241,7 @@ fn apply(
             .ok_or(AuthorizeError::NotSoapEnvelope)?;
         let session_header = Zeroizing::new(format!(
             r#"<soap:Header><SessionHeader xmlns="http://soap.sforce.com/2006/04/metadata"><sessionId>{}</sessionId></SessionHeader></soap:Header>"#,
-            escape_text(token.expose()).as_str()
+            escape_text(token.expose_secret()).as_str()
         ));
         let mut new_body = Vec::with_capacity(body.len() + session_header.len());
         new_body.extend_from_slice(SOAP_ENVELOPE_OPEN.as_bytes());
@@ -257,7 +262,7 @@ fn apply(
             return Err(AuthorizeError::BodyNotEmpty);
         }
         let encoded = Zeroizing::new(
-            serde_urlencoded::to_string([("token", token.expose())])
+            serde_urlencoded::to_string([("token", token.expose_secret())])
                 .map_err(|_| AuthorizeError::InvalidToken)?,
         );
         let length = encoded.len();
@@ -275,7 +280,7 @@ fn apply(
         return Ok(());
     }
 
-    let bearer = Zeroizing::new(format!("Bearer {}", token.expose()));
+    let bearer = Zeroizing::new(format!("Bearer {}", token.expose_secret()));
     let mut value =
         http::HeaderValue::from_str(&bearer).map_err(|_| AuthorizeError::InvalidToken)?;
     value.set_sensitive(true);
