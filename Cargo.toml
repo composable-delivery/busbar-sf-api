@@ -84,7 +84,7 @@ zip.workspace = true
 base64.workspace = true
 # The component types tests/integration/metadata_typed.rs deploys. LOCAL ONLY: `path` points at
 # the unreleased clone of busbar-sf-types and is removed once 0.0.2 is published.
-busbar-sf-types = { version = "0.0.2", path = "../sf-types-review/crates/sf-types", features = ["custommetadata", "integration", "layouts", "objects"] }
+busbar-sf-types = { version = "0.0.2", path = "../sf-types-review/crates/sf-types", features = ["custommetadata", "integration", "layouts", "objects", "settings"] }
 
 [[bin]]
 name = "setup-scratch-org"

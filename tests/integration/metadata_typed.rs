@@ -19,6 +19,7 @@ use busbar_sf_types::metadata::layouts::{Layout, LayoutColumn, LayoutItem, Layou
 use busbar_sf_types::metadata::objects::{
     CustomField, CustomObject, DeploymentStatus, FieldType, SharingModel,
 };
+use busbar_sf_types::settings::org_settings::PathAssistantSettings;
 
 /// How long a validation may take before the test gives up on it.
 const VALIDATION_TIMEOUT: Duration = Duration::from_secs(300);
@@ -340,4 +341,44 @@ async fn test_typed_deploy_validates_a_custom_page_web_link() {
         checked_files(&result),
         ["weblinks/BusbarTypedDeployLink.weblink"]
     );
+}
+
+#[tokio::test]
+async fn test_typed_deploy_validates_org_settings() {
+    let settings = PathAssistantSettings {
+        path_assistant_enabled: Some(true),
+        ..PathAssistantSettings::default()
+    };
+    let mut archive = ComponentArchive::new(busbar_sf_metadata::DEFAULT_API_VERSION);
+    archive
+        .add(&settings)
+        .expect("a type of org settings is one XML file");
+    assert_eq!(
+        archive.paths().collect::<Vec<_>>(),
+        ["settings/PathAssistant.settings"]
+    );
+    let manifest = archive.package();
+    assert_eq!(manifest.types.len(), 1);
+    assert_eq!(manifest.types[0].name, "Settings");
+    assert_eq!(manifest.types[0].members, ["PathAssistant"]);
+
+    let result = validated(&archive).await;
+
+    assert_succeeded(&result);
+    assert_eq!(checked_files(&result), ["settings/PathAssistant.settings"]);
+    let checked: Vec<(Option<&str>, &str)> = result
+        .details
+        .component_successes
+        .iter()
+        .filter(|message| message.file_name != "package.xml")
+        .map(|message| {
+            (
+                message.component_type.as_deref(),
+                message.full_name.as_str(),
+            )
+        })
+        .collect();
+    // The manifest names the type `Settings`; the org reports the component under the name of
+    // its settings type.
+    assert_eq!(checked, [(Some("PathAssistantSettings"), "PathAssistant")]);
 }

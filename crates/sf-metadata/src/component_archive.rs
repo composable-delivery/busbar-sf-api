@@ -6,13 +6,19 @@
 //! the type's directory, the component's `fullName` and the type's file suffix. The manifest,
 //! `package.xml`, is the generated [`Package`] written by the same writer.
 //!
-//! Only a type whose component is one XML file is written. A type that needs more, or that the
-//! registry does not list, is refused with [`ErrorKind::UnsupportedComponent`]:
+//! The registry type of a component is the one its type's descriptor names
+//! ([`registry::type_of`]). For most types that is the type of the same name. A type of org
+//! settings, such as `SecuritySettings`, is under the registry type `Settings`, and its one
+//! component is named by the descriptor
+//! ([`TypeDescriptor::settings_member`]): the file is `settings/Security.settings`, and the
+//! manifest lists the member `Security` of the type `Settings`.
+//!
+//! Only a type whose component is one XML file is written. A type that needs more, or whose
+//! descriptor names no registry type, is refused with [`ErrorKind::UnsupportedComponent`]:
 //!
 //! | [`UnsupportedReason`] | Refused types | Examples |
 //! |---|---|---|
-//! | `Settings` | types of org settings, which the registry lists only as `Settings` | `SecuritySettings` |
-//! | `Unregistered` | other types the registry does not list by their Metadata API name | |
+//! | `Unregistered` | types whose descriptor names no type of the registry | |
 //! | `ContentFile` | types with content files beside the metadata file | `ApexClass`, `StaticResource`, `LightningComponentBundle` |
 //! | `Child` | types written inside their parent's file | `CustomField`, `CustomLabel` |
 //! | `InFolder` | types whose files are in subdirectories of the type's directory | `Report`, `Dashboard`, `Territory2Model` |
@@ -57,7 +63,7 @@ use std::fmt;
 use std::io::{Cursor, Write};
 
 use busbar_sf_types::common::MetadataWithContent;
-use busbar_sf_types::descriptor::{Described, TypeDescriptor, TypeKind};
+use busbar_sf_types::descriptor::{Described, TypeDescriptor};
 use busbar_sf_types::packaging::packages::{Package, PackageTypeMembers};
 use busbar_sf_types::registry::{self, Adapter, RegisteredType};
 use busbar_sf_types::traits::{MetadataType, XmlSerializable};
@@ -85,7 +91,7 @@ pub struct ComponentArchive {
     api_version: String,
     /// The XML of each component, by its path in the archive.
     files: BTreeMap<String, String>,
-    /// The full names of the components of each type, by the type's Metadata API name.
+    /// The names of the components of each type of the manifest, by the type's name.
     members: BTreeMap<&'static str, BTreeSet<String>>,
 }
 
@@ -108,12 +114,16 @@ impl ComponentArchive {
     /// such as `objects/Invoice__c.object`. A type that has one component of a fixed name,
     /// `CustomLabels`, takes that name: its `fullName` is absent or is that name.
     ///
+    /// A type of org settings has one component too, named by its type: a `SecuritySettings`
+    /// is written to `settings/Security.settings` and listed in the manifest as the member
+    /// `Security` of the type `Settings`. Its `fullName` is absent or is `Security`.
+    ///
     /// # Errors
     ///
     /// Returns an error of the kind
     ///
     /// - [`ErrorKind::UnsupportedComponent`] when the type is not one XML file per component
-    ///   or is not in the registry,
+    ///   or its descriptor names no type of the registry,
     /// - [`ErrorKind::MissingFullName`] when the component has no `fullName` or an empty one,
     /// - [`ErrorKind::InvalidFullName`] when the `fullName` is not usable as a file name, or
     ///   is not the fixed name of a type that has one,
@@ -134,7 +144,7 @@ impl ComponentArchive {
         };
         file.insert(to_xml(component)?);
         self.members
-            .entry(T::METADATA_TYPE_NAME)
+            .entry(location.manifest_type)
             .or_default()
             .insert(name.to_owned());
         Ok(self)
@@ -248,7 +258,8 @@ impl fmt::Debug for ComponentArchive {
 /// Where the registry puts the file of a component of one metadata type.
 #[derive(Debug)]
 struct Location {
-    metadata_type: &'static str,
+    /// The name of the registry type, under which the manifest lists the component.
+    manifest_type: &'static str,
     directory: &'static str,
     suffix: &'static str,
     /// The name every component of the type has, for a type whose file is not named by the
@@ -261,33 +272,31 @@ impl Location {
     /// [`ErrorKind::UnsupportedComponent`] with the reason `T` is not one XML file per
     /// component.
     fn of<T: MetadataType>() -> Result<Self> {
-        let metadata_type = T::METADATA_TYPE_NAME;
-        Self::of_type(metadata_type, T::DESCRIPTOR).map_err(|reason| {
+        Self::of_type(T::DESCRIPTOR).map_err(|reason| {
             Error::new(ErrorKind::UnsupportedComponent {
-                metadata_type,
+                metadata_type: T::METADATA_TYPE_NAME,
                 reason,
             })
         })
     }
 
-    /// Returns the location of the components of the type named `metadata_type` and described
-    /// by `descriptor`.
-    fn of_type(
-        metadata_type: &str,
-        descriptor: &TypeDescriptor,
-    ) -> std::result::Result<Self, UnsupportedReason> {
-        let Some(entry) = registry::type_named(metadata_type) else {
-            return Err(match descriptor.kind() {
-                TypeKind::Settings => UnsupportedReason::Settings,
-                _ => UnsupportedReason::Unregistered,
-            });
-        };
+    /// Returns the location of the components of the type described by `descriptor`: the one
+    /// its registry type gives, with the one component name of a type of org settings.
+    fn of_type(descriptor: &TypeDescriptor) -> std::result::Result<Self, UnsupportedReason> {
+        let entry = registry::type_of(descriptor).ok_or(UnsupportedReason::Unregistered)?;
         // The registry gives some types with content, such as `UserAuthCertificate`, no
         // adapter that says so; the type's base does.
         if descriptor.extends(MetadataWithContent::DESCRIPTOR) {
             return Err(UnsupportedReason::ContentFile);
         }
-        Self::of_entry(entry)
+        let location = Self::of_entry(entry)?;
+        Ok(match descriptor.settings_member() {
+            Some(member) => Self {
+                fixed_name: Some(member),
+                ..location
+            },
+            None => location,
+        })
     }
 
     /// Returns the location the registry entry `entry` gives the components of its type.
@@ -317,7 +326,7 @@ impl Location {
         }
         let suffix = suffix.ok_or(UnsupportedReason::OtherFileLayout)?;
         Ok(Self {
-            metadata_type: entry.name(),
+            manifest_type: entry.name(),
             directory: entry.directory_name(),
             suffix,
             fixed_name: entry.ignore_parsed_full_name().then_some(entry.name()),
@@ -329,7 +338,7 @@ impl Location {
     /// A component of a type with a fixed name has that name, and its `fullName` is absent or
     /// states it.
     fn component_name<'a, T: MetadataType>(&self, component: &'a T) -> Result<&'a str> {
-        let metadata_type = self.metadata_type;
+        let metadata_type = T::METADATA_TYPE_NAME;
         let invalid = || Error::new(ErrorKind::InvalidFullName { metadata_type });
         match (self.fixed_name, component.api_name()) {
             (Some(fixed), None) => Ok(fixed),
@@ -369,13 +378,16 @@ fn zip_error(error: zip::result::ZipError) -> Error {
 mod tests {
     use std::io::Read;
 
+    use busbar_sf_types::descriptor::{catalog, TypeKind};
     use busbar_sf_types::metadata::apex::{ApexClass, StaticResource};
     use busbar_sf_types::metadata::custommetadata::{CustomLabel, CustomLabels, CustomPageWebLink};
+    use busbar_sf_types::metadata::fleetmanagement::IndustriesManufacturingSettings;
     use busbar_sf_types::metadata::integration::RemoteSiteSetting;
     use busbar_sf_types::metadata::layouts::Layout;
     use busbar_sf_types::metadata::objects::{CustomField, CustomObject};
     use busbar_sf_types::metadata::reports::{Report, ReportFolder};
     use busbar_sf_types::metadata::useraccess::UserAuthCertificate;
+    use busbar_sf_types::settings::org_settings::{PathAssistantSettings, SecuritySettings};
     use serde::{Deserialize, Serialize};
     use zip::ZipArchive;
 
@@ -818,12 +830,14 @@ mod tests {
     }
 
     /// Declares a metadata type that is not one of the types crate's, named `$name` in the
-    /// Metadata API and of the kind `$kind`.
+    /// Metadata API and of the kind `$kind`, whose descriptor is the one of those facts changed
+    /// by the `with_` calls `$stated`.
     macro_rules! mock_type {
-        ($type:ident, $name:literal, $kind:expr) => {
+        ($type:ident, $name:literal, $kind:expr $(, $stated:ident($value:literal))*) => {
             impl Described for $type {
                 const DESCRIPTOR: &'static TypeDescriptor =
-                    &TypeDescriptor::new(stringify!($type), Some($name), $kind, "tests", "typed");
+                    &TypeDescriptor::new(stringify!($type), Some($name), $kind, "tests", "typed")
+                        $(.$stated($value))*;
             }
 
             impl MetadataType for $type {
@@ -836,26 +850,55 @@ mod tests {
         };
     }
 
-    /// A metadata type the registry does not list.
+    /// A metadata type whose descriptor names no registry type.
     #[derive(Debug, Clone, Serialize, Deserialize)]
     struct Unlisted {
         full_name: Option<String>,
     }
     mock_type!(Unlisted, "Unlisted", TypeKind::MetadataComponent);
 
-    /// A type of org settings, which the registry does not list by its name.
+    /// A type that has the name of a registry type and whose descriptor names none.
     #[derive(Debug, Clone, Serialize, Deserialize)]
-    struct UnlistedSettings {
+    struct UnstatedSite {
         full_name: Option<String>,
     }
-    mock_type!(UnlistedSettings, "UnlistedSettings", TypeKind::Settings);
+    mock_type!(
+        UnstatedSite,
+        "RemoteSiteSetting",
+        TypeKind::MetadataComponent
+    );
+
+    /// A type of the settings kind whose descriptor names no registry type and no member.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct UnstatedSettings {
+        full_name: Option<String>,
+    }
+    mock_type!(UnstatedSettings, "UnstatedSettings", TypeKind::Settings);
+
+    /// A type of org settings whose descriptor states the registry type and the member.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct MockSettings {
+        full_name: Option<String>,
+    }
+    mock_type!(
+        MockSettings,
+        "MockSettings",
+        TypeKind::Settings,
+        with_registry_type_name("Settings"),
+        with_settings_member("Mock")
+    );
 
     /// A type the registry places whose value does not serialize.
     #[derive(Debug, Clone, Deserialize)]
     struct Unwritable {
         full_name: Option<String>,
     }
-    mock_type!(Unwritable, "RemoteSiteSetting", TypeKind::MetadataComponent);
+    mock_type!(
+        Unwritable,
+        "RemoteSiteSetting",
+        TypeKind::MetadataComponent,
+        with_registry_type_name("RemoteSiteSetting")
+    );
 
     /// The text of the error [`Unwritable`] fails to serialize with.
     const UNWRITABLE_SECRET: &str = "the content of the component";
@@ -875,11 +918,226 @@ mod tests {
     }
 
     #[test]
-    fn an_unlisted_type_of_the_settings_kind_is_refused_as_settings() {
-        let settings = UnlistedSettings {
-            full_name: Some("Unlisted".to_string()),
+    fn a_type_is_placed_by_what_its_descriptor_states_and_not_by_its_name() {
+        let site = UnstatedSite {
+            full_name: Some("Alpha".to_string()),
         };
-        assert_eq!(unsupported(&settings), UnsupportedReason::Settings);
+        assert_eq!(unsupported(&site), UnsupportedReason::Unregistered);
+
+        let settings = UnstatedSettings {
+            full_name: Some("Unstated".to_string()),
+        };
+        assert_eq!(unsupported(&settings), UnsupportedReason::Unregistered);
+    }
+
+    #[test]
+    fn a_settings_type_outside_the_types_crate_is_placed_by_its_stated_member() {
+        let mut archive = ComponentArchive::new(API_VERSION);
+        archive.add(&MockSettings { full_name: None }).unwrap();
+        assert_eq!(
+            archive.paths().collect::<Vec<_>>(),
+            ["settings/Mock.settings"]
+        );
+        assert_eq!(
+            manifest_types(&archive.package()),
+            [("Settings", vec!["Mock"])]
+        );
+    }
+
+    fn security() -> SecuritySettings {
+        SecuritySettings {
+            enable_admin_login_as_any_user: Some(true),
+            ..SecuritySettings::default()
+        }
+    }
+
+    fn path_assistant() -> PathAssistantSettings {
+        PathAssistantSettings {
+            path_assistant_enabled: Some(true),
+            ..PathAssistantSettings::default()
+        }
+    }
+
+    /// The types of the manifest `package` with the members of each.
+    fn manifest_types(package: &Package) -> Vec<(&str, Vec<&str>)> {
+        package
+            .types
+            .iter()
+            .map(|members| {
+                let names = members.members.iter().map(String::as_str).collect();
+                (members.name.as_str(), names)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_settings_type_is_one_file_of_the_settings_directory_named_by_its_member() {
+        let mut archive = ComponentArchive::new(API_VERSION);
+        archive.add(&security()).unwrap();
+        assert_eq!(
+            archive.paths().collect::<Vec<_>>(),
+            ["settings/Security.settings"]
+        );
+        assert_eq!(
+            manifest_types(&archive.package()),
+            [("Settings", vec!["Security"])]
+        );
+
+        let zip = archive.to_zip().unwrap();
+        let xml = file_text(&zip, "settings/Security.settings");
+        assert!(
+            xml.starts_with(concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+                "<SecuritySettings xmlns=\"http://soap.sforce.com/2006/04/metadata\">"
+            )),
+            "{xml}"
+        );
+        assert_eq!(
+            SecuritySettings::from_metadata_xml(&xml).unwrap(),
+            security()
+        );
+        let package = Package::from_metadata_xml(&file_text(&zip, MANIFEST_PATH)).unwrap();
+        assert_eq!(package, archive.package());
+    }
+
+    #[test]
+    fn settings_types_are_members_of_the_one_manifest_type_settings() {
+        let mut archive = ComponentArchive::new(API_VERSION);
+        archive
+            .add(&security())
+            .unwrap()
+            .add(&path_assistant())
+            .unwrap()
+            .add(&site("Alpha"))
+            .unwrap();
+        assert_eq!(
+            archive.paths().collect::<Vec<_>>(),
+            [
+                "remoteSiteSettings/Alpha.remoteSite",
+                "settings/PathAssistant.settings",
+                "settings/Security.settings",
+            ]
+        );
+        assert_eq!(
+            manifest_types(&archive.package()),
+            [
+                ("RemoteSiteSetting", vec!["Alpha"]),
+                ("Settings", vec!["PathAssistant", "Security"]),
+            ]
+        );
+        let zip = archive.to_zip().unwrap();
+        let xml = file_text(&zip, "settings/PathAssistant.settings");
+        assert_eq!(
+            PathAssistantSettings::from_metadata_xml(&xml).unwrap(),
+            path_assistant()
+        );
+    }
+
+    #[test]
+    fn a_settings_type_takes_its_member_as_full_name_and_refuses_another() {
+        let named = SecuritySettings {
+            full_name: Some("Security".to_string()),
+            ..security()
+        };
+        let mut archive = ComponentArchive::new(API_VERSION);
+        archive.add(&named).unwrap();
+        assert_eq!(
+            archive.paths().collect::<Vec<_>>(),
+            ["settings/Security.settings"]
+        );
+
+        for other in ["SecuritySettings", "Other", ""] {
+            let named = SecuritySettings {
+                full_name: Some(other.to_string()),
+                ..security()
+            };
+            let kind = refusal(&named);
+            assert!(
+                matches!(
+                    kind,
+                    ErrorKind::InvalidFullName {
+                        metadata_type: "SecuritySettings"
+                    }
+                ),
+                "{other:?}: {kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_component_of_one_settings_type_is_refused() {
+        let mut archive = ComponentArchive::new(API_VERSION);
+        archive.add(&security()).unwrap();
+        let error = archive.add(&SecuritySettings::default()).unwrap_err();
+        assert!(
+            matches!(
+                error.kind,
+                ErrorKind::DuplicateComponent {
+                    metadata_type: "SecuritySettings"
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(archive.len(), 1);
+    }
+
+    #[test]
+    fn a_type_named_settings_with_a_registry_type_of_its_own_is_placed_by_that_type() {
+        let manufacturing = IndustriesManufacturingSettings {
+            full_name: Some("Plant".to_string()),
+            enable_ind_manufacturing: Some(true),
+            ..IndustriesManufacturingSettings::default()
+        };
+        let mut archive = ComponentArchive::new(API_VERSION);
+        archive.add(&manufacturing).unwrap();
+        assert_eq!(
+            archive.paths().collect::<Vec<_>>(),
+            ["IndustriesManufacturingSettings/Plant.settings"]
+        );
+        assert_eq!(
+            manifest_types(&archive.package()),
+            [("IndustriesManufacturingSettings", vec!["Plant"])]
+        );
+        let unnamed = IndustriesManufacturingSettings::default();
+        assert!(
+            matches!(
+                refusal(&unnamed),
+                ErrorKind::MissingFullName {
+                    metadata_type: "IndustriesManufacturingSettings"
+                }
+            ),
+            "a component of a registry type of its own is named by its full name"
+        );
+    }
+
+    /// Every settings type of the types crate that this build compiles in.
+    #[test]
+    fn every_settings_type_is_placed_in_the_settings_directory_by_its_member() {
+        let mut members = BTreeSet::new();
+        for descriptor in catalog().types() {
+            if descriptor.kind() != TypeKind::Settings {
+                continue;
+            }
+            let name = descriptor.rust_name();
+            let location = Location::of_type(descriptor)
+                .unwrap_or_else(|reason| panic!("{name} is placed: {reason}"));
+            assert_eq!(
+                (location.manifest_type, location.directory, location.suffix),
+                ("Settings", "settings", "settings"),
+                "{name}"
+            );
+            let member = location
+                .fixed_name
+                .unwrap_or_else(|| panic!("{name} has one component name"));
+            assert!(is_file_name(member), "{name}");
+            assert_eq!(
+                descriptor.salesforce_name(),
+                Some(&*format!("{member}Settings"))
+            );
+            assert!(members.insert(member), "{member} names two types");
+        }
+        assert!(members.contains("Security"));
+        assert!(members.len() > 100, "{} settings types", members.len());
     }
 
     #[test]
@@ -954,7 +1212,7 @@ mod tests {
         let mut legacy_suffixes = Vec::new();
         for (entry, location) in placed() {
             let name = entry.name();
-            assert_eq!(location.metadata_type, name);
+            assert_eq!(location.manifest_type, name);
             assert!(is_file_name(location.directory), "{name}");
             assert!(is_file_name(location.suffix), "{name}");
             assert!(!entry.in_folder(), "{name}");

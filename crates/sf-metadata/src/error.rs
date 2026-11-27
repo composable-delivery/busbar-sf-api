@@ -133,19 +133,14 @@ pub enum ErrorKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum UnsupportedReason {
-    /// The registry of metadata types has no type of that name, so the directory and the
-    /// file suffix of the component are unknown.
+    /// The descriptor of the type names no type of the registry of metadata types, so the
+    /// directory and the file suffix of the component are unknown.
+    ///
+    /// A type `busbar-sf-types` generates names its registry type when the registry lists
+    /// one; a type of org settings, such as `SecuritySettings`, names the registry type
+    /// `Settings` and is not refused.
     #[error("the registry of metadata types does not list the type")]
     Unregistered,
-    /// The registry does not list the type, and the name of the type ends in `Settings`, as
-    /// the name of each type of org settings does, such as `SecuritySettings`.
-    ///
-    /// The registry has one entry, `Settings`, for every type of org settings, and nothing
-    /// states which types it stands for or what a component of one is named.
-    #[error(
-        "the registry of metadata types does not list the type, which is named as org settings are"
-    )]
-    Settings,
     /// A component of the type is a metadata file and one or more content files beside it,
     /// such as the body of an Apex class or the files of a Lightning web component.
     #[error("the type needs content files beside its metadata file")]

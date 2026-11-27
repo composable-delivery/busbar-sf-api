@@ -70,12 +70,13 @@ let started = client.deploy_component_archive(&archive, &options).await?;
 
 Each component is written as Metadata API XML by the types crate's writer, at the path its registry of metadata types gives (`objects/Invoice__c.object`), and `package.xml` is the generated `Package` type. The `fullName` is written as given, in the file name and in the manifest. The files are at the root of the zip file, so these methods send `singlePackage` true, and bytes from `to_zip` sent any other way need that option.
 
+A type of org settings, such as `SecuritySettings`, has one component, named by its type: it is written to `settings/Security.settings` and listed in the manifest as the member `Security` of the type `Settings`. Its `fullName` is absent or is `Security`.
+
 Only a type whose component is one XML file is deployed this way. The others are refused with `ErrorKind::UnsupportedComponent` before anything is sent:
 
 | `UnsupportedReason` | Refused types | Examples |
 |---|---|---|
-| `Settings` | types of org settings, which the registry lists only as `Settings` | `SecuritySettings` |
-| `Unregistered` | other types the registry does not list by their Metadata API name | |
+| `Unregistered` | types whose descriptor names no type of the registry | |
 | `ContentFile` | types with content files beside the metadata file | `ApexClass`, `StaticResource`, `LightningComponentBundle` |
 | `Child` | types written inside their parent's file | `CustomField`, `CustomLabel` |
 | `InFolder` | types whose files are in subdirectories of the type's directory | `Report`, `Dashboard`, `Territory2Model` |
