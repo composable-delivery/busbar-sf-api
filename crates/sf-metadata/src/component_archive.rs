@@ -1215,6 +1215,7 @@ mod tests {
             assert_eq!(location.manifest_type, name);
             assert!(is_file_name(location.directory), "{name}");
             assert!(is_file_name(location.suffix), "{name}");
+            assert_eq!(Some(location.suffix), entry.suffix(), "{name}");
             assert!(!entry.in_folder(), "{name}");
             assert_eq!(entry.meta_file_suffix(), None, "{name}");
             assert_eq!(entry.version_separator(), None, "{name}");
@@ -1225,7 +1226,9 @@ mod tests {
             legacy_suffixes.extend(entry.legacy_suffix().map(|_| name));
         }
         assert_eq!(fixed_names, ["CustomLabels"]);
-        // An org validates `weblinks/<name>.weblink`, the suffix and not the legacy suffix.
+        // A legacy suffix only recognises existing source files of the type and is never
+        // written: every placed type is written with its suffix, asserted above, and an org
+        // validates `weblinks/<name>.weblink`.
         assert_eq!(legacy_suffixes, ["CustomPageWebLink"]);
     }
 
