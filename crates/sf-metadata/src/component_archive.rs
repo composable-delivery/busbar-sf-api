@@ -931,6 +931,11 @@ mod tests {
             full_name: Some("Alpha".to_string()),
         };
         assert_eq!(unsupported(&site), UnsupportedReason::Unregistered);
+        assert_eq!(
+            refusal(&site).to_string(),
+            "RemoteSiteSetting components are not deployed from typed values: \
+             the type's descriptor names no type of the registry of metadata types"
+        );
 
         let settings = UnstatedSettings {
             full_name: Some("Unstated".to_string()),

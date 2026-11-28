@@ -148,7 +148,7 @@ pub enum UnsupportedReason {
     /// A type `busbar-sf-types` generates names its registry type when the registry lists
     /// one; a type of org settings, such as `SecuritySettings`, names the registry type
     /// `Settings` and is not refused.
-    #[error("the registry of metadata types does not list the type")]
+    #[error("the type's descriptor names no type of the registry of metadata types")]
     Unregistered,
     /// A component of the type is a metadata file and one or more content files beside it,
     /// such as the body of an Apex class or the files of a Lightning web component.
