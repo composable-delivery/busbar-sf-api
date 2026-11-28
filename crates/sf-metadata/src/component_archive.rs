@@ -323,7 +323,7 @@ impl Location {
             | Adapter::Bundle
             | Adapter::DigitalExperience
             | Adapter::UiBundles => return Err(UnsupportedReason::ContentFile),
-            _ => None,
+            _ => return Err(UnsupportedReason::OtherFileLayout),
         };
         if entry.folder_content_type().is_some() {
             return Err(UnsupportedReason::Folder);
@@ -543,16 +543,8 @@ mod tests {
 
         assert_eq!(package, archive().package());
         assert_eq!(package.version, API_VERSION);
-        let types: Vec<(&str, Vec<&str>)> = package
-            .types
-            .iter()
-            .map(|members| {
-                let names = members.members.iter().map(String::as_str).collect();
-                (members.name.as_str(), names)
-            })
-            .collect();
         assert_eq!(
-            types,
+            manifest_types(&package),
             [
                 ("CustomLabels", vec!["CustomLabels"]),
                 ("CustomObject", vec!["Invoice__c"]),
