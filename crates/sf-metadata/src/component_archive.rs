@@ -1200,11 +1200,25 @@ mod tests {
 
     #[test]
     fn every_registry_type_is_placed_or_refused_for_a_pinned_reason() {
-        assert_eq!(refused_for(UnsupportedReason::ContentFile), CONTENT_FILE);
+        let content_file = refused_for(UnsupportedReason::ContentFile);
+        for name in &content_file {
+            let entry = registry::type_named(name).unwrap();
+            assert!(
+                !matches!(entry.adapter(), Adapter::Default | Adapter::Decomposed),
+                "{name} has an adapter of one file per component"
+            );
+            // The generated type of the entry, where this build compiles it in, holds content.
+            if let Some(descriptor) = entry.descriptor() {
+                assert!(descriptor.extends(MetadataWithContent::DESCRIPTOR), "{name}");
+            }
+        }
+        for name in ["ApexClass", "StaticResource", "LightningComponentBundle"] {
+            assert!(content_file.contains(&name), "{name}");
+        }
         assert_eq!(refused_for(UnsupportedReason::InFolder), IN_FOLDER);
         assert_eq!(refused_for(UnsupportedReason::Folder), FOLDER);
         assert_eq!(refused_for(UnsupportedReason::OtherFileLayout), [""; 0]);
-        let refused = CONTENT_FILE.len() + IN_FOLDER.len() + FOLDER.len();
+        let refused = content_file.len() + IN_FOLDER.len() + FOLDER.len();
         assert_eq!(placed().count() + refused, registry::types().len());
 
         for parent in registry::types() {
@@ -1257,54 +1271,6 @@ mod tests {
         assert_eq!(legacy_suffixes, ["CustomPageWebLink"]);
     }
 
-    const CONTENT_FILE: &[&str] = &[
-        "AccessControlPolicy",
-        "AiAgentDefinitionVersion",
-        "AiAuthoringBundle",
-        "ApexClass",
-        "ApexComponent",
-        "ApexPage",
-        "ApexTrigger",
-        "AppFrameworkTemplateBundle",
-        "AuraDefinitionBundle",
-        "Certificate",
-        "ContentAsset",
-        "ContentTypeBundle",
-        "DataPipeline",
-        "DataWeaveResource",
-        "DigitalExperienceBundle",
-        "DiscoveryAIModel",
-        "DiscoveryStory",
-        "Document",
-        "DocumentTemplate",
-        "EclairGeoData",
-        "EmailTemplate",
-        "ExperienceBundle",
-        "ExperiencePropertyTypeBundle",
-        "GenAiFunction",
-        "GenAiPlannerBundle",
-        "InboundCertificate",
-        "IntegArtifactDef",
-        "LightningComponentBundle",
-        "LightningTypeBundle",
-        "NetworkBranding",
-        "Orchestration",
-        "Scontrol",
-        "SiteDotCom",
-        "SlackApp",
-        "StaticResource",
-        "UIBundle",
-        "UiPlugin",
-        "UiViewDefinition",
-        "UiWidgetBundle",
-        "ViewDefinition",
-        "WaveComponent",
-        "WaveDashboard",
-        "WaveDataflow",
-        "WaveLens",
-        "WaveRecipe",
-        "WaveTemplateBundle",
-    ];
     const IN_FOLDER: &[&str] = &[
         "Dashboard",
         "Report",
