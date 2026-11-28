@@ -304,10 +304,12 @@ async fn test_typed_deploy_validates_a_layout_named_with_spaces_and_parentheses(
     );
 }
 
-/// A retrieved archive names the same layout with `%28` and `%29`. The org takes that form of
-/// the name too, in the file name and the manifest alike.
+/// A retrieved archive names the same layout with `%28` and `%29`. The org validates that
+/// form of the name too, in the file name and the manifest alike, and reports the layout
+/// under one of the two spellings of its name.
 #[tokio::test]
 async fn test_typed_deploy_validates_a_layout_named_as_a_retrieved_archive_names_it() {
+    const LAYOUT_FILE: &str = "layouts/BusbarTypedDeploy__c-Busbar Typed %28Test%29 Layout.layout";
     let mut archive = ComponentArchive::new(busbar_sf_metadata::DEFAULT_API_VERSION);
     archive
         .add(&object())
@@ -320,10 +322,23 @@ async fn test_typed_deploy_validates_a_layout_named_as_a_retrieved_archive_names
     assert_succeeded(&result);
     assert_eq!(
         checked_files(&result),
-        [
-            "layouts/BusbarTypedDeploy__c-Busbar Typed %28Test%29 Layout.layout",
-            "objects/BusbarTypedDeploy__c.object",
-        ]
+        [LAYOUT_FILE, "objects/BusbarTypedDeploy__c.object"]
+    );
+    let reported: Vec<&str> = result
+        .details
+        .component_successes
+        .iter()
+        .filter(|message| message.file_name == LAYOUT_FILE)
+        .map(|message| message.full_name.as_str())
+        .collect();
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    assert!(
+        matches!(
+            reported[0],
+            "BusbarTypedDeploy__c-Busbar Typed %28Test%29 Layout"
+                | "BusbarTypedDeploy__c-Busbar Typed (Test) Layout"
+        ),
+        "{reported:?}"
     );
 }
 

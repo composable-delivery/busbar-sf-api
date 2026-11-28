@@ -115,6 +115,10 @@ pub enum ErrorKind {
         expected: &'static str,
     },
     /// Two typed components of one type and one `fullName` were added to one archive.
+    ///
+    /// The names are compared exactly as they are given. Two spellings that an org may take
+    /// for one component, such as a percent-encoded name and the same name unencoded, or two
+    /// names that differ only in case, are not this error.
     #[error("two {metadata_type} components have the same full name")]
     DuplicateComponent {
         /// The Metadata API name of the components' type.

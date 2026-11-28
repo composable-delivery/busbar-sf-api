@@ -25,10 +25,11 @@
 //! | `Folder` | folder types | `ReportFolder` |
 //! | `OtherFileLayout` | types the registry gives a file layout this crate does not know | none of the current registry |
 //!
-//! The `fullName` is written as it is given, in the file's name and in the manifest. An org
-//! takes the name of a page layout with spaces and parentheses that way, and takes the
-//! percent-encoded form a retrieved archive has (`%28`, `%29`) as well, so a name is never
-//! encoded or decoded here.
+//! The `fullName` is written as it is given, in the file's name and in the manifest, and is
+//! never encoded or decoded here. An org validates a page layout named with spaces and
+//! parentheses that way, and validates one named in the percent-encoded form a retrieved
+//! archive has (`%28`, `%29`) as well. Names are compared as they are given too: two
+//! spellings of one name are two components to the archive.
 //!
 //! # Examples
 //!
@@ -118,6 +119,11 @@ impl ComponentArchive {
     /// is written to `settings/Security.settings` and listed in the manifest as the member
     /// `Security` of the type `Settings`. Its `fullName` is absent or is `Security`.
     ///
+    /// A second component of a type and `fullName` is found by comparing the names exactly
+    /// as they are given. Two spellings that an org may take for one component, such as a name
+    /// with `(` and the same name with `%28`, or two names that differ only in case, are not
+    /// found: both are added, as two files and two members of the manifest.
+    ///
     /// # Errors
     ///
     /// Returns an error of the kind
@@ -129,7 +135,7 @@ impl ComponentArchive {
     /// - [`ErrorKind::UnexpectedFullName`] when the `fullName` is not the fixed name of a type
     ///   that has one,
     /// - [`ErrorKind::DuplicateComponent`] when the archive holds a component of the same
-    ///   type and `fullName`,
+    ///   type and exactly the same `fullName`,
     /// - [`ErrorKind::ComponentNotSerialized`] when the component does not serialize.
     ///
     /// The archive is unchanged after an error. No error holds any of the component's
@@ -729,6 +735,24 @@ mod tests {
             site("Alpha"),
             "the first component stays"
         );
+    }
+
+    #[test]
+    fn two_spellings_of_a_name_are_two_components() {
+        let layout = |name: &str| Layout {
+            full_name: Some(name.to_string()),
+            ..Layout::default()
+        };
+        let mut archive = ComponentArchive::new(API_VERSION);
+        archive
+            .add(&layout("Account-Sales (Marketing) Layout"))
+            .unwrap()
+            .add(&layout("Account-Sales %28Marketing%29 Layout"))
+            .unwrap()
+            .add(&layout("account-sales (marketing) layout"))
+            .unwrap();
+        assert_eq!(archive.len(), 3);
+        assert_eq!(archive.package().types[0].members.len(), 3);
     }
 
     #[test]
