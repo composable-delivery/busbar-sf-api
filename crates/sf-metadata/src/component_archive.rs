@@ -1228,8 +1228,15 @@ mod tests {
     fn a_placed_type_has_nothing_that_changes_its_one_file() {
         let mut fixed_names = Vec::new();
         let mut legacy_suffixes = Vec::new();
+        // `add` finds a second component of a type and name by its path, so no two placed
+        // types have one directory and suffix.
+        let mut directories_and_suffixes = BTreeSet::new();
         for (entry, location) in placed() {
             let name = entry.name();
+            assert!(
+                directories_and_suffixes.insert((location.directory, location.suffix)),
+                "{name} has the directory and the suffix of another placed type"
+            );
             assert_eq!(location.manifest_type, name);
             assert!(is_file_name(location.directory), "{name}");
             assert!(is_file_name(location.suffix), "{name}");
