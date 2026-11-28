@@ -125,8 +125,9 @@ impl ComponentArchive {
     /// - [`ErrorKind::UnsupportedComponent`] when the type is not one XML file per component
     ///   or its descriptor names no type of the registry,
     /// - [`ErrorKind::MissingFullName`] when the component has no `fullName` or an empty one,
-    /// - [`ErrorKind::InvalidFullName`] when the `fullName` is not usable as a file name, or
-    ///   is not the fixed name of a type that has one,
+    /// - [`ErrorKind::InvalidFullName`] when the `fullName` is not usable as a file name,
+    /// - [`ErrorKind::UnexpectedFullName`] when the `fullName` is not the fixed name of a type
+    ///   that has one,
     /// - [`ErrorKind::DuplicateComponent`] when the archive holds a component of the same
     ///   type and `fullName`,
     /// - [`ErrorKind::ComponentNotSerialized`] when the component does not serialize.
@@ -339,16 +340,18 @@ impl Location {
     /// states it.
     fn component_name<'a, T: MetadataType>(&self, component: &'a T) -> Result<&'a str> {
         let metadata_type = T::METADATA_TYPE_NAME;
-        let invalid = || Error::new(ErrorKind::InvalidFullName { metadata_type });
         match (self.fixed_name, component.api_name()) {
             (Some(fixed), None) => Ok(fixed),
             (Some(fixed), Some(name)) if name == fixed => Ok(fixed),
-            (Some(_), Some(_)) => Err(invalid()),
+            (Some(expected), Some(_)) => Err(Error::new(ErrorKind::UnexpectedFullName {
+                metadata_type,
+                expected,
+            })),
             (None, None | Some("")) => {
                 Err(Error::new(ErrorKind::MissingFullName { metadata_type }))
             }
             (None, Some(name)) if is_file_name(name) => Ok(name),
-            (None, Some(_)) => Err(invalid()),
+            (None, Some(_)) => Err(Error::new(ErrorKind::InvalidFullName { metadata_type })),
         }
     }
 }
@@ -627,11 +630,16 @@ mod tests {
         assert!(
             matches!(
                 kind,
-                ErrorKind::InvalidFullName {
-                    metadata_type: "CustomLabels"
+                ErrorKind::UnexpectedFullName {
+                    metadata_type: "CustomLabels",
+                    expected: "CustomLabels"
                 }
             ),
             "{kind:?}"
+        );
+        assert_eq!(
+            kind.to_string(),
+            "a CustomLabels component is named CustomLabels"
         );
     }
 
@@ -1055,11 +1063,16 @@ mod tests {
             assert!(
                 matches!(
                     kind,
-                    ErrorKind::InvalidFullName {
-                        metadata_type: "SecuritySettings"
+                    ErrorKind::UnexpectedFullName {
+                        metadata_type: "SecuritySettings",
+                        expected: "Security"
                     }
                 ),
                 "{other:?}: {kind:?}"
+            );
+            assert_eq!(
+                kind.to_string(),
+                "a SecuritySettings component is named Security"
             );
         }
     }

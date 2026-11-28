@@ -70,7 +70,7 @@ let started = client.deploy_component_archive(&archive, &options).await?;
 
 Each component is written as Metadata API XML by the types crate's writer, at the path its registry of metadata types gives (`objects/Invoice__c.object`), and `package.xml` is the generated `Package` type. The `fullName` is written as given, in the file name and in the manifest. The files are at the root of the zip file, so these methods send `singlePackage` true, and bytes from `to_zip` sent any other way need that option.
 
-A type of org settings, such as `SecuritySettings`, has one component, named by its type: it is written to `settings/Security.settings` and listed in the manifest as the member `Security` of the type `Settings`. Its `fullName` is absent or is `Security`.
+A type of org settings, such as `SecuritySettings`, has one component, named by its type: it is written to `settings/Security.settings` and listed in the manifest as the member `Security` of the type `Settings`. Its `fullName` is absent or is `Security`; another one is refused with `ErrorKind::UnexpectedFullName`, as is a `CustomLabels` component not named `CustomLabels`.
 
 Only a type whose component is one XML file is deployed this way. The others are refused with `ErrorKind::UnsupportedComponent` before anything is sent:
 

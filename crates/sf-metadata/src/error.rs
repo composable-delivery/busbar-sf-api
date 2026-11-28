@@ -105,6 +105,15 @@ pub enum ErrorKind {
         /// The Metadata API name of the component's type.
         metadata_type: &'static str,
     },
+    /// A typed component of a type whose components all have one name, such as
+    /// `CustomLabels` or a type of org settings, states another `fullName`.
+    #[error("a {metadata_type} component is named {expected}")]
+    UnexpectedFullName {
+        /// The Metadata API name of the component's type.
+        metadata_type: &'static str,
+        /// The name every component of the type has.
+        expected: &'static str,
+    },
     /// Two typed components of one type and one `fullName` were added to one archive.
     #[error("two {metadata_type} components have the same full name")]
     DuplicateComponent {
