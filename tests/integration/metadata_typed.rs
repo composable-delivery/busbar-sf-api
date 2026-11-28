@@ -20,12 +20,20 @@ use busbar_sf_types::metadata::objects::{
     CustomField, CustomObject, DeploymentStatus, FieldType, SharingModel,
 };
 use busbar_sf_types::settings::org_settings::PathAssistantSettings;
+use tokio::sync::Mutex;
 
 /// How long a validation may take before the test gives up on it.
 const VALIDATION_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The pause between two reads of a validation's state.
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
+
+/// Held by a test from before it starts a validation until the validation is done.
+///
+/// The tests run concurrently and [`VALIDATION_TIMEOUT`] counts from the start of a
+/// validation, so without it a validation that waits in the org's deployment queue behind
+/// the others could run out of time.
+static ONE_VALIDATION: Mutex<()> = Mutex::const_new(());
 
 /// The custom object the tests validate.
 const OBJECT: &str = "BusbarTypedDeploy__c";
@@ -151,6 +159,7 @@ async fn finished(client: &MetadataClient, id: &str) -> DeployResult {
 async fn validated(archive: &ComponentArchive) -> DeployResult {
     let creds = get_credentials().await;
     let client = MetadataClient::new(&creds).expect("Failed to create Metadata client");
+    let _one_validation = ONE_VALIDATION.lock().await;
     let started = client
         .deploy_component_archive(archive, &validate_only())
         .await
@@ -195,6 +204,7 @@ async fn test_typed_deploy_validates_one_component() {
     let creds = get_credentials().await;
     let client = MetadataClient::new(&creds).expect("Failed to create Metadata client");
 
+    let _one_validation = ONE_VALIDATION.lock().await;
     let started = client
         .deploy_component(&labels(), &validate_only())
         .await
@@ -215,6 +225,7 @@ async fn test_typed_deploy_validates_components_of_one_type() {
         site("BusbarTypedDeployBeta"),
     ];
 
+    let _one_validation = ONE_VALIDATION.lock().await;
     let started = client
         .deploy_components(&sites, &validate_only())
         .await
