@@ -201,7 +201,7 @@ mod tests {
             check_only: true,
             rollback_on_error: true,
             single_package: true,
-            test_level: TestLevel::RunSpecifiedTests,
+            test_level: Some(TestLevel::RunSpecifiedTests),
             run_tests: vec!["FirstTest".to_string(), "SecondTest".to_string()],
             ..DeployOptions::default()
         };
@@ -225,6 +225,12 @@ mod tests {
                 break;
             }
         }
+    }
+
+    #[test]
+    fn deploy_body_of_options_without_a_test_level_has_no_test_level_element() {
+        let body = deploy_body(b"archive bytes", &DeployOptions::default()).unwrap();
+        assert!(!body.contains("testLevel"), "{body}");
     }
 
     #[test]
