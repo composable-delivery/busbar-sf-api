@@ -1158,6 +1158,46 @@ mod tests {
         assert!(members.len() > 100, "{} settings types", members.len());
     }
 
+    /// Every metadata component type of the types crate that this build compiles in, the
+    /// settings types apart.
+    #[test]
+    fn every_placed_component_type_is_listed_under_its_name_and_holds_no_content() {
+        let mut placed_types = 0;
+        let mut refused_for_the_base_alone = Vec::new();
+        for descriptor in catalog().types() {
+            if descriptor.kind() != TypeKind::MetadataComponent {
+                continue;
+            }
+            let name = descriptor.rust_name();
+            match Location::of_type(descriptor) {
+                Ok(location) => {
+                    assert_eq!(
+                        Some(location.manifest_type),
+                        descriptor.salesforce_name(),
+                        "{name}"
+                    );
+                    assert!(
+                        !descriptor.extends(MetadataWithContent::DESCRIPTOR),
+                        "{name}"
+                    );
+                    placed_types += 1;
+                }
+                Err(UnsupportedReason::ContentFile) => {
+                    let entry = registry::type_of(descriptor)
+                        .unwrap_or_else(|| panic!("{name} names a registry type"));
+                    if Location::of_entry(entry).is_ok() {
+                        refused_for_the_base_alone.push(name);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        // The types the registry entry alone would place, refused because their base holds
+        // content.
+        assert_eq!(refused_for_the_base_alone, ["UserAuthCertificate"]);
+        assert!(placed_types > 50, "{placed_types} placed types");
+    }
+
     #[test]
     fn a_component_that_does_not_serialize_is_refused_without_the_writers_error() {
         let unwritable = Unwritable {
