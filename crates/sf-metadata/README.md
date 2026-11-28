@@ -79,7 +79,7 @@ Only a type whose component is one XML file is deployed this way. The others are
 | `Unregistered` | types whose descriptor names no type of the registry | |
 | `ContentFile` | types with content files beside the metadata file | `ApexClass`, `StaticResource`, `LightningComponentBundle` |
 | `Child` | types written inside their parent's file | `CustomField`, `CustomLabel` |
-| `InFolder` | types whose files are in subdirectories of the type's directory | `Report`, `Dashboard`, `Territory2Model` |
+| `InSubdirectory` | types whose files are in subdirectories of the type's directory | `Report`, `Dashboard`, `Territory2Model` |
 | `Folder` | folder types | `ReportFolder` |
 | `OtherFileLayout` | types the registry gives a file layout this crate does not know | none of the current registry |
 

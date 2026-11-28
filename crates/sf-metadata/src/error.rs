@@ -165,13 +165,13 @@ pub enum UnsupportedReason {
     /// for a folder or for a component: a report is in the directory of its report folder, and
     /// a territory model is in a directory of its own name.
     #[error("the type's files are in subdirectories of its directory")]
-    InFolder,
+    InSubdirectory,
     /// The type is a folder of other components, such as a report folder.
     #[error("the type is a folder")]
     Folder,
     /// The registry gives the type a way of finding its files that is none of the ones this
     /// crate knows, or no file suffix.
-    #[error("the type's files are not one XML file per component")]
+    #[error("the registry gives the type a file layout this crate does not know")]
     OtherFileLayout,
 }
 

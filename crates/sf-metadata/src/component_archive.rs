@@ -21,7 +21,7 @@
 //! | `Unregistered` | types whose descriptor names no type of the registry | |
 //! | `ContentFile` | types with content files beside the metadata file | `ApexClass`, `StaticResource`, `LightningComponentBundle` |
 //! | `Child` | types written inside their parent's file | `CustomField`, `CustomLabel` |
-//! | `InFolder` | types whose files are in subdirectories of the type's directory | `Report`, `Dashboard`, `Territory2Model` |
+//! | `InSubdirectory` | types whose files are in subdirectories of the type's directory | `Report`, `Dashboard`, `Territory2Model` |
 //! | `Folder` | folder types | `ReportFolder` |
 //! | `OtherFileLayout` | types the registry gives a file layout this crate does not know | none of the current registry |
 //!
@@ -323,7 +323,7 @@ impl Location {
             return Err(UnsupportedReason::Folder);
         }
         if entry.folder_type().is_some() {
-            return Err(UnsupportedReason::InFolder);
+            return Err(UnsupportedReason::InSubdirectory);
         }
         let suffix = suffix.ok_or(UnsupportedReason::OtherFileLayout)?;
         Ok(Self {
@@ -777,12 +777,17 @@ mod tests {
     }
 
     #[test]
-    fn a_type_stored_in_folders_and_a_folder_type_are_refused() {
+    fn a_type_stored_in_subdirectories_and_a_folder_type_are_refused() {
         let report = Report {
             full_name: Some("Sales/Pipeline".to_string()),
             ..Report::default()
         };
-        assert_eq!(unsupported(&report), UnsupportedReason::InFolder);
+        assert_eq!(unsupported(&report), UnsupportedReason::InSubdirectory);
+        assert_eq!(
+            refusal(&report).to_string(),
+            "Report components are not deployed from typed values: \
+             the type's files are in subdirectories of its directory"
+        );
 
         let folder = ReportFolder {
             full_name: Some("Sales".to_string()),
@@ -1249,16 +1254,22 @@ mod tests {
             );
             // The generated type of the entry, where this build compiles it in, holds content.
             if let Some(descriptor) = entry.descriptor() {
-                assert!(descriptor.extends(MetadataWithContent::DESCRIPTOR), "{name}");
+                assert!(
+                    descriptor.extends(MetadataWithContent::DESCRIPTOR),
+                    "{name}"
+                );
             }
         }
         for name in ["ApexClass", "StaticResource", "LightningComponentBundle"] {
             assert!(content_file.contains(&name), "{name}");
         }
-        assert_eq!(refused_for(UnsupportedReason::InFolder), IN_FOLDER);
+        assert_eq!(
+            refused_for(UnsupportedReason::InSubdirectory),
+            IN_SUBDIRECTORY
+        );
         assert_eq!(refused_for(UnsupportedReason::Folder), FOLDER);
         assert_eq!(refused_for(UnsupportedReason::OtherFileLayout), [""; 0]);
-        let refused = content_file.len() + IN_FOLDER.len() + FOLDER.len();
+        let refused = content_file.len() + IN_SUBDIRECTORY.len() + FOLDER.len();
         assert_eq!(placed().count() + refused, registry::types().len());
 
         for parent in registry::types() {
@@ -1311,7 +1322,7 @@ mod tests {
         assert_eq!(legacy_suffixes, ["CustomPageWebLink"]);
     }
 
-    const IN_FOLDER: &[&str] = &[
+    const IN_SUBDIRECTORY: &[&str] = &[
         "Dashboard",
         "Report",
         "Territory2",
