@@ -2,6 +2,7 @@
 
 use crate::deploy::DeployResult;
 use crate::redact::redact_session_ids;
+use crate::types::SoapFault;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -43,6 +44,14 @@ impl Error {
             .as_deref()
             .and_then(|source| source.downcast_ref::<HttpStatus>())
             .map(|status| status.0)
+    }
+
+    /// Returns the SOAP fault of the reply, with its `faultcode` and `faultstring` as separate
+    /// fields, when the error is an [`ErrorKind::SoapFault`] of a request this client sent.
+    pub fn soap_fault(&self) -> Option<&SoapFault> {
+        self.source
+            .as_deref()
+            .and_then(|source| source.downcast_ref::<SoapFault>())
     }
 }
 
