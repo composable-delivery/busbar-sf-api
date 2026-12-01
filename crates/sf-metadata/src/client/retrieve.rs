@@ -11,6 +11,10 @@ impl super::MetadataClient {
     /// Use a `PackageManifest` to safely specify what to retrieve.
     /// All values are properly XML-escaped to prevent injection attacks.
     ///
+    /// The org returns the metadata as it is at the manifest's `version`, which may be any
+    /// version the org supports. The request itself is sent to the endpoint of
+    /// [`API_VERSION`](crate::API_VERSION).
+    ///
     /// # Example
     ///
     /// ```rust,ignore
@@ -34,7 +38,7 @@ impl super::MetadataClient {
         </unpackaged>
       </retrieveRequest>
     </retrieve>"#,
-            api_version = self.api_version(),
+            api_version = xml::escape(&manifest.version),
             package_xml = package_xml,
         );
 
@@ -162,5 +166,20 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert!(body_text(&seen[0])
             .contains(r#"<retrieve xmlns="http://soap.sforce.com/2006/04/metadata">"#));
+    }
+
+    #[tokio::test]
+    async fn an_unpackaged_retrieve_asks_for_metadata_of_the_manifests_version() {
+        let (client, seen) = plain_client(200, "<id>09S000000000001</id>");
+        let manifest = crate::PackageManifest::new("60.0");
+        client.retrieve_unpackaged(&manifest).await.unwrap();
+        let seen = seen.lock().unwrap();
+        let body = body_text(&seen[0]);
+        assert!(body.contains("<apiVersion>60.0</apiVersion>"), "{body}");
+        let uri = seen[0].uri().to_string();
+        assert!(
+            uri.ends_with(&format!("/services/Soap/m/{}", crate::API_VERSION)),
+            "{uri}"
+        );
     }
 }
