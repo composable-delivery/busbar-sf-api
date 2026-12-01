@@ -105,15 +105,10 @@ impl BulkApiClient {
         self.client.instance_url()
     }
 
-    /// Get the API version.
-    pub fn api_version(&self) -> &str {
+    /// The API version of the endpoints this client calls: always
+    /// [`API_VERSION`](busbar_sf_client::API_VERSION).
+    pub fn api_version(&self) -> &'static str {
         self.client.api_version()
-    }
-
-    /// Set the API version.
-    pub fn with_api_version(mut self, version: impl Into<String>) -> Self {
-        self.client = self.client.with_api_version(version);
-        self
     }
 
     /// Set the polling interval for job status checks.
@@ -768,7 +763,32 @@ mod tests {
         let client = BulkApiClient::new("https://test.salesforce.com", "token123").unwrap();
 
         assert_eq!(client.instance_url(), "https://test.salesforce.com");
-        assert_eq!(client.api_version(), busbar_sf_client::DEFAULT_API_VERSION);
+        assert_eq!(client.api_version(), busbar_sf_client::API_VERSION);
+    }
+
+    #[tokio::test]
+    async fn test_requests_go_to_the_constant_api_version() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/services/data/v{}/jobs/ingest",
+                busbar_sf_client::API_VERSION
+            )))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "records": [], "done": true })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = BulkApiClient::new(server.uri(), "token").unwrap();
+
+        let jobs = client.get_all_ingest_jobs().await.unwrap();
+
+        assert!(jobs.records.is_empty());
     }
 
     #[test]

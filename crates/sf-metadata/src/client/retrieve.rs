@@ -14,9 +14,9 @@ impl super::MetadataClient {
     /// # Example
     ///
     /// ```rust,ignore
-    /// use busbar_sf_metadata::{DEFAULT_API_VERSION, MetadataClient, PackageManifest};
+    /// use busbar_sf_metadata::{API_VERSION, MetadataClient, PackageManifest};
     ///
-    /// let manifest = PackageManifest::new(DEFAULT_API_VERSION)
+    /// let manifest = PackageManifest::new(API_VERSION)
     ///     .add_type("ApexClass", vec!["*".to_string()])
     ///     .add_type("ApexTrigger", vec!["*".to_string()]);
     ///
@@ -34,7 +34,7 @@ impl super::MetadataClient {
         </unpackaged>
       </retrieveRequest>
     </retrieve>"#,
-            api_version = self.api_version,
+            api_version = self.api_version(),
             package_xml = package_xml,
         );
 
@@ -56,7 +56,7 @@ impl super::MetadataClient {
         <packageNames>{package_name}</packageNames>
       </retrieveRequest>
     </retrieve>"#,
-            api_version = self.api_version,
+            api_version = self.api_version(),
             package_name = xml::escape(package_name),
         );
 
@@ -126,10 +126,10 @@ impl super::MetadataClient {
     /// # Example
     ///
     /// ```rust,ignore
-    /// use busbar_sf_metadata::{DEFAULT_API_VERSION, MetadataClient, PackageManifest};
+    /// use busbar_sf_metadata::{API_VERSION, MetadataClient, PackageManifest};
     /// use std::time::Duration;
     ///
-    /// let manifest = PackageManifest::new(DEFAULT_API_VERSION)
+    /// let manifest = PackageManifest::new(API_VERSION)
     ///     .add_type("ApexClass", vec!["*".to_string()]);
     ///
     /// let result = client.retrieve_unpackaged_and_wait(

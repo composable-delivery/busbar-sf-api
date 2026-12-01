@@ -5,7 +5,6 @@ use busbar_sf_auth::{Credentials, SalesforceCredentials};
 use busbar_sf_client::{Placement, SalesforceClient, SoapApi, SOAP_ENVELOPE_OPEN};
 
 use crate::error::{Error, ErrorKind, Result};
-use crate::types::DEFAULT_API_VERSION;
 
 mod crud_sync;
 mod deploy;
@@ -24,7 +23,6 @@ mod xml_helpers;
 #[derive(Debug, Clone)]
 pub struct MetadataClient {
     client: SalesforceClient,
-    api_version: String,
 }
 
 impl MetadataClient {
@@ -50,30 +48,18 @@ impl MetadataClient {
     /// Create a Metadata API client that sends through the given
     /// [`SalesforceClient`], whose transport applies the credential.
     pub fn from_client(client: SalesforceClient) -> Self {
-        Self {
-            client,
-            api_version: DEFAULT_API_VERSION.to_string(),
-        }
+        Self { client }
     }
 
-    /// Set the API version.
-    pub fn with_api_version(mut self, version: impl Into<String>) -> Self {
-        self.api_version = version.into();
-        self
-    }
-
-    /// Get the current API version.
-    pub fn api_version(&self) -> &str {
-        &self.api_version
+    /// The API version of the endpoint this client calls: always
+    /// [`API_VERSION`](crate::API_VERSION).
+    pub fn api_version(&self) -> &'static str {
+        self.client.api_version()
     }
 
     /// Get the Metadata API SOAP endpoint URL.
     pub(crate) fn metadata_url(&self) -> String {
-        format!(
-            "{}/services/Soap/m/{}",
-            self.client.instance_url(),
-            self.api_version
-        )
+        self.client.metadata_url()
     }
 
     /// Send one SOAP operation and return the response body.
@@ -120,6 +106,7 @@ mod tests {
 
     use super::*;
     use crate::error::ErrorKind;
+    use crate::types::API_VERSION;
 
     pub(crate) const INSTANCE: &str = "https://na1.salesforce.com";
     pub(crate) const TOKEN: &str = "tok-123";
@@ -191,7 +178,7 @@ mod tests {
     #[test]
     fn test_client_creation() {
         let client = MetadataClient::from_parts("https://test.salesforce.com", "token123").unwrap();
-        assert_eq!(client.api_version, DEFAULT_API_VERSION);
+        assert_eq!(client.api_version(), API_VERSION);
     }
 
     #[test]
@@ -200,21 +187,11 @@ mod tests {
     }
 
     #[test]
-    fn test_client_with_version() {
-        let client = MetadataClient::from_parts("https://test.salesforce.com", "token123")
-            .unwrap()
-            .with_api_version("58.0");
-        assert_eq!(client.api_version, "58.0");
-    }
-
-    #[test]
     fn test_metadata_url_construction() {
-        let client = MetadataClient::from_parts("https://na1.salesforce.com", "token")
-            .unwrap()
-            .with_api_version("62.0");
+        let client = MetadataClient::from_parts("https://na1.salesforce.com", "token").unwrap();
         assert_eq!(
             client.metadata_url(),
-            "https://na1.salesforce.com/services/Soap/m/62.0"
+            format!("https://na1.salesforce.com/services/Soap/m/{API_VERSION}")
         );
     }
 
@@ -246,7 +223,7 @@ mod tests {
         );
         assert_eq!(
             request.uri().to_string(),
-            format!("https://na1.salesforce.com/services/Soap/m/{DEFAULT_API_VERSION}")
+            format!("https://na1.salesforce.com/services/Soap/m/{API_VERSION}")
         );
         assert_eq!(request.method(), http::Method::POST);
         assert_eq!(request.headers()["content-type"], "text/xml;charset=UTF-8");

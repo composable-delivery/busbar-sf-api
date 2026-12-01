@@ -21,7 +21,7 @@ use crate::client::SfHttpClient;
 use crate::config::ClientConfig;
 use crate::error::{Error, ErrorKind, Result};
 use crate::request::RequestBuilder;
-use crate::DEFAULT_API_VERSION;
+use crate::API_VERSION;
 
 /// High-level Salesforce API client.
 ///
@@ -55,14 +55,13 @@ use crate::DEFAULT_API_VERSION;
 pub struct SalesforceClient {
     http: SfHttpClient,
     instance_url: String,
-    api_version: String,
 }
 
 impl std::fmt::Debug for SalesforceClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SalesforceClient")
             .field("instance_url", &self.instance_url)
-            .field("api_version", &self.api_version)
+            .field("api_version", &API_VERSION)
             .finish_non_exhaustive()
     }
 }
@@ -101,14 +100,7 @@ impl SalesforceClient {
         Self {
             http,
             instance_url: instance_url.into().trim_end_matches('/').to_string(),
-            api_version: DEFAULT_API_VERSION.to_string(),
         }
-    }
-
-    /// Set the API version (e.g., "68.0").
-    pub fn with_api_version(mut self, version: impl Into<String>) -> Self {
-        self.api_version = version.into();
-        self
     }
 
     /// Get the instance URL.
@@ -116,9 +108,9 @@ impl SalesforceClient {
         &self.instance_url
     }
 
-    /// Get the API version.
-    pub fn api_version(&self) -> &str {
-        &self.api_version
+    /// The API version of the endpoints this client calls: always [`API_VERSION`].
+    pub fn api_version(&self) -> &'static str {
+        API_VERSION
     }
 
     /// Build the full URL for a path.
@@ -142,7 +134,7 @@ impl SalesforceClient {
         let path = path.trim_start_matches('/');
         format!(
             "{}/services/data/v{}/{}",
-            self.instance_url, self.api_version, path
+            self.instance_url, API_VERSION, path
         )
     }
 
@@ -153,13 +145,13 @@ impl SalesforceClient {
         let path = path.trim_start_matches('/');
         format!(
             "{}/services/data/v{}/tooling/{}",
-            self.instance_url, self.api_version, path
+            self.instance_url, API_VERSION, path
         )
     }
 
     /// Build the Metadata API URL (SOAP endpoint).
     pub fn metadata_url(&self) -> String {
-        format!("{}/services/Soap/m/{}", self.instance_url, self.api_version)
+        format!("{}/services/Soap/m/{}", self.instance_url, API_VERSION)
     }
 
     /// Build the Bulk API 2.0 URL for a path.
@@ -167,7 +159,7 @@ impl SalesforceClient {
         let path = path.trim_start_matches('/');
         format!(
             "{}/services/data/v{}/jobs/{}",
-            self.instance_url, self.api_version, path
+            self.instance_url, API_VERSION, path
         )
     }
 
@@ -367,7 +359,7 @@ impl SalesforceClient {
         let encoded = urlencoding::encode(soql);
         let url = format!(
             "{}/services/data/v{}/query?q={}",
-            self.instance_url, self.api_version, encoded
+            self.instance_url, API_VERSION, encoded
         );
         self.get_json(&url).await
     }
@@ -377,7 +369,7 @@ impl SalesforceClient {
         let encoded = urlencoding::encode(soql);
         let url = format!(
             "{}/services/data/v{}/tooling/query?q={}",
-            self.instance_url, self.api_version, encoded
+            self.instance_url, API_VERSION, encoded
         );
         self.get_json(&url).await
     }
@@ -463,35 +455,61 @@ mod tests {
         // REST API URL
         assert_eq!(
             client.rest_url("sobjects/Account"),
-            format!(
-                "https://na1.salesforce.com/services/data/v{DEFAULT_API_VERSION}/sobjects/Account"
-            )
+            format!("https://na1.salesforce.com/services/data/v{API_VERSION}/sobjects/Account")
         );
 
         // Tooling API URL
         assert_eq!(
             client.tooling_url("sobjects/ApexClass"),
-            format!("https://na1.salesforce.com/services/data/v{DEFAULT_API_VERSION}/tooling/sobjects/ApexClass")
+            format!("https://na1.salesforce.com/services/data/v{API_VERSION}/tooling/sobjects/ApexClass")
         );
 
         // Bulk API URL
         assert_eq!(
             client.bulk_url("ingest"),
-            format!("https://na1.salesforce.com/services/data/v{DEFAULT_API_VERSION}/jobs/ingest")
+            format!("https://na1.salesforce.com/services/data/v{API_VERSION}/jobs/ingest")
         );
     }
 
     #[test]
-    fn test_api_version() {
-        let client = SalesforceClient::new("https://na1.salesforce.com", "token")
-            .unwrap()
-            .with_api_version("60.0");
+    fn test_api_version_is_the_constant() {
+        let client = SalesforceClient::new("https://na1.salesforce.com", "token").unwrap();
 
-        assert_eq!(client.api_version(), "60.0");
+        assert_eq!(client.api_version(), API_VERSION);
         assert_eq!(
-            client.rest_url("limits"),
-            "https://na1.salesforce.com/services/data/v60.0/limits"
+            client.metadata_url(),
+            format!("https://na1.salesforce.com/services/Soap/m/{API_VERSION}")
         );
+    }
+
+    #[tokio::test]
+    async fn test_requests_go_to_the_constant_api_version() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        for endpoint in ["limits", "tooling/sobjects", "query", "tooling/query"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/services/data/v{API_VERSION}/{endpoint}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "totalSize": 0,
+                    "done": true,
+                    "records": []
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let client = SalesforceClient::new(server.uri(), "token").unwrap();
+
+        let _: serde_json::Value = client.rest_get("limits").await.unwrap();
+        let _: serde_json::Value = client.tooling_get("sobjects").await.unwrap();
+        let _: QueryResult<serde_json::Value> =
+            client.query("SELECT Id FROM Account").await.unwrap();
+        let _: QueryResult<serde_json::Value> = client
+            .tooling_query("SELECT Id FROM ApexClass")
+            .await
+            .unwrap();
     }
 
     #[test]
@@ -505,7 +523,7 @@ mod tests {
         assert_eq!(client.instance_url(), "https://na1.salesforce.com");
         assert_eq!(
             client.rest_url("limits"),
-            format!("https://na1.salesforce.com/services/data/v{DEFAULT_API_VERSION}/limits")
+            format!("https://na1.salesforce.com/services/data/v{API_VERSION}/limits")
         );
     }
 }

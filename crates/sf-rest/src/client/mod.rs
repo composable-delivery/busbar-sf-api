@@ -107,15 +107,10 @@ impl SalesforceRestClient {
         self.client.instance_url()
     }
 
-    /// Get the API version.
-    pub fn api_version(&self) -> &str {
+    /// The API version of the endpoints this client calls: always
+    /// [`API_VERSION`](busbar_sf_client::API_VERSION).
+    pub fn api_version(&self) -> &'static str {
         self.client.api_version()
-    }
-
-    /// Set the API version.
-    pub fn with_api_version(mut self, version: impl Into<String>) -> Self {
-        self.client = self.client.with_api_version(version);
-        self
     }
 }
 
@@ -195,16 +190,27 @@ mod tests {
         let client = SalesforceRestClient::new("https://na1.salesforce.com", "token123").unwrap();
 
         assert_eq!(client.instance_url(), "https://na1.salesforce.com");
-        assert_eq!(client.api_version(), busbar_sf_client::DEFAULT_API_VERSION);
+        assert_eq!(client.api_version(), busbar_sf_client::API_VERSION);
     }
 
-    #[test]
-    fn test_api_version_override() {
-        let client = SalesforceRestClient::new("https://na1.salesforce.com", "token")
-            .unwrap()
-            .with_api_version("60.0");
+    #[tokio::test]
+    async fn test_requests_go_to_the_constant_api_version() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        assert_eq!(client.api_version(), "60.0");
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/services/data/v{}/limits",
+                busbar_sf_client::API_VERSION
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = SalesforceRestClient::new(server.uri(), "token").unwrap();
+
+        client.limits().await.unwrap();
     }
 
     #[test]

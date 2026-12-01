@@ -41,7 +41,7 @@
 //! ```no_run
 //! # #[cfg(feature = "reqwest")]
 //! # mod example {
-//! use busbar_sf_metadata::{DeployOptions, MetadataClient, PackageManifest, DEFAULT_API_VERSION};
+//! use busbar_sf_metadata::{DeployOptions, MetadataClient, PackageManifest, API_VERSION};
 //! use busbar_sf_auth::SalesforceCredentials;
 //! use std::time::Duration;
 //!
@@ -65,7 +65,7 @@
 //!     println!("Deploy status: {:?}", result.status);
 //!
 //!     // Retrieve metadata (with secure XML escaping)
-//!     let manifest = PackageManifest::new(DEFAULT_API_VERSION)
+//!     let manifest = PackageManifest::new(API_VERSION)
 //!         .add_type("ApexClass", vec!["*".to_string()])
 //!         .add_type("ApexTrigger", vec!["*".to_string()]);
 //!     let retrieve_id = client.retrieve_unpackaged(&manifest).await?;
@@ -109,7 +109,7 @@ pub use retrieve::{
 };
 pub use types::{
     ComponentSuccess, DeleteResult, FileProperties, MetadataError, ReadResult, SaveResult,
-    SoapFault, TestFailure, TestLevel, UpsertResult, DEFAULT_API_VERSION,
+    SoapFault, TestFailure, TestLevel, UpsertResult, API_VERSION,
 };
 
 #[cfg(feature = "typed")]

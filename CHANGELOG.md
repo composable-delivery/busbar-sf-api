@@ -48,7 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `busbar-sf-client`: `Placement::SoapSessionHeader` is `Placement::SoapSessionHeader(SoapApi)`, and the `SessionHeader` it writes is in the namespace of that `SoapApi` (Metadata, Apex, Partner, Enterprise or Tooling), so a request to any of those SOAP APIs can be authorized; it was always the Metadata API namespace. The bytes written for `SoapApi::Metadata` are unchanged. A body in which `<soap:Header` follows `SOAP_ENVELOPE_OPEN`, after optional white space, is refused with the new `AuthorizeError::SoapHeaderPresent` instead of receiving a second header.
 - `busbar-sf-client`: `ReqwestService` refuses, before any network I/O, a request that still carries a `Placement`, with `AuthorizeError::PlacementNotApplied`, which `SfHttpClient` returns as the non-retryable `ErrorKind::RequestRefused`; such a request was sent with no credential. Its `tower::Service::Error` is `BoxError` instead of `reqwest::Error`.
 - `busbar-sf-auth`: `OAuthClient::revoke_access` on a client made with `OAuthClient::new` returns `ErrorKind::Config` and sends nothing; it sent a revocation with an empty body.
-- `busbar-sf-client`: the default API version is `68.0`, and `busbar-sf-metadata::DEFAULT_API_VERSION` re-exports it.
+- `busbar-sf-client`: the API version is `68.0`. `DEFAULT_API_VERSION` is renamed `API_VERSION`, since it is the only version a client sends to and no longer a default, and `busbar-sf-metadata::API_VERSION` re-exports it in place of `busbar-sf-metadata::DEFAULT_API_VERSION`.
+- Every client sends to `busbar_sf_client::API_VERSION` and cannot be pointed at another version, because the request and reply types describe that version only (see Removed). `api_version()` on `SalesforceClient`, `SalesforceRestClient`, `BulkApiClient`, `ToolingClient` and `MetadataClient` returns that constant as a `&'static str`.
+- `busbar-sf-auth`: `SalesforceCredentials::new(instance_url, access_token, api_version)` is `SalesforceCredentials::new(instance_url, access_token)`, and `TokenResponse::to_credentials(&self, api_version)` is `TokenResponse::to_credentials(&self)`. `SalesforceCredentials::api_version` is an inherent method that returns `busbar_sf_client::API_VERSION`, and the URLs the credentials build name that version.
+- `busbar-sf-auth`: `SalesforceCredentials::from_env` no longer reads `SF_API_VERSION` or `SALESFORCE_API_VERSION`, and `SalesforceCredentials::from_sfdx_alias` no longer takes the `apiVersion` the `sf` CLI reports.
 - `busbar-sf-client`: `Response::into_inner` returns an `HttpResponse`.
 - `busbar-sf-client`: `RequestMethod` converts to `http::Method` with `From`.
 - `busbar-sf-client`: the reqwest transport follows no redirect to another origin.
@@ -69,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `busbar-sf-client`: `ReqwestService::from_client`, which kept the caller's own redirect policy; `ReqwestService::from_builder` replaces it.
 - `busbar-sf-client`: `SalesforceClient::access_token`, `RequestBuilder::bearer_auth` and `RequestMethod::to_reqwest`.
 - `busbar-sf-metadata`: `MetadataClient::with_http_client` and `From<reqwest::Error>` for `Error`.
+- `with_api_version` on `SalesforceClient`, `SalesforceRestClient`, `BulkApiClient`, `ToolingClient`, `MetadataClient` and `SalesforceCredentials`, and the `api_version` method of the `Credentials` trait. The version written in a package manifest (`PackageManifest::new`, `ComponentArchive::new`, `MetadataRetrieveRequest::api_version`) is still the caller's.
 - `busbar-sf-metadata`: the `TypedMetadataExt` trait and its methods `deploy_typed` and `deploy_typed_batch` (`typed` feature). Use the inherent methods `MetadataClient::deploy_component` and `deploy_components`, which take `&typed_deploy::DeployOptions` in place of the hand-written `DeployOptions` and return the `AsyncResult` in place of its id.
 
 ## [0.0.3] - 2026-02-01

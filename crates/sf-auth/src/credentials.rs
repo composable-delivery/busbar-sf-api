@@ -2,7 +2,7 @@
 //!
 //! All credential types implement custom Debug to redact sensitive data.
 
-use busbar_sf_client::SfHttpClient;
+use busbar_sf_client::{SfHttpClient, API_VERSION};
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::oauth::{OAuthClient, OAuthConfig};
@@ -29,9 +29,6 @@ pub trait Credentials: Send + Sync {
     /// Get the access token.
     fn access_token(&self) -> &str;
 
-    /// Get the API version (e.g., "68.0").
-    fn api_version(&self) -> &str;
-
     /// Returns true if the credentials appear to be valid (non-empty).
     fn is_valid(&self) -> bool {
         !self.instance_url().is_empty() && !self.access_token().is_empty()
@@ -46,7 +43,6 @@ pub trait Credentials: Send + Sync {
 pub struct SalesforceCredentials {
     instance_url: String,
     access_token: String,
-    api_version: String,
     refresh_token: Option<String>,
 }
 
@@ -55,7 +51,7 @@ impl std::fmt::Debug for SalesforceCredentials {
         f.debug_struct("SalesforceCredentials")
             .field("instance_url", &self.instance_url)
             .field("access_token", &"[REDACTED]")
-            .field("api_version", &self.api_version)
+            .field("api_version", &API_VERSION)
             .field(
                 "refresh_token",
                 &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
@@ -66,17 +62,18 @@ impl std::fmt::Debug for SalesforceCredentials {
 
 impl SalesforceCredentials {
     /// Create new credentials with the given values.
-    pub fn new(
-        instance_url: impl Into<String>,
-        access_token: impl Into<String>,
-        api_version: impl Into<String>,
-    ) -> Self {
+    pub fn new(instance_url: impl Into<String>, access_token: impl Into<String>) -> Self {
         Self {
             instance_url: instance_url.into(),
             access_token: access_token.into(),
-            api_version: api_version.into(),
             refresh_token: None,
         }
+    }
+
+    /// The API version of the URLs these credentials build: always
+    /// [`API_VERSION`](busbar_sf_client::API_VERSION).
+    pub fn api_version(&self) -> &'static str {
+        API_VERSION
     }
 
     /// Create credentials with a refresh token.
@@ -129,11 +126,8 @@ impl SalesforceCredentials {
     /// ```no_run
     /// # use busbar_sf_auth::{SalesforceCredentials, PRODUCTION_LOGIN_URL};
     /// # async fn example() -> Result<(), busbar_sf_auth::Error> {
-    /// let creds = SalesforceCredentials::new(
-    ///     "https://na1.salesforce.com",
-    ///     "access_token",
-    ///     busbar_sf_client::DEFAULT_API_VERSION
-    /// ).with_refresh_token("refresh_token");
+    /// let creds = SalesforceCredentials::new("https://na1.salesforce.com", "access_token")
+    ///     .with_refresh_token("refresh_token");
     ///
     /// // Revoke the entire session (refresh token + all access tokens)
     /// creds.revoke_session(true, PRODUCTION_LOGIN_URL).await?;
@@ -204,7 +198,6 @@ impl SalesforceCredentials {
     /// - `SF_ACCESS_TOKEN` or `SALESFORCE_ACCESS_TOKEN`
     ///
     /// Optional:
-    /// - `SF_API_VERSION` or `SALESFORCE_API_VERSION` (default: "68.0")
     /// - `SF_REFRESH_TOKEN` or `SALESFORCE_REFRESH_TOKEN`
     pub fn from_env() -> Result<Self> {
         let instance_url = std::env::var("SF_INSTANCE_URL")
@@ -215,15 +208,11 @@ impl SalesforceCredentials {
             .or_else(|_| std::env::var("SALESFORCE_ACCESS_TOKEN"))
             .map_err(|_| Error::new(ErrorKind::EnvVar("SF_ACCESS_TOKEN".to_string())))?;
 
-        let api_version = std::env::var("SF_API_VERSION")
-            .or_else(|_| std::env::var("SALESFORCE_API_VERSION"))
-            .unwrap_or_else(|_| busbar_sf_client::DEFAULT_API_VERSION.to_string());
-
         let refresh_token = std::env::var("SF_REFRESH_TOKEN")
             .or_else(|_| std::env::var("SALESFORCE_REFRESH_TOKEN"))
             .ok();
 
-        let mut creds = Self::new(instance_url, access_token, api_version);
+        let mut creds = Self::new(instance_url, access_token);
         if let Some(rt) = refresh_token {
             creds = creds.with_refresh_token(rt);
         }
@@ -273,12 +262,7 @@ impl SalesforceCredentials {
             .and_then(|v| v.as_str())
             .ok_or_else(|| Error::new(ErrorKind::SfdxCli("Missing accessToken".to_string())))?;
 
-        let api_version = result
-            .get("apiVersion")
-            .and_then(|v| v.as_str())
-            .unwrap_or(busbar_sf_client::DEFAULT_API_VERSION);
-
-        Ok(Self::new(instance_url, access_token, api_version))
+        Ok(Self::new(instance_url, access_token))
     }
 
     /// Load credentials from an SFDX auth URL.
@@ -377,21 +361,10 @@ impl SalesforceCredentials {
             })?;
 
         // Create credentials from token response
-        let api_version = busbar_sf_client::DEFAULT_API_VERSION.to_string();
-        let mut creds = Self::new(
-            token_response.instance_url,
-            token_response.access_token,
-            api_version,
-        );
+        let mut creds = Self::new(token_response.instance_url, token_response.access_token);
         creds = creds.with_refresh_token(refresh_token);
 
         Ok(creds)
-    }
-
-    /// Change the API version.
-    pub fn with_api_version(mut self, version: impl Into<String>) -> Self {
-        self.api_version = version.into();
-        self
     }
 
     /// Get the base REST API URL for this org.
@@ -399,7 +372,7 @@ impl SalesforceCredentials {
         format!(
             "{}/services/data/v{}",
             self.instance_url.trim_end_matches('/'),
-            self.api_version
+            API_VERSION
         )
     }
 
@@ -408,7 +381,7 @@ impl SalesforceCredentials {
         format!(
             "{}/services/data/v{}/tooling",
             self.instance_url.trim_end_matches('/'),
-            self.api_version
+            API_VERSION
         )
     }
 
@@ -417,7 +390,7 @@ impl SalesforceCredentials {
         format!(
             "{}/services/Soap/m/{}",
             self.instance_url.trim_end_matches('/'),
-            self.api_version
+            API_VERSION
         )
     }
 
@@ -426,7 +399,7 @@ impl SalesforceCredentials {
         format!(
             "{}/services/data/v{}/jobs",
             self.instance_url.trim_end_matches('/'),
-            self.api_version
+            API_VERSION
         )
     }
 }
@@ -439,10 +412,6 @@ impl Credentials for SalesforceCredentials {
     fn access_token(&self) -> &str {
         &self.access_token
     }
-
-    fn api_version(&self) -> &str {
-        &self.api_version
-    }
 }
 
 #[cfg(test)]
@@ -451,45 +420,47 @@ mod tests {
 
     #[test]
     fn test_credentials_new() {
-        let creds =
-            SalesforceCredentials::new("https://test.salesforce.com", "access_token_123", "62.0");
+        let creds = SalesforceCredentials::new("https://test.salesforce.com", "access_token_123");
 
         assert_eq!(creds.instance_url(), "https://test.salesforce.com");
         assert_eq!(creds.access_token(), "access_token_123");
-        assert_eq!(creds.api_version(), "62.0");
+        assert_eq!(creds.api_version(), API_VERSION);
         assert!(creds.is_valid());
     }
 
     #[test]
     fn test_credentials_with_refresh_token() {
-        let creds =
-            SalesforceCredentials::new("https://test.salesforce.com", "access_token", "62.0")
-                .with_refresh_token("refresh_token_123");
+        let creds = SalesforceCredentials::new("https://test.salesforce.com", "access_token")
+            .with_refresh_token("refresh_token_123");
 
         assert_eq!(creds.refresh_token(), Some("refresh_token_123"));
     }
 
     #[test]
-    fn test_api_urls() {
-        let creds = SalesforceCredentials::new("https://na1.salesforce.com", "token", "62.0");
+    fn test_api_urls_name_the_constant_api_version() {
+        let creds = SalesforceCredentials::new("https://na1.salesforce.com", "token");
 
         assert_eq!(
             creds.rest_api_url(),
-            "https://na1.salesforce.com/services/data/v62.0"
+            format!("https://na1.salesforce.com/services/data/v{API_VERSION}")
         );
         assert_eq!(
             creds.tooling_api_url(),
-            "https://na1.salesforce.com/services/data/v62.0/tooling"
+            format!("https://na1.salesforce.com/services/data/v{API_VERSION}/tooling")
+        );
+        assert_eq!(
+            creds.metadata_api_url(),
+            format!("https://na1.salesforce.com/services/Soap/m/{API_VERSION}")
         );
         assert_eq!(
             creds.bulk_api_url(),
-            "https://na1.salesforce.com/services/data/v62.0/jobs"
+            format!("https://na1.salesforce.com/services/data/v{API_VERSION}/jobs")
         );
     }
 
     #[test]
     fn test_invalid_credentials() {
-        let creds = SalesforceCredentials::new("", "", "62.0");
+        let creds = SalesforceCredentials::new("", "");
         assert!(!creds.is_valid());
     }
 
@@ -498,7 +469,6 @@ mod tests {
         let creds = SalesforceCredentials::new(
             "https://test.salesforce.com",
             "super_secret_access_token_12345",
-            "62.0",
         )
         .with_refresh_token("super_secret_refresh_token_67890");
 
@@ -513,7 +483,7 @@ mod tests {
 
         // Should still contain non-sensitive data
         assert!(debug_output.contains("test.salesforce.com"));
-        assert!(debug_output.contains("62.0"));
+        assert!(debug_output.contains(API_VERSION));
     }
 
     #[test]
@@ -773,8 +743,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let creds =
-            SalesforceCredentials::new("https://na1.salesforce.com", "test_access_token", "62.0");
+        let creds = SalesforceCredentials::new("https://na1.salesforce.com", "test_access_token");
 
         let result = creds.revoke_session(false, &mock_server.uri()).await;
         assert!(result.is_ok(), "Revoking access token should succeed");
@@ -796,9 +765,8 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let creds =
-            SalesforceCredentials::new("https://na1.salesforce.com", "test_access_token", "62.0")
-                .with_refresh_token("test_refresh_token");
+        let creds = SalesforceCredentials::new("https://na1.salesforce.com", "test_access_token")
+            .with_refresh_token("test_refresh_token");
 
         let result = creds.revoke_session(true, &mock_server.uri()).await;
         assert!(
@@ -811,8 +779,7 @@ mod tests {
     #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_revoke_session_no_refresh_token() {
-        let creds =
-            SalesforceCredentials::new("https://na1.salesforce.com", "test_access_token", "62.0");
+        let creds = SalesforceCredentials::new("https://na1.salesforce.com", "test_access_token");
 
         // Try to revoke refresh token when none exists
         let result = creds
@@ -844,7 +811,7 @@ mod supplied_client_tests {
     }
 
     fn credentials() -> SalesforceCredentials {
-        SalesforceCredentials::new("https://na1.salesforce.com", "access-1", "62.0")
+        SalesforceCredentials::new("https://na1.salesforce.com", "access-1")
             .with_refresh_token("refresh-1")
     }
 
@@ -883,7 +850,7 @@ mod supplied_client_tests {
     #[tokio::test]
     async fn revoke_session_without_a_refresh_token_sends_nothing() {
         let (service, seen) = recording(200, "");
-        let creds = SalesforceCredentials::new("https://na1.salesforce.com", "access-1", "62.0");
+        let creds = SalesforceCredentials::new("https://na1.salesforce.com", "access-1");
 
         let err = creds
             .revoke_session_with_http_client(&client_over(service), true, LOGIN)

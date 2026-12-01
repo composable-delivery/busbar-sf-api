@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use busbar_sf_client::DEFAULT_API_VERSION;
+pub use busbar_sf_client::API_VERSION;
 
 /// Test level for deployments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

@@ -95,11 +95,7 @@ let query = format!("SELECT Id FROM Account WHERE Name = '{}'", name);
 
 **Example:**
 ```rust
-let creds = SalesforceCredentials::new(
-    "https://na1.salesforce.com",
-    "super_secret_token",
-    "68.0"
-);
+let creds = SalesforceCredentials::new("https://na1.salesforce.com", "super_secret_token");
 
 println!("{:?}", creds);
 // Output: SalesforceCredentials { instance_url: "...", access_token: "[REDACTED]", ... }

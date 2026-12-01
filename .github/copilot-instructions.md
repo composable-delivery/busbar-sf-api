@@ -165,9 +165,9 @@ The `codecov.yml` config enforces that coverage does not decrease on any PR.
 
 ## API Version
 
-- Default API version: `68.0`
-- All clients support version override via `with_api_version()`
-- New endpoints should document the minimum API version they require
+- Every client sends to one API version, `busbar_sf_client::API_VERSION` (`68.0`)
+- No client, credential or environment variable can select another version: the request and reply types describe that version only
+- The version written in a package manifest (`PackageManifest::new`, `ComponentArchive::new`) is the caller's data and is separate
 
 ## WASM Bridge Architecture
 

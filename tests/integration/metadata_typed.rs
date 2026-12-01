@@ -244,7 +244,7 @@ async fn test_typed_deploy_validates_components_of_one_type() {
 
 #[tokio::test]
 async fn test_typed_deploy_validates_an_archive_of_two_types() {
-    let mut archive = ComponentArchive::new(busbar_sf_metadata::DEFAULT_API_VERSION);
+    let mut archive = ComponentArchive::new(busbar_sf_metadata::API_VERSION);
     archive
         .add(&labels())
         .expect("custom labels are one XML file")
@@ -269,7 +269,7 @@ async fn test_typed_deploy_validates_a_fixed_name_component_that_states_its_name
         full_name: Some("CustomLabels".to_string()),
         ..labels()
     };
-    let mut archive = ComponentArchive::new(busbar_sf_metadata::DEFAULT_API_VERSION);
+    let mut archive = ComponentArchive::new(busbar_sf_metadata::API_VERSION);
     archive.add(&named).expect("the name is the type's");
 
     let result = validated(&archive).await;
@@ -280,7 +280,7 @@ async fn test_typed_deploy_validates_a_fixed_name_component_that_states_its_name
 
 #[tokio::test]
 async fn test_typed_deploy_validates_a_custom_object() {
-    let mut archive = ComponentArchive::new(busbar_sf_metadata::DEFAULT_API_VERSION);
+    let mut archive = ComponentArchive::new(busbar_sf_metadata::API_VERSION);
     archive
         .add(&object())
         .expect("a custom object is one XML file");
@@ -296,7 +296,7 @@ async fn test_typed_deploy_validates_a_custom_object() {
 
 #[tokio::test]
 async fn test_typed_deploy_validates_a_layout_named_with_spaces_and_parentheses() {
-    let mut archive = ComponentArchive::new(busbar_sf_metadata::DEFAULT_API_VERSION);
+    let mut archive = ComponentArchive::new(busbar_sf_metadata::API_VERSION);
     archive
         .add(&object())
         .expect("a custom object is one XML file")
@@ -321,7 +321,7 @@ async fn test_typed_deploy_validates_a_layout_named_with_spaces_and_parentheses(
 #[tokio::test]
 async fn test_typed_deploy_validates_a_layout_named_as_a_retrieved_archive_names_it() {
     const LAYOUT_FILE: &str = "layouts/BusbarTypedDeploy__c-Busbar Typed %28Test%29 Layout.layout";
-    let mut archive = ComponentArchive::new(busbar_sf_metadata::DEFAULT_API_VERSION);
+    let mut archive = ComponentArchive::new(busbar_sf_metadata::API_VERSION);
     archive
         .add(&object())
         .expect("a custom object is one XML file")
@@ -355,7 +355,7 @@ async fn test_typed_deploy_validates_a_layout_named_as_a_retrieved_archive_names
 
 #[tokio::test]
 async fn test_typed_deploy_validates_a_custom_page_web_link() {
-    let mut archive = ComponentArchive::new(busbar_sf_metadata::DEFAULT_API_VERSION);
+    let mut archive = ComponentArchive::new(busbar_sf_metadata::API_VERSION);
     archive
         .add(&web_link())
         .expect("a web link is one XML file");
@@ -375,7 +375,7 @@ async fn test_typed_deploy_validates_org_settings() {
         path_assistant_enabled: Some(true),
         ..PathAssistantSettings::default()
     };
-    let mut archive = ComponentArchive::new(busbar_sf_metadata::DEFAULT_API_VERSION);
+    let mut archive = ComponentArchive::new(busbar_sf_metadata::API_VERSION);
     archive
         .add(&settings)
         .expect("a type of org settings is one XML file");

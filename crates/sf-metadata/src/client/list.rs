@@ -23,7 +23,7 @@ impl super::MetadataClient {
     </listMetadata>"#,
             metadata_type = xml::escape(metadata_type),
             folder = folder_xml,
-            api_version = self.api_version,
+            api_version = self.api_version(),
         );
 
         let response_text = self.call("listMetadata", &body).await?;

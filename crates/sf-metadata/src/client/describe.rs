@@ -9,7 +9,7 @@ impl super::MetadataClient {
             r#"<describeMetadata xmlns="http://soap.sforce.com/2006/04/metadata">
       <asOfVersion>{api_version}</asOfVersion>
     </describeMetadata>"#,
-            api_version = self.api_version,
+            api_version = self.api_version(),
         );
 
         let response_text = self.call("describeMetadata", &body).await?;

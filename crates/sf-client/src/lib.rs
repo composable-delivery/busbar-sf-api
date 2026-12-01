@@ -90,8 +90,11 @@ pub use transport::ReqwestService;
 #[cfg(feature = "dependencies")]
 pub use types::MetadataComponentDependency;
 
-/// Default Salesforce API version
-pub const DEFAULT_API_VERSION: &str = "68.0";
+/// The Salesforce API version every client of this workspace sends its requests to.
+///
+/// The request and reply types describe this version of each endpoint, so no
+/// client can be pointed at another.
+pub const API_VERSION: &str = "68.0";
 
 /// User-Agent string for the client
 pub const USER_AGENT: &str = concat!("busbar-sf-api/", env!("CARGO_PKG_VERSION"));

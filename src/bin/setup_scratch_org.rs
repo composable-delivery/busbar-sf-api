@@ -9,7 +9,7 @@
 //! ```
 
 use busbar_sf_auth::{Credentials, SalesforceCredentials};
-use busbar_sf_metadata::{DeployOptions, MetadataClient, DEFAULT_API_VERSION};
+use busbar_sf_metadata::{DeployOptions, MetadataClient, API_VERSION};
 use busbar_sf_rest::SalesforceRestClient;
 use std::io::Write;
 use std::time::Duration;
@@ -124,7 +124,7 @@ async fn deploy_test_metadata(creds: &SalesforceCredentials) {
         <members>Admin</members>
         <name>Profile</name>
     </types>
-    <version>{DEFAULT_API_VERSION}</version>
+    <version>{API_VERSION}</version>
 </Package>"#
             )
             .as_bytes(),
@@ -268,7 +268,7 @@ async fn deploy_data_category_group(creds: &SalesforceCredentials) {
         <members>BusbarIntTest_Categories</members>
         <name>DataCategoryGroup</name>
     </types>
-    <version>{DEFAULT_API_VERSION}</version>
+    <version>{API_VERSION}</version>
 </Package>"#
             )
             .as_bytes(),

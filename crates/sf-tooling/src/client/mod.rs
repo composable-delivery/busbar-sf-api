@@ -94,15 +94,10 @@ impl ToolingClient {
         self.client.instance_url()
     }
 
-    /// Get the API version.
-    pub fn api_version(&self) -> &str {
+    /// The API version of the endpoints this client calls: always
+    /// [`API_VERSION`](busbar_sf_client::API_VERSION).
+    pub fn api_version(&self) -> &'static str {
         self.client.api_version()
-    }
-
-    /// Set the API version.
-    pub fn with_api_version(mut self, version: impl Into<String>) -> Self {
-        self.client = self.client.with_api_version(version);
-        self
     }
 }
 
@@ -115,15 +110,6 @@ mod tests {
         let client = ToolingClient::new("https://na1.salesforce.com", "token123").unwrap();
 
         assert_eq!(client.instance_url(), "https://na1.salesforce.com");
-        assert_eq!(client.api_version(), busbar_sf_client::DEFAULT_API_VERSION);
-    }
-
-    #[test]
-    fn test_api_version_override() {
-        let client = ToolingClient::new("https://na1.salesforce.com", "token")
-            .unwrap()
-            .with_api_version("60.0");
-
-        assert_eq!(client.api_version(), "60.0");
+        assert_eq!(client.api_version(), busbar_sf_client::API_VERSION);
     }
 }

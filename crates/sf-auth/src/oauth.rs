@@ -781,9 +781,8 @@ impl std::fmt::Debug for TokenResponse {
 
 impl TokenResponse {
     /// Convert to SalesforceCredentials.
-    pub fn to_credentials(&self, api_version: &str) -> SalesforceCredentials {
-        let mut creds =
-            SalesforceCredentials::new(&self.instance_url, &self.access_token, api_version);
+    pub fn to_credentials(&self) -> SalesforceCredentials {
+        let mut creds = SalesforceCredentials::new(&self.instance_url, &self.access_token);
 
         if let Some(ref rt) = self.refresh_token {
             creds = creds.with_refresh_token(rt);
@@ -920,7 +919,7 @@ mod tests {
             issued_at: None,
         };
 
-        let creds = token.to_credentials("62.0");
+        let creds = token.to_credentials();
         assert_eq!(creds.instance_url(), "https://na1.salesforce.com");
         assert_eq!(creds.access_token(), "access123");
         assert_eq!(creds.refresh_token(), Some("refresh456"));

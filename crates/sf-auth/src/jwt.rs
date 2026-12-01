@@ -185,7 +185,6 @@ impl JwtAuth {
         Ok(SalesforceCredentials::new(
             token_response.instance_url,
             token_response.access_token,
-            busbar_sf_client::DEFAULT_API_VERSION,
         ))
     }
 
