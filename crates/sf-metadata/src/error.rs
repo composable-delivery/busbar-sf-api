@@ -45,14 +45,6 @@ impl Error {
             .and_then(|source| source.downcast_ref::<HttpStatus>())
             .map(|status| status.0)
     }
-
-    /// Returns the SOAP fault of the reply, with its `faultcode` and `faultstring` as separate
-    /// fields, when the error is an [`ErrorKind::SoapFault`] of a request this client sent.
-    pub fn soap_fault(&self) -> Option<&SoapFault> {
-        self.source
-            .as_deref()
-            .and_then(|source| source.downcast_ref::<SoapFault>())
-    }
 }
 
 /// The HTTP status of a reply, held as the source of the error it caused.
@@ -86,8 +78,9 @@ pub enum ErrorKind {
     Retrieve(String),
     #[error("Retrieve failed: {0}")]
     RetrieveFailed(String),
-    #[error("SOAP fault: {0}")]
-    SoapFault(String),
+    /// The reply held a SOAP fault. The fault's `faultcode` and `faultstring` are its fields.
+    #[error("{0}")]
+    SoapFault(SoapFault),
     #[error("HTTP error: {0}")]
     Http(String),
     #[error("XML parse error: {0}")]

@@ -98,10 +98,7 @@ impl MetadataClient {
         let text = response.text().await?;
 
         if let Some(fault) = self.parse_soap_fault(&text) {
-            return Err(Error::with_source(
-                ErrorKind::SoapFault(fault.to_string()),
-                fault,
-            ));
+            return Err(Error::new(ErrorKind::SoapFault(fault)));
         }
         if !success {
             return Err(Error::from_status(status));
@@ -286,12 +283,16 @@ mod tests {
             .unwrap_err();
 
         match &err.kind {
-            ErrorKind::SoapFault(text) => assert!(text.contains("INVALID_SESSION_ID"), "{text}"),
+            ErrorKind::SoapFault(fault) => {
+                assert_eq!(fault.fault_code, "sf:INVALID_SESSION_ID");
+                assert!(fault.fault_string.contains("Illegal Session"));
+            }
             other => panic!("expected SoapFault, got {other:?}"),
         }
-        let fault = err.soap_fault().expect("the error holds the fault");
-        assert_eq!(fault.fault_code, "sf:INVALID_SESSION_ID");
-        assert!(fault.fault_string.contains("Illegal Session"));
+        assert_eq!(
+            err.to_string(),
+            "SOAP Fault: sf:INVALID_SESSION_ID - INVALID_SESSION_ID: Invalid Session ID found in SessionHeader: Illegal Session"
+        );
         assert_eq!(err.http_status(), None);
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
