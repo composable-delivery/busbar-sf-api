@@ -6,22 +6,37 @@
 //! the request builder and [`Authorize`] sees request bytes without a
 //! credential.
 
+use std::borrow::Cow;
 use std::future::Future;
+use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use quick_xml::events::{BytesStart, BytesText, Event};
+use quick_xml::name::{Namespace, Prefix, ResolveResult};
+use quick_xml::{NsReader, Writer};
 use zeroize::Zeroizing;
 
 use crate::transport::{BoxError, HttpRequest, HttpResponse};
 
-/// The opening of the SOAP 1.1 envelope a SOAP request body starts with, up
-/// to and including the `>` of the `<soap:Envelope ...>` start tag.
-///
-/// [`Authorize`] inserts the session header immediately after this text for
-/// [`Placement::SoapSessionHeader`]; a body that does not start with it is
-/// refused.
-pub const SOAP_ENVELOPE_OPEN: &str = r#"<?xml version="1.0" encoding="utf-8"?>
-<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">"#;
+/// The namespace of the elements of a SOAP 1.1 envelope.
+const SOAP_ENVELOPE_NAMESPACE: &str = "http://schemas.xmlsoap.org/soap/envelope/";
+
+/// The local name, in [`SOAP_ENVELOPE_NAMESPACE`], of the root element of a
+/// SOAP message.
+const ENVELOPE_ELEMENT: &str = "Envelope";
+
+/// The local name, in [`SOAP_ENVELOPE_NAMESPACE`], of the element that holds
+/// the header entries of a SOAP message.
+const HEADER_ELEMENT: &str = "Header";
+
+/// The local name, in the [`namespace`](SoapApi::namespace) of a [`SoapApi`],
+/// of the header entry that carries the session id.
+const SESSION_HEADER_ELEMENT: &str = "SessionHeader";
+
+/// The local name of the child of [`SESSION_HEADER_ELEMENT`] whose text is
+/// the session id.
+const SESSION_ID_ELEMENT: &str = "sessionId";
 
 /// A Salesforce SOAP API whose `SessionHeader` element carries the session
 /// id.
@@ -64,9 +79,11 @@ impl SoapApi {
 pub enum Placement {
     /// In the `Authorization: Bearer` header.
     BearerHeader,
-    /// In the `Authorization: Bearer` header and in a SOAP `SessionHeader`
-    /// element in the [`namespace`](SoapApi::namespace) of the given
-    /// [`SoapApi`], inserted after [`SOAP_ENVELOPE_OPEN`].
+    /// In the `Authorization: Bearer` header and in a `SessionHeader` element
+    /// in the [`namespace`](SoapApi::namespace) of the given [`SoapApi`],
+    /// inside a SOAP `Header` element written as the first child of the
+    /// body's SOAP `Envelope`. The body must be a SOAP 1.1 envelope without
+    /// a `Header`.
     SoapSessionHeader(SoapApi),
     /// In the form body `token=<access token>`, for an OAuth 2.0 token
     /// revocation request ([RFC 7009](https://datatracker.ietf.org/doc/html/rfc7009)).
@@ -119,13 +136,17 @@ pub enum AuthorizeError {
     /// The request already carries an `Authorization` header.
     #[error("request already has an Authorization header")]
     AuthorizationPresent,
-    /// A SOAP placement was requested but the body does not start with
-    /// [`SOAP_ENVELOPE_OPEN`].
-    #[error("request body does not start with the expected SOAP envelope opening")]
+    /// A SOAP placement was requested but the body is not one XML document
+    /// whose root element is `Envelope` in the SOAP 1.1 envelope namespace
+    /// `http://schemas.xmlsoap.org/soap/envelope/`, with a start tag and an
+    /// end tag. A body the XML reader refuses, an empty body, a body with a
+    /// document type declaration, and a body with text or a second element
+    /// outside the root element are all this error.
+    #[error("request body is not a SOAP envelope")]
     NotSoapEnvelope,
-    /// A SOAP placement was requested but a `<soap:Header` element follows
-    /// [`SOAP_ENVELOPE_OPEN`], optionally after white space, so a second
-    /// header would be written.
+    /// A SOAP placement was requested but a child of the `Envelope` is
+    /// already a `Header` element in the SOAP 1.1 envelope namespace, so a
+    /// second header would be written.
     #[error("request body already has a SOAP header")]
     SoapHeaderPresent,
     /// The token cannot be written into an HTTP header.
@@ -152,12 +173,18 @@ pub enum AuthorizeError {
 /// - A request that already has an `Authorization` header is refused.
 /// - [`Placement::BearerHeader`] sets `Authorization: Bearer <token>`, marked
 ///   sensitive.
-/// - [`Placement::SoapSessionHeader`] sets the same header and inserts
-///   `<soap:Header><SessionHeader xmlns="<namespace>"><sessionId><token></sessionId></SessionHeader></soap:Header>`
-///   immediately after [`SOAP_ENVELOPE_OPEN`], with the namespace of the
-///   placement's [`SoapApi`] and the token XML-escaped. A body that does not
-///   start with [`SOAP_ENVELOPE_OPEN`], or in which `<soap:Header` follows it,
-///   is refused. The body is not parsed.
+/// - [`Placement::SoapSessionHeader`] sets the same header and rewrites the
+///   body, read as XML events. The root element must be `Envelope` in the
+///   SOAP 1.1 envelope namespace, under any prefix or as the default
+///   namespace. Immediately after its start tag a `Header` element is
+///   written in that namespace, under the root element's prefix, holding
+///   one `SessionHeader` element in the namespace of the placement's
+///   [`SoapApi`], which holds one `sessionId` element whose text is the
+///   token, escaped. Everything else in the body is written as it was read.
+///   A body that is not such an envelope
+///   ([`AuthorizeError::NotSoapEnvelope`]) or whose `Envelope` has a
+///   `Header` child in the SOAP namespace at any position
+///   ([`AuthorizeError::SoapHeaderPresent`]) is refused.
 /// - [`Placement::RevocationForm`] sets the body to `token=<token>`, form
 ///   encoded, and `Content-Type: application/x-www-form-urlencoded`. It sets
 ///   no `Authorization` header. A request that already has a body is refused.
@@ -279,25 +306,7 @@ fn apply(
     }
 
     if let Placement::SoapSessionHeader(api) = placement {
-        let body = request.body();
-        let rest = body
-            .strip_prefix(SOAP_ENVELOPE_OPEN.as_bytes())
-            .ok_or(AuthorizeError::NotSoapEnvelope)?;
-        if rest
-            .trim_ascii_start()
-            .starts_with(SOAP_HEADER_OPEN.as_bytes())
-        {
-            return Err(AuthorizeError::SoapHeaderPresent);
-        }
-        let session_header = Zeroizing::new(format!(
-            r#"<soap:Header><SessionHeader xmlns="{}"><sessionId>{}</sessionId></SessionHeader></soap:Header>"#,
-            api.namespace(),
-            escape_text(token.expose_secret()).as_str()
-        ));
-        let mut new_body = Vec::with_capacity(body.len() + session_header.len());
-        new_body.extend_from_slice(SOAP_ENVELOPE_OPEN.as_bytes());
-        new_body.extend_from_slice(session_header.as_bytes());
-        new_body.extend_from_slice(rest);
+        let new_body = envelope_with_session_header(request.body(), api, token)?;
         let length = new_body.len();
         *request.body_mut() = bytes::Bytes::from(new_body);
         if request.headers().contains_key(http::header::CONTENT_LENGTH) {
@@ -341,21 +350,213 @@ fn apply(
     Ok(())
 }
 
-/// The start of a SOAP header element under the `soap` prefix that
-/// [`SOAP_ENVELOPE_OPEN`] binds.
-const SOAP_HEADER_OPEN: &str = "<soap:Header";
+/// The capacity reserved, beyond the body and the escaped token, for the tags
+/// of the session header: more than their length for every [`SoapApi`] under
+/// a prefix of a few bytes. A header that needs more grows the
+/// [`WipedBuffer`].
+const SESSION_HEADER_TAGS_CAPACITY: usize = 256;
 
-fn escape_text(value: &str) -> Zeroizing<String> {
-    let mut escaped = Zeroizing::new(String::with_capacity(value.len()));
-    for ch in value.chars() {
-        match ch {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            _ => escaped.push(ch),
+/// Returns the SOAP envelope `body` with a session header that carries
+/// `token` written immediately after the start tag of its `Envelope`.
+///
+/// The body is read as XML events and each event is written as it was read.
+/// The header is a `Header` element in the SOAP envelope namespace, under the
+/// prefix of the `Envelope`, that holds a `SessionHeader` element in the
+/// [`namespace`](SoapApi::namespace) of `api` with one `sessionId` child.
+///
+/// # Errors
+///
+/// Returns [`AuthorizeError::NotSoapEnvelope`] when `body` is not one XML
+/// document whose root is a SOAP `Envelope` with a start and an end tag, and
+/// [`AuthorizeError::SoapHeaderPresent`] when a child of that `Envelope` is a
+/// SOAP `Header`.
+fn envelope_with_session_header(
+    body: &[u8],
+    api: SoapApi,
+    token: &AccessToken,
+) -> Result<Vec<u8>, AuthorizeError> {
+    let escaped_token = escaped_character_data(token.expose_secret());
+    let capacity = body
+        .len()
+        .saturating_add(escaped_token.len())
+        .saturating_add(SESSION_HEADER_TAGS_CAPACITY);
+    let mut reader = NsReader::from_reader(body);
+    let mut writer = Writer::new(WipedBuffer::with_capacity(capacity));
+    // How many elements are open, and whether the root element has been read.
+    let mut depth = 0_usize;
+    let mut root_read = false;
+
+    loop {
+        let (namespace, event) = reader
+            .read_resolved_event()
+            .map_err(|_| AuthorizeError::NotSoapEnvelope)?;
+        let in_soap_namespace =
+            namespace == ResolveResult::Bound(Namespace(SOAP_ENVELOPE_NAMESPACE));
+        let is_soap_element = |element: &BytesStart<'_>, name: &str| {
+            in_soap_namespace && element.local_name().as_ref() == name
+        };
+
+        match &event {
+            Event::Start(element) if depth == 0 => {
+                if root_read || !is_soap_element(element, ENVELOPE_ELEMENT) {
+                    return Err(AuthorizeError::NotSoapEnvelope);
+                }
+                let prefix = element.name().prefix().map(Prefix::into_inner);
+                root_read = true;
+                depth = 1;
+                write_event(&mut writer, event.borrow());
+                write_session_header(&mut writer, prefix, api, &escaped_token);
+                continue;
+            }
+            Event::Start(element) => {
+                if depth == 1 && is_soap_element(element, HEADER_ELEMENT) {
+                    return Err(AuthorizeError::SoapHeaderPresent);
+                }
+                depth += 1;
+            }
+            Event::Empty(element) => match depth {
+                0 => return Err(AuthorizeError::NotSoapEnvelope),
+                1 if is_soap_element(element, HEADER_ELEMENT) => {
+                    return Err(AuthorizeError::SoapHeaderPresent);
+                }
+                _ => {}
+            },
+            Event::End(_) => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or(AuthorizeError::NotSoapEnvelope)?;
+            }
+            Event::Text(text) if depth == 0 => {
+                if !text
+                    .chars()
+                    .all(|character| XML_WHITE_SPACE.contains(&character))
+                {
+                    return Err(AuthorizeError::NotSoapEnvelope);
+                }
+            }
+            Event::CData(_) | Event::GeneralRef(_) if depth == 0 => {
+                return Err(AuthorizeError::NotSoapEnvelope);
+            }
+            Event::DocType(_) => return Err(AuthorizeError::NotSoapEnvelope),
+            Event::Eof => break,
+            Event::Text(_)
+            | Event::CData(_)
+            | Event::GeneralRef(_)
+            | Event::Comment(_)
+            | Event::Decl(_)
+            | Event::PI(_) => {}
+        }
+        write_event(&mut writer, event);
+    }
+
+    if !root_read || depth != 0 {
+        return Err(AuthorizeError::NotSoapEnvelope);
+    }
+    Ok(writer.into_inner().into_bytes())
+}
+
+/// The characters XML counts as white space.
+const XML_WHITE_SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+
+/// Writes the session header: a `Header` element named with `envelope_prefix`
+/// when there is one, so it is in the namespace of the `Envelope`, around a
+/// `SessionHeader` element that declares the [`namespace`](SoapApi::namespace)
+/// of `api` as its default namespace and holds `escaped_token` as the text of
+/// its `sessionId` child.
+fn write_session_header(
+    writer: &mut Writer<WipedBuffer>,
+    envelope_prefix: Option<&str>,
+    api: SoapApi,
+    escaped_token: &str,
+) {
+    let header_name = match envelope_prefix {
+        Some(prefix) => Cow::Owned(format!("{prefix}:{HEADER_ELEMENT}")),
+        None => Cow::Borrowed(HEADER_ELEMENT),
+    };
+    let header = BytesStart::new(header_name);
+    let session_header =
+        BytesStart::new(SESSION_HEADER_ELEMENT).with_attributes([("xmlns", api.namespace())]);
+    let session_id = BytesStart::new(SESSION_ID_ELEMENT);
+
+    write_event(writer, Event::Start(header.borrow()));
+    write_event(writer, Event::Start(session_header.borrow()));
+    write_event(writer, Event::Start(session_id.borrow()));
+    write_event(writer, Event::Text(BytesText::from_escaped(escaped_token)));
+    write_event(writer, Event::End(session_id.to_end()));
+    write_event(writer, Event::End(session_header.to_end()));
+    write_event(writer, Event::End(header.to_end()));
+}
+
+/// Writes `event` to `writer`. A [`WipedBuffer`] accepts every write, so the
+/// write returns no error.
+fn write_event(writer: &mut Writer<WipedBuffer>, event: Event<'_>) {
+    writer
+        .write_event(event)
+        .expect("a write to a buffer in memory does not fail");
+}
+
+/// Returns `text` as the character data of an XML element: `&`, `<` and `>`
+/// are replaced by the references `&amp;`, `&lt;` and `&gt;`.
+///
+/// The returned buffer is allocated once, at a capacity no escaped text
+/// exceeds, so no copy of the text is left in memory that is not zeroized.
+fn escaped_character_data(text: &str) -> Zeroizing<String> {
+    const AMPERSAND: &str = "&amp;";
+    const LESS_THAN: &str = "&lt;";
+    const GREATER_THAN: &str = "&gt;";
+    /// The most bytes one byte of the text becomes.
+    const LONGEST_REFERENCE: usize = AMPERSAND.len();
+
+    let mut escaped = Zeroizing::new(String::with_capacity(
+        text.len().saturating_mul(LONGEST_REFERENCE),
+    ));
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str(AMPERSAND),
+            '<' => escaped.push_str(LESS_THAN),
+            '>' => escaped.push_str(GREATER_THAN),
+            _ => escaped.push(character),
         }
     }
     escaped
+}
+
+/// A byte buffer for a request body that carries a credential.
+///
+/// The buffer zeroizes its allocation when it grows into a larger one and
+/// when it is dropped, so the only copy of what was written that outlives it
+/// is the one [`into_bytes`](Self::into_bytes) returns.
+struct WipedBuffer(Zeroizing<Vec<u8>>);
+
+impl WipedBuffer {
+    /// An empty buffer that holds `capacity` bytes before it grows.
+    fn with_capacity(capacity: usize) -> Self {
+        Self(Zeroizing::new(Vec::with_capacity(capacity)))
+    }
+
+    /// Returns what was written, in the buffer's allocation.
+    fn into_bytes(mut self) -> Vec<u8> {
+        std::mem::take(&mut *self.0)
+    }
+}
+
+impl io::Write for WipedBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let length = self.0.len().saturating_add(bytes.len());
+        if length > self.0.capacity() {
+            let capacity = length.max(self.0.capacity().saturating_mul(2));
+            let mut grown = Zeroizing::new(Vec::with_capacity(capacity));
+            grown.extend_from_slice(&self.0);
+            // Dropping the previous allocation zeroizes it.
+            self.0 = grown;
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -391,8 +592,142 @@ mod tests {
         RequestBuilder::new(RequestMethod::Post, "https://example.my.salesforce.com/x")
     }
 
-    fn soap_body(rest: &str) -> String {
-        format!("{SOAP_ENVELOPE_OPEN}{rest}")
+    /// A SOAP envelope under the `soap` prefix around `content`.
+    fn soap_envelope(content: &str) -> String {
+        format!(
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">{content}</soap:Envelope>"#
+        )
+    }
+
+    /// An element of a parsed body.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Element {
+        /// The namespace and local name of each element from the root down
+        /// to this one. An element in no namespace has an empty namespace.
+        path: Vec<(String, String)>,
+        /// The character data directly inside the element, unescaped.
+        text: String,
+    }
+
+    /// The elements of the XML document `body`, in document order.
+    fn elements(body: &[u8]) -> Vec<Element> {
+        let mut reader = NsReader::from_reader(body);
+        reader.config_mut().expand_empty_elements = true;
+        let mut elements: Vec<Element> = Vec::new();
+        // The indices in `elements` of the open elements.
+        let mut open: Vec<usize> = Vec::new();
+        loop {
+            let (namespace, event) = reader.read_resolved_event().unwrap();
+            let namespace = match namespace {
+                ResolveResult::Bound(Namespace(uri)) => uri.to_string(),
+                ResolveResult::Unbound | ResolveResult::Unknown(_) => String::new(),
+            };
+            let text = match event {
+                // The reader reports an empty-element tag as a start and an end.
+                Event::Start(start) => {
+                    let mut path = open
+                        .last()
+                        .map(|&parent| elements[parent].path.clone())
+                        .unwrap_or_default();
+                    path.push((namespace, start.local_name().as_ref().to_string()));
+                    open.push(elements.len());
+                    elements.push(Element {
+                        path,
+                        text: String::new(),
+                    });
+                    continue;
+                }
+                Event::End(_) => {
+                    open.pop();
+                    continue;
+                }
+                Event::Text(text) => text.to_string(),
+                Event::CData(text) => text.to_string(),
+                Event::GeneralRef(reference) => match reference.resolve_char_ref().unwrap() {
+                    Some(character) => character.to_string(),
+                    None => quick_xml::escape::resolve_predefined_entity(&reference)
+                        .unwrap_or_else(|| panic!("unknown entity {}", &*reference))
+                        .to_string(),
+                },
+                Event::Empty(_)
+                | Event::Comment(_)
+                | Event::Decl(_)
+                | Event::PI(_)
+                | Event::DocType(_) => continue,
+                Event::Eof => return elements,
+            };
+            if let Some(&current) = open.last() {
+                elements[current].text.push_str(&text);
+            }
+        }
+    }
+
+    const SOAP: &str = "http://schemas.xmlsoap.org/soap/envelope/";
+
+    /// The path of the `sessionId` element of the session header of `api_namespace`.
+    fn session_id_path(api_namespace: &str) -> Vec<(String, String)> {
+        [
+            (SOAP, "Envelope"),
+            (SOAP, "Header"),
+            (api_namespace, "SessionHeader"),
+            (api_namespace, "sessionId"),
+        ]
+        .map(|(namespace, name)| (namespace.to_string(), name.to_string()))
+        .to_vec()
+    }
+
+    /// The text of every `sessionId` element in `body`, whatever its
+    /// namespace and wherever it is.
+    fn session_ids(body: &[u8]) -> Vec<Element> {
+        elements(body)
+            .into_iter()
+            .filter(|element| {
+                element
+                    .path
+                    .last()
+                    .is_some_and(|(_, name)| name == "sessionId")
+            })
+            .collect()
+    }
+
+    /// Asserts that `sent` is `original` with one session header for
+    /// `api_namespace` carrying `token` as the first child of the envelope,
+    /// and no other difference in its elements.
+    fn assert_session_header_added(original: &[u8], sent: &[u8], api_namespace: &str, token: &str) {
+        let sent_elements = elements(sent);
+        assert_eq!(
+            session_ids(sent),
+            [Element {
+                path: session_id_path(api_namespace),
+                text: token.to_string(),
+            }]
+        );
+        assert_eq!(
+            sent_elements[1].path,
+            session_id_path(api_namespace)[..2],
+            "the header is the first child of the envelope"
+        );
+        let header = &session_id_path(api_namespace)[..2];
+        let without_header: Vec<Element> = sent_elements
+            .into_iter()
+            .filter(|element| !element.path.starts_with(header))
+            .collect();
+        assert_eq!(without_header, elements(original));
+    }
+
+    /// Sends `body` with a SOAP placement for `api` and returns the result
+    /// and what the inner service received.
+    async fn send_soap(
+        token: &str,
+        api: SoapApi,
+        body: &str,
+    ) -> (Result<HttpResponse, BoxError>, Seen) {
+        let request = builder()
+            .xml(body)
+            .credential(Placement::SoapSessionHeader(api))
+            .to_http()
+            .unwrap();
+        send(token, request).await
     }
 
     const INSTANCE: &str = "https://example.my.salesforce.com";
@@ -493,19 +828,19 @@ mod tests {
     ];
 
     #[tokio::test]
-    async fn soap_header_is_inserted_after_the_envelope_opening() {
-        let request = builder()
-            .xml(soap_body("<soap:Body/></soap:Envelope>"))
-            .credential(Placement::SoapSessionHeader(SoapApi::Metadata))
-            .to_http()
-            .unwrap();
-        let (result, seen) = send("tok123", request).await;
+    async fn soap_header_is_the_first_child_of_the_envelope() {
+        let body = soap_envelope(
+            r#"<soap:Body><describeMetadata xmlns="http://soap.sforce.com/2006/04/metadata"><asOfVersion>68.0</asOfVersion></describeMetadata></soap:Body>"#,
+        );
+        let (result, seen) = send_soap("tok123", SoapApi::Metadata, &body).await;
         result.unwrap();
         let seen = seen.lock().unwrap();
-        let expected = format!(
-            "{SOAP_ENVELOPE_OPEN}<soap:Header><SessionHeader xmlns=\"http://soap.sforce.com/2006/04/metadata\"><sessionId>tok123</sessionId></SessionHeader></soap:Header><soap:Body/></soap:Envelope>"
+        assert_session_header_added(
+            body.as_bytes(),
+            seen[0].body(),
+            "http://soap.sforce.com/2006/04/metadata",
+            "tok123",
         );
-        assert_eq!(seen[0].body().as_ref(), expected.as_bytes());
         let value = &seen[0].headers()[http::header::AUTHORIZATION];
         assert_eq!(value, "Bearer tok123");
         assert!(value.is_sensitive());
@@ -514,77 +849,136 @@ mod tests {
     #[tokio::test]
     async fn soap_header_is_in_the_namespace_of_each_api() {
         for (api, namespace) in SOAP_APIS {
-            let request = builder()
-                .xml(soap_body("<soap:Body/></soap:Envelope>"))
-                .credential(Placement::SoapSessionHeader(api))
-                .to_http()
-                .unwrap();
-            let (result, seen) = send("tok123", request).await;
+            let body = soap_envelope("<soap:Body/>");
+            let (result, seen) = send_soap("tok123", api, &body).await;
             result.unwrap();
             let seen = seen.lock().unwrap();
             assert_eq!(seen.len(), 1, "{api:?}");
-            let body = std::str::from_utf8(seen[0].body()).unwrap();
-            let expected = format!(
-                "{SOAP_ENVELOPE_OPEN}<soap:Header><SessionHeader xmlns=\"{namespace}\"><sessionId>tok123</sessionId></SessionHeader></soap:Header><soap:Body/></soap:Envelope>"
-            );
-            assert_eq!(body, expected, "{api:?}");
-            assert_eq!(body.matches("<SessionHeader").count(), 1, "{api:?}");
-            assert_eq!(body.matches("<sessionId>").count(), 1, "{api:?}");
+            assert_session_header_added(body.as_bytes(), seen[0].body(), namespace, "tok123");
             assert_eq!(seen[0].extensions().get::<Placement>(), None, "{api:?}");
         }
     }
 
     #[tokio::test]
-    async fn soap_token_is_xml_escaped() {
+    async fn soap_token_arrives_as_its_exact_text() {
+        let token = r#"a<b&c>d"e]]>f'g&amp;h"#;
         for (api, namespace) in SOAP_APIS {
-            let request = builder()
-                .xml(soap_body("<soap:Body/>"))
-                .credential(Placement::SoapSessionHeader(api))
-                .to_http()
-                .unwrap();
-            let (result, seen) = send("a&b<c>d", request).await;
+            let body = soap_envelope("<soap:Body/>");
+            let (result, seen) = send_soap(token, api, &body).await;
             result.unwrap();
             let seen = seen.lock().unwrap();
-            let body = std::str::from_utf8(seen[0].body()).unwrap();
-            assert!(
-                body.contains(&format!(
-                    "<SessionHeader xmlns=\"{namespace}\"><sessionId>a&amp;b&lt;c&gt;d</sessionId>"
-                )),
-                "{api:?}: {body}"
-            );
-            assert!(!body.contains("a&b<c>d"), "{api:?}");
+            assert_session_header_added(body.as_bytes(), seen[0].body(), namespace, token);
         }
     }
 
     #[tokio::test]
-    async fn soap_body_with_a_header_after_the_envelope_opening_is_refused() {
+    async fn soap_header_takes_the_prefix_the_envelope_binds_to_the_soap_namespace() {
+        for body in [
+            r#"<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Body/></soapenv:Envelope>"#,
+            r#"<Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/"><Body/></Envelope>"#,
+            r#"<e:Envelope xmlns:e="http://schemas.xmlsoap.org/soap/envelope/" xmlns="urn:example:other"><e:Body><Header/></e:Body></e:Envelope>"#,
+        ] {
+            for (api, namespace) in SOAP_APIS {
+                let (result, seen) = send_soap("tok123", api, body).await;
+                result.unwrap();
+                let seen = seen.lock().unwrap();
+                assert_session_header_added(body.as_bytes(), seen[0].body(), namespace, "tok123");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn soap_header_is_written_under_a_prefix_longer_than_the_reserved_capacity() {
+        let prefix = "p".repeat(2 * SESSION_HEADER_TAGS_CAPACITY);
+        let body = format!(
+            r#"<{prefix}:Envelope xmlns:{prefix}="http://schemas.xmlsoap.org/soap/envelope/"><{prefix}:Body/></{prefix}:Envelope>"#
+        );
+        let (result, seen) = send_soap("tok123", SoapApi::Partner, &body).await;
+        result.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_session_header_added(
+            body.as_bytes(),
+            seen[0].body(),
+            "urn:partner.soap.sforce.com",
+            "tok123",
+        );
+    }
+
+    #[tokio::test]
+    async fn soap_body_before_and_after_the_envelope_is_written_as_it_was_read() {
+        let before =
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n  \t<!-- a comment -->\r\n<?target data?>";
+        let after = "\n<!-- another -->\n";
+        let envelope = soap_envelope("\n  <soap:Body>a &amp; b<![CDATA[<c>]]></soap:Body>\n");
+        let body = [before, &envelope, after].concat();
+        let (result, seen) = send_soap("tok123", SoapApi::Apex, &body).await;
+        result.unwrap();
+        let seen = seen.lock().unwrap();
+        let sent = seen[0].body();
+        assert_session_header_added(
+            body.as_bytes(),
+            sent,
+            "http://soap.sforce.com/2006/08/apex",
+            "tok123",
+        );
+        assert!(sent.starts_with(before.as_bytes()));
+        assert!(sent.ends_with(
+            "\n  <soap:Body>a &amp; b<![CDATA[<c>]]></soap:Body>\n</soap:Envelope>\n<!-- another -->\n"
+                .as_bytes()
+        ));
+    }
+
+    #[tokio::test]
+    async fn soap_body_with_a_header_is_refused() {
         for (api, _) in SOAP_APIS {
-            for rest in [
-                "<soap:Header/><soap:Body/></soap:Envelope>",
-                "\n  <soap:Header><SessionHeader/></soap:Header><soap:Body/>",
+            for body in [
+                soap_envelope("<soap:Header/><soap:Body/>"),
+                soap_envelope("\n  <soap:Header><SessionHeader/></soap:Header><soap:Body/>"),
+                soap_envelope("<soap:Body/><soap:Header/>"),
+                soap_envelope("<!-- first --><soap:Body/>\n<soap:Header></soap:Header>"),
+                r#"<e:Envelope xmlns:e="http://schemas.xmlsoap.org/soap/envelope/"><e:Body/><e:Header/></e:Envelope>"#.to_string(),
+                r#"<Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/"><Header/><Body/></Envelope>"#.to_string(),
+                soap_envelope(
+                    r#"<soap:Body/><h:Header xmlns:h="http://schemas.xmlsoap.org/soap/envelope/"/>"#,
+                ),
             ] {
-                let request = builder()
-                    .xml(soap_body(rest))
-                    .credential(Placement::SoapSessionHeader(api))
-                    .to_http()
-                    .unwrap();
-                let (result, seen) = send("tok", request).await;
+                let (result, seen) = send_soap("tok", api, &body).await;
                 let err = result.unwrap_err();
                 assert_eq!(
                     err.downcast_ref::<AuthorizeError>(),
                     Some(&AuthorizeError::SoapHeaderPresent),
-                    "{api:?} {rest:?}"
+                    "{api:?} {body:?}"
                 );
-                assert!(!err.to_string().contains("tok"), "{api:?} {rest:?}");
-                assert!(seen.lock().unwrap().is_empty(), "{api:?} {rest:?}");
+                assert!(!err.to_string().contains("tok"), "{api:?} {body:?}");
+                assert!(!format!("{err:?}").contains("tok"), "{api:?} {body:?}");
+                assert!(seen.lock().unwrap().is_empty(), "{api:?} {body:?}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_element_named_header_that_is_not_a_soap_header_of_the_envelope_is_accepted() {
+        for body in [
+            soap_envelope("<soap:Body><soap:Header/></soap:Body>"),
+            soap_envelope(r#"<Header xmlns="urn:example:other"/><soap:Body/>"#),
+            soap_envelope("<Header/><soap:Body/>"),
+        ] {
+            let (result, seen) = send_soap("tok123", SoapApi::Tooling, &body).await;
+            result.unwrap();
+            let seen = seen.lock().unwrap();
+            assert_session_header_added(
+                body.as_bytes(),
+                seen[0].body(),
+                "urn:tooling.soap.sforce.com",
+                "tok123",
+            );
         }
     }
 
     #[tokio::test]
     async fn soap_content_length_matches_new_body() {
         let mut request = builder()
-            .xml(soap_body("<soap:Body/>"))
+            .xml(soap_envelope("<soap:Body/>"))
             .credential(Placement::SoapSessionHeader(SoapApi::Metadata))
             .to_http()
             .unwrap();
@@ -606,23 +1000,97 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn soap_body_without_the_envelope_opening_is_refused() {
+    async fn soap_body_that_is_not_a_soap_envelope_is_refused() {
+        let bodies = [
+            // No document.
+            "",
+            "  \n",
+            "Service Unavailable",
+            "{\"not\": \"xml\"}",
+            "<!-- only a comment -->",
+            // A root that is not a SOAP envelope.
+            "<soap:Envelope><soap:Body/></soap:Envelope>",
+            "<Envelope><Body/></Envelope>",
+            r#"<Envelope xmlns="urn:example:other"><Body/></Envelope>"#,
+            r#"<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"><soap:Body/></soap:Envelope>"#,
+            r#"<soap:Body xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"/>"#,
+            r#"<soap:Body xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Envelope/></soap:Body>"#,
+            // An envelope without a start and an end tag.
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"/>"#,
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body/>"#,
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>"#,
+            // XML the reader refuses.
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body></soap:Envelope>"#,
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body/></soap:Envelope></soap:Envelope>"#,
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body/></soap:Envelope"#,
+            // Content outside the root element.
+            r#"text<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body/></soap:Envelope>"#,
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body/></soap:Envelope>text"#,
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body/></soap:Envelope>&amp;"#,
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body/></soap:Envelope><![CDATA[x]]>"#,
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body/></soap:Envelope><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body/></soap:Envelope>"#,
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body/></soap:Envelope><other/>"#,
+            // A document type declaration.
+            r#"<!DOCTYPE x><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body/></soap:Envelope>"#,
+        ];
         for (api, _) in SOAP_APIS {
-            let request = builder()
-                .xml("<soap:Envelope><soap:Body/></soap:Envelope>")
-                .credential(Placement::SoapSessionHeader(api))
+            for body in bodies {
+                let (result, seen) = send_soap("tok", api, body).await;
+                let err = result.unwrap_err();
+                assert_eq!(
+                    err.downcast_ref::<AuthorizeError>(),
+                    Some(&AuthorizeError::NotSoapEnvelope),
+                    "{api:?} {body:?}"
+                );
+                assert!(!err.to_string().contains("tok"), "{api:?} {body:?}");
+                assert!(!format!("{err:?}").contains("tok"), "{api:?} {body:?}");
+                assert!(seen.lock().unwrap().is_empty(), "{api:?} {body:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn soap_body_that_is_not_utf_8_is_refused() {
+        for bytes in [
+            &b"\xff\xfe<\x00e\x00/\x00>\x00"[..],
+            b"<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\"><soap:Body>\xff</soap:Body></soap:Envelope>",
+            b"<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\"><soap:Bo\xc3dy/></soap:Envelope>",
+        ] {
+            let mut request = builder()
+                .credential(Placement::SoapSessionHeader(SoapApi::Metadata))
                 .to_http()
                 .unwrap();
+            *request.body_mut() = bytes::Bytes::from_static(bytes);
             let (result, seen) = send("tok", request).await;
-            let err = result.unwrap_err();
             assert_eq!(
-                err.downcast_ref::<AuthorizeError>(),
+                result.unwrap_err().downcast_ref::<AuthorizeError>(),
                 Some(&AuthorizeError::NotSoapEnvelope),
-                "{api:?}"
+                "{bytes:?}"
             );
-            assert!(!err.to_string().contains("tok"), "{api:?}");
-            assert!(seen.lock().unwrap().is_empty(), "{api:?}");
+            assert!(seen.lock().unwrap().is_empty(), "{bytes:?}");
         }
+    }
+
+    #[test]
+    fn a_wiped_buffer_keeps_what_was_written_when_it_grows() {
+        use std::io::Write;
+
+        let mut buffer = WipedBuffer::with_capacity(2);
+        buffer.write_all(b"ab").unwrap();
+        buffer.write_all(b"cdefgh").unwrap();
+        buffer.write_all(b"i").unwrap();
+        assert_eq!(buffer.into_bytes(), b"abcdefghi");
+    }
+
+    #[test]
+    fn escaped_character_data_never_exceeds_its_first_allocation() {
+        let text = "&&&&<<>>&&&&";
+        let escaped = escaped_character_data(text);
+        assert_eq!(
+            escaped.as_str(),
+            "&amp;&amp;&amp;&amp;&lt;&lt;&gt;&gt;&amp;&amp;&amp;&amp;"
+        );
+        assert_eq!(escaped.capacity(), text.len() * "&amp;".len());
     }
 
     #[tokio::test]
@@ -760,11 +1228,11 @@ mod tests {
             (Placement::BearerHeader, builder()),
             (
                 Placement::SoapSessionHeader(SoapApi::Metadata),
-                builder().xml(soap_body("<soap:Body/>")),
+                builder().xml(soap_envelope("<soap:Body/>")),
             ),
             (
                 Placement::SoapSessionHeader(SoapApi::Tooling),
-                builder().xml(soap_body("<soap:Body/>")),
+                builder().xml(soap_envelope("<soap:Body/>")),
             ),
             (Placement::RevocationForm, builder()),
         ] {

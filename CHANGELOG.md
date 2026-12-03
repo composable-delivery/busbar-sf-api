@@ -47,6 +47,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Set each of the three explicitly. `deploy_component`, `deploy_components` and `deploy_component_archive` send `singlePackage` true whatever the options hold.
 
+### Breaking: `SOAP_ENVELOPE_OPEN` is removed and a SOAP body is authorized as XML
+
+`busbar-sf-client`: the constant `SOAP_ENVELOPE_OPEN` is removed. `Authorize` no longer requires the body of a request with `Placement::SoapSessionHeader` to start with that text. It reads the body as XML events with `quick-xml`, now a dependency of the crate, and writes it back with the session header added:
+
+| The body | Result |
+|---|---|
+| one XML document whose root is `Envelope` in the namespace `http://schemas.xmlsoap.org/soap/envelope/`, under any prefix or as the default namespace, with or without an XML declaration, white space, comments and processing instructions around it | a `Header` element in that namespace, under the root's prefix, is written immediately after the root's start tag; it holds `SessionHeader` in the namespace of the `SoapApi` with one `sessionId` whose text is the token, escaped. Everything else is written as it was read |
+| the `Envelope` has a `Header` child in the SOAP envelope namespace, at any position | refused with `AuthorizeError::SoapHeaderPresent` |
+| not XML, empty, another root element, an `Envelope` in another namespace or written as an empty-element tag, an unclosed root, text or a second element outside the root, or a document type declaration | refused with `AuthorizeError::NotSoapEnvelope` |
+
+A refused request is not sent. A caller that built a body from `SOAP_ENVELOPE_OPEN` writes its own SOAP 1.1 envelope.
+
+`busbar-sf-metadata`: a request no longer has a line break between the XML declaration and the `soap:Envelope` start tag.
+
 ### Changed
 
 - `busbar-sf-metadata`: every request and every reply is a typed value. Requests are serialized, and replies deserialized, by `quick-xml`'s serde support, inside a typed SOAP envelope; no XML is written or searched as text. `busbar-sf-types` is a required dependency with only its API message features (`metadata_api`, `deploy`), and no metadata component type is enabled by this crate. The generated message types are re-exported at the crate root and are what the client takes and returns:
@@ -86,7 +100,7 @@ Set each of the three explicitly. `deploy_component`, `deploy_components` and `d
 - `busbar-sf-client`: a request refused by the `Authorize` layer returns `ErrorKind::RequestRefused`, which is not retryable and has the `AuthorizeError` as its `source()`; it was a retried `ErrorKind::Connection`. Any other error from a caller-supplied service is still `ErrorKind::Connection`.
 - `busbar-sf-client`: `ErrorKind` is `#[non_exhaustive]`, and gains the `RequestRefused` variant.
 - `busbar-sf-client`: `Authorize` removes the `Placement` from a request's extensions once it applies the credential, and `AuthorizeError` gains `PlacementNotApplied`.
-- `busbar-sf-client`: `Placement::SoapSessionHeader` is `Placement::SoapSessionHeader(SoapApi)`, and the `SessionHeader` it writes is in the namespace of that `SoapApi` (Metadata, Apex, Partner, Enterprise or Tooling), so a request to any of those SOAP APIs can be authorized; it was always the Metadata API namespace. The bytes written for `SoapApi::Metadata` are unchanged. A body in which `<soap:Header` follows `SOAP_ENVELOPE_OPEN`, after optional white space, is refused with the new `AuthorizeError::SoapHeaderPresent` instead of receiving a second header.
+- `busbar-sf-client`: `Placement::SoapSessionHeader` is `Placement::SoapSessionHeader(SoapApi)`, and the `SessionHeader` it writes is in the namespace of that `SoapApi` (Metadata, Apex, Partner, Enterprise or Tooling), so a request to any of those SOAP APIs can be authorized; it was always the Metadata API namespace. A body whose `Envelope` already has a `Header` child in the SOAP envelope namespace is refused with the new `AuthorizeError::SoapHeaderPresent` instead of receiving a second header.
 - `busbar-sf-client`: `ReqwestService` refuses, before any network I/O, a request that still carries a `Placement`, with `AuthorizeError::PlacementNotApplied`, which `SfHttpClient` returns as the non-retryable `ErrorKind::RequestRefused`; such a request was sent with no credential. Its `tower::Service::Error` is `BoxError` instead of `reqwest::Error`.
 - `busbar-sf-auth`: `OAuthClient::revoke_access` on a client made with `OAuthClient::new` returns `ErrorKind::Config` and sends nothing; it sent a revocation with an empty body.
 - `busbar-sf-client`: the API version is `68.0`. `DEFAULT_API_VERSION` is renamed `API_VERSION`, since it is the only version a client sends to and no longer a default, and `busbar-sf-metadata::API_VERSION` re-exports it in place of `busbar-sf-metadata::DEFAULT_API_VERSION`.

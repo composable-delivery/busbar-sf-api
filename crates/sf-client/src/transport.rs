@@ -427,10 +427,9 @@ mod reqwest_service {
                 .send(
                     client
                         .post(format!("{}/services/Soap/m/68.0", first.uri()))
-                        .text(format!(
-                            "{}<soap:Body/></soap:Envelope>",
-                            crate::authorize::SOAP_ENVELOPE_OPEN
-                        ))
+                        .text(
+                            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body/></soap:Envelope>"#,
+                        )
                         .credential(Placement::SoapSessionHeader(crate::SoapApi::Metadata)),
                 )
                 .await

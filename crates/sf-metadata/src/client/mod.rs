@@ -109,11 +109,14 @@ mod tests {
 
     use busbar_sf_client::{
         AccessToken, Authorize, ClientConfig, Placement, SalesforceClient, SfHttpClient,
-        SOAP_ENVELOPE_OPEN,
     };
     use bytes::Bytes;
+    use quick_xml::events::Event;
+    use quick_xml::name::{Namespace, ResolveResult};
+    use quick_xml::NsReader;
 
     use super::*;
+    use crate::envelope::{METADATA_NAMESPACE, SOAP_NAMESPACE};
     use crate::error::ErrorKind;
     use crate::{DeployStatus, API_VERSION};
 
@@ -222,14 +225,87 @@ mod tests {
         std::str::from_utf8(request.body()).unwrap()
     }
 
-    /// The text of the operation's element in `request`: what is between the fixed opening
-    /// of the envelope and body and their end tags.
+    /// The text of the operation's element in `request`: what the XML reader finds between
+    /// the start tag and the end tag of the SOAP `Body` that is a child of the root element.
     pub(crate) fn operation_text(request: &http::Request<Bytes>) -> &str {
-        body_text(request)
-            .strip_prefix(SOAP_ENVELOPE_OPEN)
-            .and_then(|rest| rest.strip_prefix("<soap:Body>"))
-            .and_then(|rest| rest.strip_suffix("</soap:Body></soap:Envelope>"))
-            .expect("the request is the fixed envelope around one body")
+        let body = body_text(request);
+        let position = |reader: &NsReader<&[u8]>| {
+            usize::try_from(reader.buffer_position()).expect("a position in the body")
+        };
+        let mut reader = NsReader::from_str(body);
+        let mut depth = 0_usize;
+        let mut content_start = None;
+        loop {
+            let event_start = position(&reader);
+            let (namespace, event) = reader.read_resolved_event().unwrap();
+            let in_soap_namespace = namespace == ResolveResult::Bound(Namespace(SOAP_NAMESPACE));
+            match event {
+                Event::Start(element) => {
+                    if depth == 1 && in_soap_namespace && element.local_name().as_ref() == "Body" {
+                        content_start = Some(position(&reader));
+                    }
+                    depth += 1;
+                }
+                Event::End(_) => {
+                    depth -= 1;
+                    if let (1, Some(content_start)) = (depth, content_start) {
+                        return &body[content_start..event_start];
+                    }
+                }
+                Event::Eof => panic!("the request has no SOAP body with content: {body}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// The path of an [`Element`] from pairs of a namespace and a local name.
+    pub(crate) fn path(names: &[(&str, &str)]) -> Vec<(String, String)> {
+        names
+            .iter()
+            .map(|&(namespace, name)| (namespace.to_string(), name.to_string()))
+            .collect()
+    }
+
+    /// An element of a request's body: the namespace and local name of each element from
+    /// the root down to it, and the text events directly inside it.
+    pub(crate) type Element = (Vec<(String, String)>, String);
+
+    /// Every element of `request`'s body, in document order.
+    pub(crate) fn elements(request: &http::Request<Bytes>) -> Vec<Element> {
+        let mut reader = NsReader::from_str(body_text(request));
+        reader.config_mut().expand_empty_elements = true;
+        let mut elements: Vec<Element> = Vec::new();
+        // The indices in `elements` of the open elements.
+        let mut open: Vec<usize> = Vec::new();
+        loop {
+            let (namespace, event) = reader.read_resolved_event().unwrap();
+            let namespace = match namespace {
+                ResolveResult::Bound(Namespace(uri)) => uri.to_string(),
+                ResolveResult::Unbound | ResolveResult::Unknown(_) => String::new(),
+            };
+            match event {
+                // The reader reports an empty-element tag as a start and an end.
+                Event::Start(element) => {
+                    let mut path = open
+                        .last()
+                        .map(|&parent| elements[parent].0.clone())
+                        .unwrap_or_default();
+                    path.push((namespace, element.local_name().as_ref().to_string()));
+                    open.push(elements.len());
+                    elements.push((path, String::new()));
+                }
+                Event::Text(text) => {
+                    if let Some(&current) = open.last() {
+                        elements[current].1.push_str(&text);
+                    }
+                }
+                Event::End(_) => {
+                    open.pop();
+                }
+                Event::Eof => return elements,
+                _ => {}
+            }
+        }
     }
 
     /// Includes the recorded reply `tests/fixtures/replies/<case>.xml`.
@@ -282,7 +358,6 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         let request = &seen[0];
-        assert!(body_text(request).starts_with(SOAP_ENVELOPE_OPEN));
         assert!(!request.headers().contains_key(http::header::AUTHORIZATION));
         assert!(!body_text(request).contains("SessionHeader"));
         assert!(!body_text(request).contains(TOKEN));
@@ -309,11 +384,28 @@ mod tests {
 
         let seen = seen.lock().unwrap();
         let request = &seen[0];
-        let body = body_text(request);
-        assert!(body.starts_with(SOAP_ENVELOPE_OPEN));
-        assert!(body.contains(&format!(
-            r#"<SessionHeader xmlns="http://soap.sforce.com/2006/04/metadata"><sessionId>{TOKEN}</sessionId></SessionHeader>"#
-        )));
+        let session_ids: Vec<Element> = elements(request)
+            .into_iter()
+            .filter(|(path, _)| path.last().is_some_and(|(_, name)| name == "sessionId"))
+            .collect();
+        assert_eq!(
+            session_ids,
+            [(
+                path(&[
+                    (SOAP_NAMESPACE, "Envelope"),
+                    (SOAP_NAMESPACE, "Header"),
+                    (METADATA_NAMESPACE, "SessionHeader"),
+                    (METADATA_NAMESPACE, "sessionId"),
+                ]),
+                TOKEN.to_string()
+            )]
+        );
+        assert_eq!(
+            operation_text(request),
+            format!(
+                r#"<checkDeployStatus xmlns="{METADATA_NAMESPACE}"><asyncProcessId>0Af000000000001</asyncProcessId><includeDetails>false</includeDetails></checkDeployStatus>"#
+            )
+        );
         assert_eq!(
             request.headers()[http::header::AUTHORIZATION],
             format!("Bearer {TOKEN}").as_str()
@@ -469,14 +561,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_every_operation_sends_the_fixed_envelope_around_its_element() {
+    async fn test_an_operation_is_the_one_element_of_the_body_of_an_envelope_without_a_header() {
         let (client, seen) = plain_client(200, OK_BODY);
         let _ = client.describe_metadata().await;
         let seen = seen.lock().unwrap();
-        let body = body_text(&seen[0]);
-        assert!(body.starts_with(&format!("{SOAP_ENVELOPE_OPEN}<soap:Body>")));
-        assert!(body.ends_with("</soap:Body></soap:Envelope>"));
-        assert!(!body.contains("<soap:Header>"));
+        let paths: Vec<Vec<(String, String)>> = elements(&seen[0])
+            .into_iter()
+            .map(|(path, _)| path)
+            .filter(|path| path.len() <= 3)
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                path(&[(SOAP_NAMESPACE, "Envelope")]),
+                path(&[(SOAP_NAMESPACE, "Envelope"), (SOAP_NAMESPACE, "Body")]),
+                path(&[
+                    (SOAP_NAMESPACE, "Envelope"),
+                    (SOAP_NAMESPACE, "Body"),
+                    (METADATA_NAMESPACE, "describeMetadata"),
+                ]),
+            ]
+        );
     }
 
     #[tokio::test]

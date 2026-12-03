@@ -10,7 +10,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use quick_xml::events::{BytesDecl, BytesStart, BytesText, Event};
+use quick_xml::events::{BytesDecl, BytesStart, Event};
 use quick_xml::name::{Namespace, ResolveResult};
 use quick_xml::{NsReader, Writer};
 use serde::de::{DeserializeOwned, Error as _, IgnoredAny, MapAccess, Visitor};
@@ -25,7 +25,7 @@ use crate::fault::SoapFault;
 pub(crate) const METADATA_NAMESPACE: &str = "http://soap.sforce.com/2006/04/metadata";
 
 /// The namespace of the `soap` prefix: SOAP 1.1 envelopes.
-const SOAP_NAMESPACE: &str = "http://schemas.xmlsoap.org/soap/envelope/";
+pub(crate) const SOAP_NAMESPACE: &str = "http://schemas.xmlsoap.org/soap/envelope/";
 
 /// The namespace of the `xsi` prefix, which `xsi:type` and `xsi:nil` use.
 const XSI_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema-instance";
@@ -77,11 +77,10 @@ pub(crate) enum Reply<R> {
 
 /// Serializes `operation` as the one element of the body of a SOAP envelope.
 ///
-/// The text starts with an XML declaration, a line break and the envelope's start tag, which
-/// declares the `soap`, `xsi` and `xsd` prefixes: exactly
-/// [`SOAP_ENVELOPE_OPEN`](busbar_sf_client::SOAP_ENVELOPE_OPEN), after which the transport
-/// places the session header. The operation's element declares [`METADATA_NAMESPACE`] as the
-/// default namespace. The envelope has no header.
+/// The text is an XML declaration and a `soap:Envelope` element that declares the `soap`,
+/// `xsi` and `xsd` prefixes. The operation's element declares [`METADATA_NAMESPACE`] as the
+/// default namespace. The envelope has no header: the transport writes the session header
+/// into it.
 ///
 /// # Errors
 ///
@@ -98,7 +97,6 @@ pub(crate) fn request<O: Operation>(operation: &O) -> Result<String> {
     let mut writer = Writer::new(Vec::new());
     writer
         .write_event(Event::Decl(BytesDecl::new("1.0", Some("utf-8"), None)))
-        .and_then(|()| writer.write_event(Event::Text(BytesText::new("\n"))))
         .map_err(|error| Error::request_not_serialized(O::NAME, error))?;
     writer
         .write_serializable("soap:Envelope", &envelope)
@@ -261,8 +259,6 @@ impl<'de, O: Operation> Deserialize<'de> for ResponseBody<O> {
 
 #[cfg(test)]
 mod tests {
-    use busbar_sf_client::SOAP_ENVELOPE_OPEN;
-
     use super::*;
 
     #[derive(Serialize)]
@@ -286,15 +282,30 @@ mod tests {
         reply::<CheckDeployStatus<'_>>(&xml)
     }
 
+    /// The envelope of a request, read back by its elements' local names.
+    #[derive(Debug, Deserialize)]
+    struct SentEnvelope {
+        #[serde(rename = "Body")]
+        body: SentBody,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct SentBody {
+        #[serde(rename = "checkDeployStatus")]
+        check_deploy_status: SentCheckDeployStatus,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct SentCheckDeployStatus {
+        #[serde(rename = "asyncProcessId")]
+        id: String,
+    }
+
     #[test]
-    fn a_request_is_the_fixed_envelope_opening_and_the_operation_in_the_metadata_namespace() {
+    fn a_request_reads_back_as_an_envelope_whose_body_holds_the_operation() {
         let text = request(&CheckDeployStatus { id: "a&b<c" }).unwrap();
-        assert_eq!(
-            text,
-            format!(
-                "{SOAP_ENVELOPE_OPEN}<soap:Body><checkDeployStatus xmlns=\"{METADATA_NAMESPACE}\"><asyncProcessId>a&amp;b&lt;c</asyncProcessId></checkDeployStatus></soap:Body></soap:Envelope>"
-            )
-        );
+        let envelope: SentEnvelope = quick_xml::de::from_str(&text).unwrap();
+        assert_eq!(envelope.body.check_deploy_status.id, "a&b<c");
     }
 
     #[test]
