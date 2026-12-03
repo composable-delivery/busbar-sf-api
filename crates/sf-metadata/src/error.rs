@@ -12,6 +12,9 @@ use crate::redact::redact_session_ids;
 /// `deleteMetadata` call takes, as the Metadata API documents it.
 pub(crate) const MAX_COMPONENTS_PER_CALL: usize = 10;
 
+/// The most bytes of a reply's body [`ErrorKind::Http`] holds.
+pub(crate) const MAX_HTTP_BODY_BYTES: usize = 2048;
+
 /// The most component failures the message of [`ErrorKind::DeploymentFailed`] names.
 const SHOWN_COMPONENT_FAILURES: usize = 10;
 
@@ -40,12 +43,24 @@ impl Error {
         }
     }
 
-    /// Creates the error of a reply with the non-2xx HTTP `status` and no SOAP fault.
-    pub(crate) fn from_status(status: u16) -> Self {
-        Self::with_source(
-            ErrorKind::Http(format!("Metadata API returned HTTP status {status}")),
-            HttpStatus(status),
-        )
+    /// Creates the error of a reply with the non-2xx HTTP `status` whose body `text` holds no
+    /// SOAP fault.
+    ///
+    /// The error holds the body with anything of the form of a session id replaced, cut to
+    /// its first [`MAX_HTTP_BODY_BYTES`] bytes at a character boundary.
+    pub(crate) fn http(status: u16, text: &str) -> Self {
+        let mut body = redact_session_ids(text);
+        let kept = (0..=body.len().min(MAX_HTTP_BODY_BYTES))
+            .rev()
+            .find(|&index| body.is_char_boundary(index))
+            .unwrap_or(0);
+        let omitted_bytes = body.len() - kept;
+        body.truncate(kept);
+        Self::new(ErrorKind::Http {
+            status,
+            body,
+            omitted_bytes,
+        })
     }
 
     /// Creates the error of a reply that does not deserialize.
@@ -68,17 +83,12 @@ impl Error {
     /// Returns the HTTP status of the reply, as a number, when the error is a non-2xx reply
     /// that held no SOAP fault.
     pub fn http_status(&self) -> Option<u16> {
-        self.source
-            .as_deref()
-            .and_then(|source| source.downcast_ref::<HttpStatus>())
-            .map(|status| status.0)
+        match self.kind {
+            ErrorKind::Http { status, .. } => Some(status),
+            _ => None,
+        }
     }
 }
-
-/// The HTTP status of a reply, held as the source of the error it caused.
-#[derive(Debug, thiserror::Error)]
-#[error("HTTP status {0}")]
-struct HttpStatus(u16);
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -103,8 +113,19 @@ pub enum ErrorKind {
     /// The reply held a SOAP fault. The fault's `faultcode` and `faultstring` are its fields.
     #[error("{0}")]
     SoapFault(SoapFault),
-    #[error("HTTP error: {0}")]
-    Http(String),
+    /// A reply with a non-2xx status held no SOAP fault.
+    ///
+    /// The message states the status, the body, and how many bytes of the body were cut.
+    #[error("{}", fmt_http(*status, body, *omitted_bytes))]
+    Http {
+        /// The HTTP status of the reply.
+        status: u16,
+        /// The reply's body with anything of the form of a session id replaced: all of it,
+        /// or its first 2048 bytes, less the bytes of a character that crosses that length.
+        body: String,
+        /// How many bytes of the body follow the ones `body` holds; 0 when `body` is whole.
+        omitted_bytes: usize,
+    },
     /// A reply with a 2xx status is not a SOAP envelope whose body holds the operation's
     /// response with content valid for its type. The text is the deserializer's message.
     #[error("XML parse error: {0}")]
@@ -214,6 +235,24 @@ pub enum UnsupportedReason {
     /// crate knows, or no file suffix.
     #[error("the registry gives the type a file layout this crate does not know")]
     OtherFileLayout,
+}
+
+/// Writes the message of [`ErrorKind::Http`].
+fn fmt_http(status: u16, body: &str, omitted_bytes: usize) -> String {
+    // Writing to a `String` does not fail, so the results of `write!` are dropped.
+    let mut message = format!("Metadata API returned HTTP status {status}");
+    if body.is_empty() && omitted_bytes == 0 {
+        message.push_str(" with an empty body");
+    } else {
+        let _ = write!(message, ": {body}");
+    }
+    if omitted_bytes > 0 {
+        let _ = write!(
+            message,
+            " (the body is cut here; {omitted_bytes} more bytes are not shown)"
+        );
+    }
+    message
 }
 
 /// Writes the message of [`ErrorKind::DeploymentFailed`]: the status, the counts, the org's

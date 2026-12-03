@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `busbar-sf-metadata`: `DeployOptions::default()` is the generated type's, every option false and no test level; the hand-written default set `ignore_warnings`, `rollback_on_error` and `single_package`. Every member is sent as given, `run_tests` included whatever the test level.
 - `busbar-sf-metadata`: `ErrorKind::RetrieveFailed` holds the `RetrieveResult`, as `DeploymentFailed` holds the `DeployResult`; it held the error message. The message of `DeploymentFailed` also names the test failures.
+- `busbar-sf-metadata`: `ErrorKind::Http` is `Http { status, body, omitted_bytes }`; it was `Http(String)` and held only the status. `body` is the reply's body with anything of the form of a session id replaced, cut to its first 2048 bytes, and the message shows it and says when it is cut. The error has no source.
 - `busbar-sf-metadata`: `ErrorKind::Parse` holds the deserializer's message with anything of the form of a session id replaced, and has no source. A reply whose body holds the `Response` element of another operation is this error.
 - `busbar-sf-metadata`: `SoapFault` derives `Deserialize`, `PartialEq` and `Eq` and no longer `Serialize`.
 - `busbar-sf-bridge`: `sf_metadata_retrieve` asks for the metadata of a packaged retrieve at the request's `api_version`; it was the client's version. `sf_metadata_deploy` accepts the test level `RunRelevantTests`.

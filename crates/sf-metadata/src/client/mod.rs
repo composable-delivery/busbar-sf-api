@@ -75,7 +75,8 @@ impl MetadataClient {
     ///   anything is sent,
     /// - [`ErrorKind::Client`] when the request is not sent or the reply is not read,
     /// - [`ErrorKind::SoapFault`] when the reply holds a SOAP fault, whatever its HTTP status,
-    /// - [`ErrorKind::Http`] when the reply has a non-2xx status and holds no SOAP fault,
+    /// - [`ErrorKind::Http`], which holds the status and the body, when the reply has a
+    ///   non-2xx status and holds no SOAP fault,
     /// - [`ErrorKind::Parse`] when a reply with a 2xx status does not deserialize.
     pub(crate) async fn call<O: Operation>(&self, operation: &O) -> Result<O::Reply> {
         let request = self
@@ -93,7 +94,7 @@ impl MetadataClient {
 
         match (envelope::reply::<O>(&text), success) {
             (Ok(Reply::Fault(fault)), _) => Err(Error::new(ErrorKind::SoapFault(fault))),
-            (_, false) => Err(Error::from_status(status)),
+            (_, false) => Err(Error::http(status, &text)),
             (Ok(Reply::Response(response)), true) => Ok(response),
             (Err(error), true) => Err(error),
         }
@@ -307,9 +308,94 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(matches!(err.kind, ErrorKind::Http(_)), "{err:?}");
-        assert!(err.to_string().contains("503"), "{err}");
+        assert!(
+            matches!(err.kind, ErrorKind::Http { status: 503, .. }),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "Metadata API returned HTTP status 503: Service Unavailable"
+        );
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_http_500_with_an_html_body_holds_the_status_and_the_body() {
+        const HTML: &str = "<html><head><title>Error</title></head>\
+                            <body><h1>Internal Server Error</h1><p>Proxy café down</p></body></html>";
+        let (client, _) = plain_client(500, HTML);
+        let err = client.describe_metadata().await.unwrap_err();
+
+        match &err.kind {
+            ErrorKind::Http {
+                status,
+                body,
+                omitted_bytes,
+            } => {
+                assert_eq!(*status, 500);
+                assert_eq!(body, HTML);
+                assert_eq!(*omitted_bytes, 0);
+            }
+            other => panic!("expected Http, got {other:?}"),
+        }
+        assert_eq!(
+            err.to_string(),
+            format!("Metadata API returned HTTP status 500: {HTML}")
+        );
+        assert!(std::error::Error::source(&err).is_none());
+    }
+
+    #[tokio::test]
+    async fn test_http_error_does_not_show_a_session_id_of_the_body() {
+        const BODY: &str = "<html><body>request was <sessionId>\
+                            00Dxx0000001abcEAA!AQEAQNPSomeLongTokenBody123</sessionId></body></html>";
+        let (client, _) = plain_client(500, BODY);
+        let err = client.describe_metadata().await.unwrap_err();
+
+        let shown = format!("{err} {err:?}");
+        assert!(!shown.contains("AQEAQNPSomeLongTokenBody123"), "{shown}");
+        assert_eq!(
+            err.to_string(),
+            "Metadata API returned HTTP status 500: <html><body>request was \
+             <sessionId>[REDACTED]</sessionId></body></html>"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_http_error_cuts_a_long_body_at_a_character_boundary_and_says_so() {
+        // 2047 one-byte characters, then two-byte characters: the cut at 2048 bytes would
+        // split the first of them.
+        static BODY: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| ["a".repeat(2047), "é".repeat(100)].concat());
+        let (client, _) = plain_client(502, &BODY);
+        let err = client.describe_metadata().await.unwrap_err();
+
+        match &err.kind {
+            ErrorKind::Http {
+                status: 502,
+                body,
+                omitted_bytes,
+            } => {
+                assert_eq!(*body, "a".repeat(2047));
+                assert_eq!(*omitted_bytes, 200);
+            }
+            other => panic!("expected Http, got {other:?}"),
+        }
+        assert!(
+            err.to_string()
+                .ends_with("a (the body is cut here; 200 more bytes are not shown)"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_http_error_with_an_empty_body_says_so() {
+        let (client, _) = plain_client(504, "");
+        let err = client.describe_metadata().await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Metadata API returned HTTP status 504 with an empty body"
+        );
     }
 
     #[tokio::test]
