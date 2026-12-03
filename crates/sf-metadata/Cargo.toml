@@ -28,17 +28,15 @@ thiserror.workspace = true
 base64.workspace = true
 # The Metadata API's message types: `metadata_api` (which enables `packaging`, the `Package` of
 # a retrieve request) and `deploy` (`DeployOptions`). No metadata component type is enabled
-# here. Needs busbar-sf-types 0.0.2. LOCAL ONLY: `path` points at the unreleased clone of
-# busbar-sf-types and is removed once 0.0.2 is published.
-busbar-sf-types = { version = "0.0.2", path = "../../../sf-types-review/crates/sf-types", default-features = false, features = ["deploy", "metadata_api"] }
+# here.
+busbar-sf-types = { workspace = true, features = ["deploy", "metadata_api"] }
 zip = { workspace = true, optional = true }
 # `overlapped-lists` reads a component whose list items have other elements between them.
 quick-xml = { workspace = true, features = ["serialize", "overlapped-lists"] }
 
 [dev-dependencies]
-# The component types the tests and doc examples send and read. LOCAL ONLY
-# `path`, as above.
-busbar-sf-types = { version = "0.0.2", path = "../../../sf-types-review/crates/sf-types", features = ["apex", "custommetadata", "fleetmanagement", "integration", "layouts", "objects", "reports", "settings", "useraccess"] }
+# The component types the tests and doc examples send and read.
+busbar-sf-types = { workspace = true, features = ["common", "apex", "custommetadata", "fleetmanagement", "integration", "layouts", "objects", "reports", "settings", "useraccess"] }
 wiremock.workspace = true
 tower.workspace = true
 http.workspace = true
