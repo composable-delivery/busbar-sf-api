@@ -6,6 +6,7 @@ use busbar_sf_metadata::{
     DeployOptions, DeployStatus, ListMetadataQuery, MetadataClient, API_VERSION,
 };
 use busbar_sf_types::metadata::custommetadata::CustomLabel;
+use busbar_sf_types::metadata::integration::RemoteSiteSetting;
 use std::io::Write;
 use std::time::Duration;
 
@@ -30,6 +31,32 @@ fn label(name: &str, value: &str) -> CustomLabel {
         value: value.to_string(),
         ..CustomLabel::default()
     }
+}
+
+/// Deletes the custom labels named `names` with `deleteMetadata` and asserts that the org
+/// deleted each one.
+async fn delete_labels(client: &MetadataClient, names: &[&str]) {
+    let results = client
+        .delete_metadata("CustomLabel", names)
+        .await
+        .expect("delete_metadata should succeed");
+    assert_eq!(results.len(), names.len());
+    for result in &results {
+        assert!(
+            result.success,
+            "delete of {} should succeed: {:?}",
+            result.full_name, result.errors
+        );
+    }
+}
+
+/// Asserts that the org holds no custom label named `name`.
+async fn assert_label_is_absent(client: &MetadataClient, name: &str) {
+    let read: Vec<Option<CustomLabel>> = client
+        .read_metadata(&[name])
+        .await
+        .expect("read_metadata should succeed");
+    assert_eq!(read, [None], "the org should hold no label named {name}");
 }
 
 // ============================================================================
@@ -315,19 +342,35 @@ async fn test_metadata_crud_custom_label_lifecycle() {
         update_results[0].errors
     );
 
-    // Delete — deleteMetadata()'s cross-reference check for CustomLabel is
-    // unreliable regardless of how long you wait after create (observed:
-    // still failing 2.5+ minutes and 15 retries after a confirmed-successful
-    // create in CI — not a propagation-lag window, a real platform gap; see
-    // https://github.com/forcedotcom/cli/issues/1977 and #2118 for the same
-    // class of CustomLabel-deletion problem reported against sfdx). Salesforce's
-    // documented workaround for types deleteMetadata() doesn't reliably
-    // handle is a destructiveChanges deploy instead, which this uses.
-    delete_custom_label_via_deploy(&client, &label_name).await;
+    // Delete
+    delete_labels(&client, &[&label_name]).await;
+    assert_label_is_absent(&client, &label_name).await;
 }
 
-/// Delete a CustomLabel via a destructiveChangesPost.xml deploy rather than
-/// `deleteMetadata()` — see the comment at its call site for why.
+#[tokio::test]
+async fn test_metadata_destructive_change_deletes_a_custom_label() {
+    let creds = get_credentials().await;
+    let client = MetadataClient::new(&creds).expect("Failed to create Metadata client");
+
+    let label_name = format!("BusbarDestr_{}", jiff::Timestamp::now().as_millisecond());
+
+    let create_results = client
+        .create_metadata(&[label(&label_name, "Deleted by a deployment")])
+        .await
+        .expect("create_metadata should succeed");
+    assert_eq!(create_results.len(), 1);
+    assert!(
+        create_results[0].success,
+        "Create should succeed: {:?}",
+        create_results[0].errors
+    );
+
+    delete_custom_label_via_deploy(&client, &label_name).await;
+    assert_label_is_absent(&client, &label_name).await;
+}
+
+/// Deletes the custom label named `label_name` with a deployment whose
+/// `destructiveChangesPost.xml` names it.
 async fn delete_custom_label_via_deploy(client: &MetadataClient, label_name: &str) {
     let mut buf = Vec::new();
     {
@@ -414,21 +457,11 @@ async fn test_metadata_upsert_custom_label() {
     );
 
     // Cleanup
-    let _ = client.delete_metadata("CustomLabel", &[&label_name]).await;
+    delete_labels(&client, &[&label_name]).await;
 }
 
-// deleteMetadata()'s CustomLabel cross-reference lookup is unreliable (see
-// delete_custom_label_via_deploy's doc comment above) and renameMetadata()
-// hits the exact same "no CustomLabel named X found" cross-reference check
-// internally — observed failing 100% of the time across multiple CI runs
-// even after a 45s/15-attempt retry budget, right after a create() that
-// read_metadata()/update_metadata() can already see. Unlike delete, there's
-// no destructiveChanges-deploy-style workaround for rename — it's CRUD-only.
-// Ignored until Salesforce's platform behavior here changes; re-enable by
-// removing this attribute if a retest shows it passing.
 #[tokio::test]
-#[ignore = "renameMetadata's CustomLabel cross-reference check is unreliable on the current scratch org; see comment above"]
-async fn test_metadata_rename_custom_label() {
+async fn test_metadata_rename_remote_site_setting() {
     let creds = get_credentials().await;
     let client = MetadataClient::new(&creds).expect("Failed to create Metadata client");
 
@@ -436,15 +469,28 @@ async fn test_metadata_rename_custom_label() {
     let old_name = format!("BusbarRenOld_{}", ts);
     let new_name = format!("BusbarRenNew_{}", ts);
 
-    // Create
-    let _ = client
-        .create_metadata(&[label(&old_name, "Rename test")])
+    // Create. The component is a remote site setting because the org renames one. For a
+    // custom label the org answers `success` and leaves the label under its old name.
+    let site = RemoteSiteSetting {
+        full_name: Some(old_name.clone()),
+        is_active: true,
+        url: "https://rename.example.com".to_string(),
+        ..RemoteSiteSetting::default()
+    };
+    let create_results = client
+        .create_metadata(&[site])
         .await
         .expect("create should succeed");
+    assert_eq!(create_results.len(), 1);
+    assert!(
+        create_results[0].success,
+        "Create should succeed: {:?}",
+        create_results[0].errors
+    );
 
     // Rename
     let rename_result = client
-        .rename_metadata("CustomLabel", &old_name, &new_name)
+        .rename_metadata("RemoteSiteSetting", &old_name, &new_name)
         .await
         .expect("rename_metadata should succeed");
 
@@ -454,8 +500,28 @@ async fn test_metadata_rename_custom_label() {
         rename_result.errors
     );
 
+    // The org holds the component under the new name only.
+    let read: Vec<Option<RemoteSiteSetting>> = client
+        .read_metadata(&[&old_name, &new_name])
+        .await
+        .expect("read_metadata should succeed");
+    let names: Vec<Option<&str>> = read
+        .iter()
+        .map(|site| site.as_ref().and_then(|site| site.full_name.as_deref()))
+        .collect();
+    assert_eq!(names, [None, Some(new_name.as_str())]);
+
     // Cleanup
-    let _ = client.delete_metadata("CustomLabel", &[&new_name]).await;
+    let delete_results = client
+        .delete_metadata("RemoteSiteSetting", &[&new_name])
+        .await
+        .expect("delete_metadata should succeed");
+    assert_eq!(delete_results.len(), 1);
+    assert!(
+        delete_results[0].success,
+        "Delete should succeed: {:?}",
+        delete_results[0].errors
+    );
 }
 
 #[tokio::test]
@@ -485,7 +551,7 @@ async fn test_metadata_create_multiple_labels() {
 
     // Cleanup
     let name_refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
-    let _ = client.delete_metadata("CustomLabel", &name_refs).await;
+    delete_labels(&client, &name_refs).await;
 }
 
 #[tokio::test]
@@ -515,8 +581,8 @@ async fn test_metadata_read_nonexistent() {
         .await
         .expect("read_metadata should not error for nonexistent");
 
-    // The reply has one item for the name asked for, whether or not the org holds it.
-    assert_eq!(result.len(), 1);
+    // The reply has one item for the name asked for, and none for a name the org does not hold.
+    assert_eq!(result, [None]);
 }
 
 #[tokio::test]
@@ -530,7 +596,15 @@ async fn test_metadata_delete_nonexistent() {
         .expect("delete_metadata should not panic");
 
     assert_eq!(result.len(), 1);
-    // SF may return success=false for nonexistent, that's fine
+    assert!(
+        !result[0].success,
+        "the org should refuse to delete a label it does not hold"
+    );
+    assert!(
+        !result[0].errors.is_empty(),
+        "the refusal should say why: {:?}",
+        result[0]
+    );
 }
 
 #[tokio::test]
@@ -553,5 +627,5 @@ async fn test_metadata_create_with_xml_escaping() {
     );
 
     // Cleanup
-    let _ = client.delete_metadata("CustomLabel", &[&label_name]).await;
+    delete_labels(&client, &[&label_name]).await;
 }
