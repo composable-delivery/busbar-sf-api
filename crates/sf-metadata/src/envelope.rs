@@ -10,8 +10,9 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use quick_xml::events::{BytesDecl, BytesText, Event};
-use quick_xml::Writer;
+use quick_xml::events::{BytesDecl, BytesStart, BytesText, Event};
+use quick_xml::name::{Namespace, ResolveResult};
+use quick_xml::{NsReader, Writer};
 use serde::de::{DeserializeOwned, Error as _, IgnoredAny, MapAccess, Visitor};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -33,8 +34,11 @@ const XSI_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema-instance";
 /// uses.
 const XSD_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema";
 
-/// The local name of the element a reply holds in place of a result when the org refuses the
-/// call.
+/// The local name, in [`SOAP_NAMESPACE`], of the element that holds what a message carries.
+const BODY_ELEMENT: &str = "Body";
+
+/// The local name, in [`SOAP_NAMESPACE`], of the element a reply's body holds in place of a
+/// result when the org refuses the call.
 const FAULT_ELEMENT: &str = "Fault";
 
 /// A Metadata API call: the value serializes as the content of the operation's element, and
@@ -108,14 +112,58 @@ pub(crate) fn request<O: Operation>(operation: &O) -> Result<String> {
 /// # Errors
 ///
 /// Returns an error of the kind [`ErrorKind::Parse`](crate::ErrorKind::Parse) when `xml` is
-/// not a SOAP envelope whose body holds one element, either a fault or the operation's
-/// `Response` element with content valid for [`Operation::Reply`].
+/// not a SOAP envelope whose body holds either a SOAP fault, as [`body_holds_fault`] finds
+/// it, or one element, the operation's `Response` element with content valid for
+/// [`Operation::Reply`].
 pub(crate) fn reply<O: Operation>(xml: &str) -> Result<Reply<O::Reply>> {
-    let envelope: ReplyEnvelope<O> = quick_xml::de::from_str(xml).map_err(Error::parse)?;
-    Ok(match envelope.body.0 {
-        Reply::Fault(fault) => Reply::Fault(fault.redacted()),
-        response @ Reply::Response(_) => response,
-    })
+    if body_holds_fault(xml)? {
+        let envelope: FaultEnvelope = quick_xml::de::from_str(xml).map_err(Error::parse)?;
+        Ok(Reply::Fault(envelope.body.fault.redacted()))
+    } else {
+        let envelope: ResponseEnvelope<O> = quick_xml::de::from_str(xml).map_err(Error::parse)?;
+        Ok(Reply::Response(envelope.body.0))
+    }
+}
+
+/// Returns whether the first element of the SOAP body of `xml` is a SOAP fault: an element
+/// with the local name `Fault` in [`SOAP_NAMESPACE`], whatever prefix the reply binds to that
+/// namespace.
+///
+/// An element named `Fault` in another namespace, or in none, is not a fault. The body is
+/// the `Body` element in [`SOAP_NAMESPACE`] that is a child of the root element. The names
+/// are resolved by the XML reader, which stops at the body's first element. A text without
+/// such a body holds no fault.
+///
+/// # Errors
+///
+/// Returns an error of the kind [`ErrorKind::Parse`](crate::ErrorKind::Parse) when the
+/// reader refuses the text before it reaches that element.
+fn body_holds_fault(xml: &str) -> Result<bool> {
+    let is_soap = |namespace: &ResolveResult<'_>, element: &BytesStart<'_>, name: &str| {
+        *namespace == ResolveResult::Bound(Namespace(SOAP_NAMESPACE))
+            && element.local_name().as_ref() == name
+    };
+
+    let mut reader = NsReader::from_str(xml);
+    // How many elements are open, and whether the open child of the root is the SOAP body.
+    let mut depth = 0_usize;
+    let mut in_body = false;
+    loop {
+        match reader.read_resolved_event().map_err(Error::parse)? {
+            (namespace, Event::Start(element) | Event::Empty(element)) if depth == 2 && in_body => {
+                return Ok(is_soap(&namespace, &element, FAULT_ELEMENT));
+            }
+            (namespace, Event::Start(element)) => {
+                if depth == 1 {
+                    in_body = is_soap(&namespace, &element, BODY_ELEMENT);
+                }
+                depth += 1;
+            }
+            (_, Event::End(_)) => depth = depth.saturating_sub(1),
+            (_, Event::Eof) => return Ok(false),
+            _ => {}
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -148,29 +196,40 @@ impl<O: Operation> Serialize for RequestBody<'_, O> {
     }
 }
 
+/// The envelope of a reply whose body holds a SOAP fault.
 #[derive(Deserialize)]
-#[serde(bound = "")]
-struct ReplyEnvelope<O: Operation> {
+struct FaultEnvelope {
     #[serde(rename = "Body")]
-    body: ReplyBody<O>,
+    body: FaultBody,
 }
 
-/// The `Body` of a reply: one element, a fault or the operation's `Response`.
-struct ReplyBody<O: Operation>(Reply<O::Reply>);
+/// The `Body` of a reply that holds a SOAP fault.
+#[derive(Deserialize)]
+struct FaultBody {
+    #[serde(rename = "Fault")]
+    fault: SoapFault,
+}
 
-impl<'de, O: Operation> Deserialize<'de> for ReplyBody<O> {
+/// The envelope of a reply whose body holds no SOAP fault.
+#[derive(Deserialize)]
+#[serde(bound = "")]
+struct ResponseEnvelope<O: Operation> {
+    #[serde(rename = "Body")]
+    body: ResponseBody<O>,
+}
+
+/// The `Body` of a reply that holds no SOAP fault: one element, the operation's `Response`.
+struct ResponseBody<O: Operation>(O::Reply);
+
+impl<'de, O: Operation> Deserialize<'de> for ResponseBody<O> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         struct BodyVisitor<O>(PhantomData<fn() -> O>);
 
         impl<'de, O: Operation> Visitor<'de> for BodyVisitor<O> {
-            type Value = ReplyBody<O>;
+            type Value = ResponseBody<O>;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(
-                    formatter,
-                    "a SOAP body that holds a Fault or a {}Response",
-                    O::NAME
-                )
+                write!(formatter, "a SOAP body that holds a {}Response", O::NAME)
             }
 
             fn visit_map<A: MapAccess<'de>>(
@@ -180,22 +239,19 @@ impl<'de, O: Operation> Deserialize<'de> for ReplyBody<O> {
                 let Some(element) = map.next_key::<String>()? else {
                     return Err(A::Error::custom("the SOAP body is empty"));
                 };
-                let content = if element == FAULT_ELEMENT {
-                    Reply::Fault(map.next_value()?)
-                } else if element.strip_suffix("Response") == Some(O::NAME) {
-                    Reply::Response(map.next_value()?)
-                } else {
+                if element.strip_suffix("Response") != Some(O::NAME) {
                     return Err(A::Error::custom(format_args!(
                         "the SOAP body holds the element {element}, not {}Response",
                         O::NAME
                     )));
-                };
+                }
+                let response = map.next_value()?;
                 if map.next_key::<IgnoredAny>()?.is_some() {
                     return Err(A::Error::custom(
                         "the SOAP body holds more than one element",
                     ));
                 }
-                Ok(ReplyBody(content))
+                Ok(ResponseBody(response))
             }
         }
 
@@ -259,6 +315,67 @@ mod tests {
                 assert_eq!(fault.fault_string, "bad [REDACTED]");
             }
             Reply::Response(response) => panic!("{response:?}"),
+        }
+    }
+
+    #[test]
+    fn a_fault_is_read_under_any_prefix_bound_to_the_soap_namespace() {
+        let reply = reply_of(
+            r#"<s:Fault xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><faultcode>sf:X</faultcode><faultstring>refused</faultstring></s:Fault>"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(&reply, Reply::Fault(fault) if fault.fault_code == "sf:X"),
+            "{reply:?}"
+        );
+
+        let reply = reply_of(
+            r#"<Fault xmlns="http://schemas.xmlsoap.org/soap/envelope/"><faultcode xmlns="">sf:X</faultcode><faultstring xmlns="">refused</faultstring></Fault>"#,
+        )
+        .unwrap();
+        assert!(matches!(reply, Reply::Fault(_)), "{reply:?}");
+    }
+
+    #[test]
+    fn an_element_named_fault_in_another_namespace_is_not_a_fault() {
+        // In the Metadata API's namespace, which is the default namespace of the envelope,
+        // in a namespace of its own, and under a prefix bound to another namespace.
+        for body in [
+            "<Fault><faultcode>sf:X</faultcode><faultstring>refused</faultstring></Fault>",
+            r#"<Fault xmlns="urn:example:other"><faultcode>sf:X</faultcode><faultstring>refused</faultstring></Fault>"#,
+            r#"<soapenv:Fault xmlns:soapenv="urn:example:other"><faultcode>sf:X</faultcode><faultstring>refused</faultstring></soapenv:Fault>"#,
+        ] {
+            let error = reply_of(body).unwrap_err();
+            assert!(
+                error.to_string().contains(
+                    "the SOAP body holds the element Fault, not checkDeployStatusResponse"
+                ),
+                "{body}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_element_named_fault_inside_a_response_is_not_a_fault() {
+        #[derive(Debug, Deserialize)]
+        struct Nested {
+            #[serde(rename = "Fault")]
+            fault: String,
+        }
+        #[derive(Serialize)]
+        struct Describe;
+        impl Operation for Describe {
+            const NAME: &'static str = "describe";
+            type Reply = Single<Nested>;
+        }
+
+        let reply = reply::<Describe>(
+            r#"<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Header><soapenv:Fault/></soapenv:Header><soapenv:Body><describeResponse><result><soapenv:Fault>inner</soapenv:Fault></result></describeResponse></soapenv:Body></soapenv:Envelope>"#,
+        )
+        .unwrap();
+        match reply {
+            Reply::Response(response) => assert_eq!(response.result.fault, "inner"),
+            Reply::Fault(fault) => panic!("{fault}"),
         }
     }
 

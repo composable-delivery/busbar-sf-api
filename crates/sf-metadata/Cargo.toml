@@ -25,7 +25,6 @@ busbar-sf-auth.workspace = true
 tokio.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-tracing.workspace = true
 base64.workspace = true
 # The Metadata API's message types: `metadata_api` (which enables `packaging`, the `Package` of
 # a retrieve request) and `deploy` (`DeployOptions`). No metadata component type is enabled

@@ -87,6 +87,10 @@ impl<S: Serializer> Serializer for AttributeSerializer<'_, S> {
         Ok(map)
     }
 
+    fn is_human_readable(&self) -> bool {
+        self.inner.is_human_readable()
+    }
+
     fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<S::Ok, S::Error> {
         value.serialize(self)
     }
