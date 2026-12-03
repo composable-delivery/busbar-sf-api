@@ -1,0 +1,11 @@
+{
+  "defaultLanguage": "en_US",
+  "knowledgeEnabled": true,
+  "languages": [
+    {
+      "active": true,
+      "assigneeId": null,
+      "name": "en_US"
+    }
+  ]
+}

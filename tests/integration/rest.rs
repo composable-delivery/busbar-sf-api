@@ -1561,26 +1561,62 @@ async fn test_data_category_groups() {
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    // The support/dataCategoryGroups endpoint requires Knowledge to be fully
-    // configured with data category user visibility. In scratch orgs without
-    // this config, the endpoint returns NOT_FOUND.
-    let result = client.data_category_groups(None).await;
-    match result {
-        Ok(groups) => {
-            // If the endpoint works, verify response is valid
-            assert!(
-                !groups.category_groups.is_empty(),
-                "Should have data category groups when endpoint is available"
-            );
-        }
-        Err(e) => {
-            let err_str = e.to_string();
-            assert!(
-                err_str.contains("NOT_FOUND"),
-                "Expected NOT_FOUND when Knowledge data categories not configured, got: {err_str}"
-            );
-        }
-    }
+    let groups = client
+        .data_category_groups(true)
+        .await
+        .expect("data_category_groups should succeed");
+    let group = groups
+        .category_groups
+        .iter()
+        .find(|g| g.name == "BusbarIntTest_Categories")
+        .expect(
+            "The org should have the data category group BusbarIntTest_Categories. \
+             Run: cargo run --bin setup-scratch-org",
+        );
+    assert!(
+        group
+            .top_categories
+            .iter()
+            .any(|c| c.name == "TestCategory"),
+        "The group BusbarIntTest_Categories should have the top category TestCategory. \
+         Run: cargo run --bin setup-scratch-org"
+    );
+}
+
+#[tokio::test]
+async fn test_data_category() {
+    let creds = get_credentials().await;
+    let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create REST client");
+
+    let category = client
+        .data_category("BusbarIntTest_Categories", "TestCategory")
+        .await
+        .expect(
+            "data_category should read TestCategory of BusbarIntTest_Categories. \
+             Run: cargo run --bin setup-scratch-org",
+        );
+    assert_eq!(category.name, "TestCategory");
+    assert_eq!(category.label, "Test Category");
+}
+
+#[tokio::test]
+async fn test_knowledge_articles() {
+    let creds = get_credentials().await;
+    let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create REST client");
+
+    let page = client
+        .knowledge_articles("en-US", None, None)
+        .await
+        .expect("knowledge_articles should succeed");
+    assert!(
+        page.articles
+            .iter()
+            .any(|a| a.url_name == "busbar-integration-test-article"),
+        "The published article busbar-integration-test-article should be listed. \
+         Run: cargo run --bin setup-scratch-org"
+    );
 }
 
 // ============================================================================

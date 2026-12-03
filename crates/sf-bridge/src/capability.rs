@@ -391,9 +391,9 @@ fn create_operation_definitions() -> Vec<OperationDef> {
             RiskClassification::ReadOnly,
         ),
         op(
-            "data_categories",
-            host_fn_names::DATA_CATEGORIES,
-            "List data categories",
+            "data_category",
+            host_fn_names::DATA_CATEGORY,
+            "Get one data category",
             RiskClassification::ReadOnly,
         ),
         // REST API: Standalone

@@ -1121,6 +1121,8 @@ pub struct DescribeNamedLayoutRequest {
 /// Request for knowledge articles.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KnowledgeArticlesRequest {
+    /// Sent as the `Accept-Language` header, for example `en-US`.
+    pub language: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1130,16 +1132,15 @@ pub struct KnowledgeArticlesRequest {
 /// Request for data category groups.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DataCategoryGroupsRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sobject: Option<String>,
+    /// Whether each top category omits its child categories.
+    pub top_categories_only: bool,
 }
 
-/// Request for data categories.
+/// Request for one data category of a group.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DataCategoriesRequest {
+pub struct DataCategoryRequest {
     pub group: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sobject: Option<String>,
+    pub category: String,
 }
 
 /// Request for app menu.
@@ -1346,7 +1347,7 @@ pub mod host_fn_names {
     pub const KNOWLEDGE_SETTINGS: &str = "sf_knowledge_settings";
     pub const KNOWLEDGE_ARTICLES: &str = "sf_knowledge_articles";
     pub const DATA_CATEGORY_GROUPS: &str = "sf_data_category_groups";
-    pub const DATA_CATEGORIES: &str = "sf_data_categories";
+    pub const DATA_CATEGORY: &str = "sf_data_category";
 
     // REST API: Standalone
     pub const TABS: &str = "sf_tabs";
@@ -2510,7 +2511,7 @@ mod tests {
             KNOWLEDGE_SETTINGS,
             KNOWLEDGE_ARTICLES,
             DATA_CATEGORY_GROUPS,
-            DATA_CATEGORIES,
+            DATA_CATEGORY,
             TABS,
             THEME,
             APP_MENU,
@@ -2621,7 +2622,7 @@ mod tests {
             KNOWLEDGE_SETTINGS,
             KNOWLEDGE_ARTICLES,
             DATA_CATEGORY_GROUPS,
-            DATA_CATEGORIES,
+            DATA_CATEGORY,
             TABS,
             THEME,
             APP_MENU,

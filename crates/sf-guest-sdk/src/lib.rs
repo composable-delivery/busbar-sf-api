@@ -152,7 +152,7 @@ extern "ExtismHost" {
     fn sf_knowledge_settings(input: Vec<u8>) -> Vec<u8>;
     fn sf_knowledge_articles(input: Vec<u8>) -> Vec<u8>;
     fn sf_data_category_groups(input: Vec<u8>) -> Vec<u8>;
-    fn sf_data_categories(input: Vec<u8>) -> Vec<u8>;
+    fn sf_data_category(input: Vec<u8>) -> Vec<u8>;
 
     // Priority 2: Standalone
     fn sf_tabs(input: Vec<u8>) -> Vec<u8>;
@@ -967,22 +967,30 @@ pub fn knowledge_settings() -> Result<serde_json::Value, Error> {
     call_host_fn_no_input(|input| unsafe { sf_knowledge_settings(input) })
 }
 
-pub fn knowledge_articles(query: Option<String>, channel: Option<String>) -> Result<serde_json::Value, Error> {
-    let request = KnowledgeArticlesRequest { query, channel };
+pub fn knowledge_articles(
+    language: &str,
+    query: Option<String>,
+    channel: Option<String>,
+) -> Result<serde_json::Value, Error> {
+    let request = KnowledgeArticlesRequest {
+        language: language.to_string(),
+        query,
+        channel,
+    };
     call_host_fn(|input| unsafe { sf_knowledge_articles(input) }, &request)
 }
 
-pub fn data_category_groups(sobject: Option<String>) -> Result<serde_json::Value, Error> {
-    let request = DataCategoryGroupsRequest { sobject };
+pub fn data_category_groups(top_categories_only: bool) -> Result<serde_json::Value, Error> {
+    let request = DataCategoryGroupsRequest { top_categories_only };
     call_host_fn(|input| unsafe { sf_data_category_groups(input) }, &request)
 }
 
-pub fn data_categories(group: &str, sobject: Option<String>) -> Result<serde_json::Value, Error> {
-    let request = DataCategoriesRequest {
+pub fn data_category(group: &str, category: &str) -> Result<serde_json::Value, Error> {
+    let request = DataCategoryRequest {
         group: group.to_string(),
-        sobject,
+        category: category.to_string(),
     };
-    call_host_fn(|input| unsafe { sf_data_categories(input) }, &request)
+    call_host_fn(|input| unsafe { sf_data_category(input) }, &request)
 }
 
 // =============================================================================

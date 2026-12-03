@@ -4,9 +4,19 @@ use busbar_sf_client::security::soql;
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::knowledge::{
-    DataCategoriesResponse, DataCategoryGroupsResponse, KnowledgeArticlesResponse,
-    KnowledgeSettings,
+    DataCategory, DataCategoryGroupsResponse, KnowledgeArticlesResponse, KnowledgeSettings,
 };
+
+/// The only SObject the org accepts for the `sObjectName` parameter of the
+/// data category resources.
+const DATA_CATEGORY_SOBJECT: &str = "KnowledgeArticleVersion";
+
+fn invalid_name(error_code: &str, message: &str) -> Error {
+    Error::new(ErrorKind::Salesforce {
+        error_code: error_code.to_string(),
+        message: message.to_string(),
+    })
+}
 
 impl super::SalesforceRestClient {
     /// Get knowledge management settings.
@@ -19,220 +29,195 @@ impl super::SalesforceRestClient {
     }
 
     /// List knowledge articles, optionally filtering by query string and channel.
+    ///
+    /// `language` is sent as the `Accept-Language` header, which the resource
+    /// requires (for example `en-US`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the org's error when the request is refused.
     #[instrument(skip(self))]
     pub async fn knowledge_articles(
         &self,
+        language: &str,
         query: Option<&str>,
         channel: Option<&str>,
     ) -> Result<KnowledgeArticlesResponse> {
-        let mut path = "support/knowledgeArticles".to_string();
-        let mut params = Vec::new();
+        let url = self.client.rest_url("support/knowledgeArticles");
+        let mut request = self
+            .client
+            .get(&url)
+            .header("Accept", "application/json")
+            .header("Accept-Language", language);
         if let Some(q) = query {
-            params.push(format!("q={}", urlencoding::encode(q)));
+            request = request.query("q", q);
         }
         if let Some(ch) = channel {
-            params.push(format!("channel={}", urlencoding::encode(ch)));
+            request = request.query("channel", ch);
         }
-        if !params.is_empty() {
-            path.push('?');
-            path.push_str(&params.join("&"));
-        }
-        self.client.rest_get(&path).await.map_err(Into::into)
+        let response = self.client.execute(request).await?;
+        response.json().await.map_err(Into::into)
     }
 
-    /// Get data category groups, optionally filtered by SObject type.
+    /// Get the data category groups used by Knowledge articles.
+    ///
+    /// With `top_categories_only` true, each top category's `child_categories`
+    /// is `None`; with false it holds the child categories.
+    ///
+    /// # Errors
+    ///
+    /// Returns the org's error when the request is refused.
     #[instrument(skip(self))]
     pub async fn data_category_groups(
         &self,
-        sobject: Option<&str>,
+        top_categories_only: bool,
     ) -> Result<DataCategoryGroupsResponse> {
-        if let Some(s) = sobject {
-            if !soql::is_safe_sobject_name(s) {
-                return Err(Error::new(ErrorKind::Salesforce {
-                    error_code: "INVALID_SOBJECT".to_string(),
-                    message: "Invalid SObject name".to_string(),
-                }));
-            }
-        }
-        let path = match sobject {
-            Some(s) => format!("support/dataCategoryGroups?sObjectType={}", s),
-            None => "support/dataCategoryGroups".to_string(),
-        };
-        self.client.rest_get(&path).await.map_err(Into::into)
+        let url = self.client.rest_url("support/dataCategoryGroups");
+        let request = self
+            .client
+            .get(&url)
+            .header("Accept", "application/json")
+            .query("sObjectName", DATA_CATEGORY_SOBJECT)
+            .query("topCategoriesOnly", top_categories_only.to_string());
+        let response = self.client.execute(request).await?;
+        response.json().await.map_err(Into::into)
     }
 
-    /// Get data categories within a group, optionally filtered by SObject type.
+    /// Get one data category of a group, with its child categories.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `group` or `category` is not a safe name, or the
+    /// org's error when the request is refused.
     #[instrument(skip(self))]
-    pub async fn data_categories(
-        &self,
-        group: &str,
-        sobject: Option<&str>,
-    ) -> Result<DataCategoriesResponse> {
+    pub async fn data_category(&self, group: &str, category: &str) -> Result<DataCategory> {
         if !soql::is_safe_field_name(group) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_GROUP".to_string(),
-                message: "Invalid data category group name".to_string(),
-            }));
+            return Err(invalid_name(
+                "INVALID_GROUP",
+                "Invalid data category group name",
+            ));
         }
-        if let Some(s) = sobject {
-            if !soql::is_safe_sobject_name(s) {
-                return Err(Error::new(ErrorKind::Salesforce {
-                    error_code: "INVALID_SOBJECT".to_string(),
-                    message: "Invalid SObject name".to_string(),
-                }));
-            }
+        if !soql::is_safe_field_name(category) {
+            return Err(invalid_name(
+                "INVALID_CATEGORY",
+                "Invalid data category name",
+            ));
         }
-        let path = match sobject {
-            Some(s) => format!(
-                "support/dataCategoryGroups/{}/dataCategories?sObjectType={}",
-                group, s
-            ),
-            None => format!("support/dataCategoryGroups/{}/dataCategories", group),
-        };
-        self.client.rest_get(&path).await.map_err(Into::into)
+        let url = self.client.rest_url(&format!(
+            "support/dataCategoryGroups/{group}/dataCategories/{category}"
+        ));
+        let request = self
+            .client
+            .get(&url)
+            .header("Accept", "application/json")
+            .query("sObjectName", DATA_CATEGORY_SOBJECT);
+        let response = self.client.execute(request).await?;
+        response.json().await.map_err(Into::into)
     }
 }
 
 #[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::super::SalesforceRestClient;
+    use wiremock::matchers::{header, method, path_regex, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    #[tokio::test]
-    async fn test_data_category_groups_invalid_sobject() {
-        let client = SalesforceRestClient::new("https://test.salesforce.com", "token").unwrap();
-        let result = client.data_category_groups(Some("Bad'; DROP--")).await;
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("INVALID_SOBJECT"));
+    fn fixture_response(body: &str) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_raw(body.to_string(), "application/json")
     }
 
     #[tokio::test]
-    async fn test_data_categories_invalid_group() {
+    async fn data_category_rejects_unsafe_group() {
         let client = SalesforceRestClient::new("https://test.salesforce.com", "token").unwrap();
-        let result = client.data_categories("Bad'; DROP--", None).await;
-        assert!(result.is_err());
+        let result = client.data_category("Bad'; DROP--", "Category").await;
         assert!(result.unwrap_err().to_string().contains("INVALID_GROUP"));
     }
 
     #[tokio::test]
-    async fn test_knowledge_settings_wiremock() {
-        use wiremock::matchers::{method, path_regex};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+    async fn data_category_rejects_unsafe_category() {
+        let client = SalesforceRestClient::new("https://test.salesforce.com", "token").unwrap();
+        let result = client.data_category("Group", "Bad'; DROP--").await;
+        assert!(result.unwrap_err().to_string().contains("INVALID_CATEGORY"));
+    }
 
-        let mock_server = MockServer::start().await;
-
-        let body = serde_json::json!({
-            "defaultLanguage": "en_US",
-            "knowledgeEnabled": true,
-            "languages": []
-        });
-
+    #[tokio::test]
+    async fn knowledge_settings_sends_get() {
+        let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path_regex(".*/knowledgeManagement/settings$"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&body))
-            .mount(&mock_server)
+            .respond_with(fixture_response(include_str!(
+                "../../tests/fixtures/knowledge-settings.json"
+            )))
+            .mount(&server)
             .await;
 
-        let client = SalesforceRestClient::new(mock_server.uri(), "test-token").unwrap();
-        let result = client
-            .knowledge_settings()
-            .await
-            .expect("knowledge_settings should succeed");
-        assert!(result.knowledge_enabled);
+        let client = SalesforceRestClient::new(server.uri(), "test-token").unwrap();
+        let settings = client.knowledge_settings().await.unwrap();
+        assert!(settings.knowledge_enabled);
     }
 
     #[tokio::test]
-    async fn test_knowledge_articles_wiremock() {
-        use wiremock::matchers::{method, path_regex};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let mock_server = MockServer::start().await;
-
-        let body = serde_json::json!({
-            "articles": [{
-                "id": "kA0xx0000000001",
-                "articleNumber": "000001",
-                "title": "Test Article",
-                "urlName": "test-article",
-                "summary": "A test article"
-            }],
-            "currentPageUrl": null,
-            "nextPageUrl": null,
-            "pageNumber": 1
-        });
-
+    async fn knowledge_articles_sends_language_header_and_query() {
+        let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path_regex(".*/support/knowledgeArticles.*"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&body))
-            .mount(&mock_server)
+            .and(path_regex(".*/support/knowledgeArticles$"))
+            .and(header("Accept-Language", "en-US"))
+            .and(query_param("q", "test"))
+            .and(query_param("channel", "App"))
+            .respond_with(fixture_response(include_str!(
+                "../../tests/fixtures/knowledge-articles-query.json"
+            )))
+            .expect(1)
+            .mount(&server)
             .await;
 
-        let client = SalesforceRestClient::new(mock_server.uri(), "test-token").unwrap();
-        let result = client
-            .knowledge_articles(Some("test"), None)
+        let client = SalesforceRestClient::new(server.uri(), "test-token").unwrap();
+        let page = client
+            .knowledge_articles("en-US", Some("test"), Some("App"))
             .await
-            .expect("knowledge_articles should succeed");
-        assert_eq!(result.articles.len(), 1);
+            .unwrap();
+        assert!(page.articles.is_empty());
     }
 
     #[tokio::test]
-    async fn test_data_category_groups_wiremock() {
-        use wiremock::matchers::{method, path_regex};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let mock_server = MockServer::start().await;
-
-        let body = serde_json::json!({
-            "categoryGroups": [{
-                "name": "Products",
-                "label": "Products",
-                "objectUsage": null,
-                "topCategoriesUrl": null
-            }]
-        });
-
+    async fn data_category_groups_sends_sobject_name_and_top_only() {
+        let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path_regex(".*/support/dataCategoryGroups$"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&body))
-            .mount(&mock_server)
+            .and(query_param("sObjectName", "KnowledgeArticleVersion"))
+            .and(query_param("topCategoriesOnly", "false"))
+            .respond_with(fixture_response(include_str!(
+                "../../tests/fixtures/data-category-groups-top-only-false.json"
+            )))
+            .expect(1)
+            .mount(&server)
             .await;
 
-        let client = SalesforceRestClient::new(mock_server.uri(), "test-token").unwrap();
-        let result = client
-            .data_category_groups(None)
-            .await
-            .expect("data_category_groups should succeed");
-        assert_eq!(result.category_groups.len(), 1);
+        let client = SalesforceRestClient::new(server.uri(), "test-token").unwrap();
+        let groups = client.data_category_groups(false).await.unwrap();
+        assert_eq!(groups.category_groups[0].name, "BusbarIntTest_Categories");
     }
 
     #[tokio::test]
-    async fn test_data_categories_wiremock() {
-        use wiremock::matchers::{method, path_regex};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let mock_server = MockServer::start().await;
-
-        let body = serde_json::json!({
-            "categories": [{
-                "name": "Software",
-                "label": "Software",
-                "url": null,
-                "childCategories": []
-            }]
-        });
-
+    async fn data_category_requests_one_category() {
+        let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path_regex(
-                ".*/support/dataCategoryGroups/Products/dataCategories.*",
+                ".*/support/dataCategoryGroups/BusbarIntTest_Categories/dataCategories/TestCategory$",
             ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&body))
-            .mount(&mock_server)
+            .and(query_param("sObjectName", "KnowledgeArticleVersion"))
+            .respond_with(fixture_response(include_str!(
+                "../../tests/fixtures/data-category-detail.json"
+            )))
+            .expect(1)
+            .mount(&server)
             .await;
 
-        let client = SalesforceRestClient::new(mock_server.uri(), "test-token").unwrap();
-        let result = client
-            .data_categories("Products", None)
+        let client = SalesforceRestClient::new(server.uri(), "test-token").unwrap();
+        let category = client
+            .data_category("BusbarIntTest_Categories", "TestCategory")
             .await
-            .expect("data_categories should succeed");
-        assert_eq!(result.categories.len(), 1);
+            .unwrap();
+        assert_eq!(category.name, "TestCategory");
     }
 }
