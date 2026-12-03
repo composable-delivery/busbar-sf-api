@@ -51,7 +51,12 @@ impl super::MetadataClient {
         })
     }
 
-    /// Start a retrieve operation for a managed package.
+    /// Start a retrieve operation for the components of a package the org holds, named by
+    /// `package_name`.
+    ///
+    /// The package is any package of that name in the org: a managed package, or an unmanaged
+    /// package created in the org or by a deployment whose `package.xml` states the name in
+    /// its `fullName` element.
     pub async fn retrieve_packaged(&self, package_name: &str) -> Result<String> {
         let body = format!(
             r#"<retrieve xmlns="http://soap.sforce.com/2006/04/metadata">

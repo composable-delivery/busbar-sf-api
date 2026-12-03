@@ -691,11 +691,12 @@ pub struct MetadataDeployResult {
 /// Request to retrieve metadata as a zip package.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MetadataRetrieveRequest {
-    /// If true, retrieve a named managed package.
+    /// If true, retrieve the components of the package the org holds under `package_name`,
+    /// managed or unmanaged.
     /// If false, retrieve unpackaged metadata using the `types` field.
     #[serde(default)]
     pub is_packaged: bool,
-    /// For packaged retrieval: the managed package name.
+    /// For packaged retrieval: the name of the package in the org.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package_name: Option<String>,
     /// For unpackaged retrieval: the metadata types to include.
