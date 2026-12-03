@@ -42,7 +42,6 @@ impl HostCapability for SfBridge {
     ) -> Result<PluginBuilder<'a>, CapabilityError> {
         // Create the bridge state that will be shared with host functions
         let state = BridgeState {
-            #[cfg(feature = "rest")]
             rest_client: self.rest_client.clone(),
             #[cfg(feature = "bulk")]
             bulk_client: self.bulk_client.clone(),

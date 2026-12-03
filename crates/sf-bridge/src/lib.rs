@@ -77,10 +77,15 @@
 //!
 //! ## Features
 //!
-//! Every host function goes through the REST client, so each feature (`bulk`, `tooling`,
-//! `metadata`) enables `rest`, and the crate has no items without it.
-
-#![cfg(feature = "rest")]
+//! | Feature | Adds the host functions of |
+//! |---|---|
+//! | none | the REST API, which are always compiled |
+//! | `bulk` | the Bulk API |
+//! | `tooling` | the Tooling API |
+//! | `metadata` | the Metadata API |
+//! | `full` (default) | all three |
+//!
+//! The `rest` feature enables nothing.
 
 mod error;
 mod host_functions;
@@ -100,7 +105,6 @@ use std::sync::Arc;
 use busbar_sf_bulk::BulkApiClient;
 #[cfg(feature = "metadata")]
 use busbar_sf_metadata::MetadataClient;
-#[cfg(feature = "rest")]
 use busbar_sf_rest::SalesforceRestClient;
 #[cfg(feature = "tooling")]
 use busbar_sf_tooling::ToolingClient;
@@ -117,7 +121,6 @@ use tracing::instrument;
 /// allows bridging from sync host function callbacks to async Salesforce
 /// API calls via `state.handle.block_on(...)`.
 pub(crate) struct BridgeState {
-    #[cfg(feature = "rest")]
     pub(crate) rest_client: SalesforceRestClient,
     #[cfg(feature = "bulk")]
     pub(crate) bulk_client: BulkApiClient,
@@ -127,8 +130,7 @@ pub(crate) struct BridgeState {
 }
 
 impl BridgeState {
-    /// Construct a fresh MetadataClient. MetadataClient is not Clone,
-    /// so we build one on-demand from the REST client's underlying client,
+    /// Returns a Metadata API client over a clone of the REST client's underlying client,
     /// which sends through the transport that holds the credential.
     #[cfg(feature = "metadata")]
     pub(crate) fn metadata_client(&self) -> MetadataClient {
@@ -143,7 +145,6 @@ impl BridgeState {
 /// across tokio tasks.
 pub struct SfBridge {
     wasm_bytes: Arc<Vec<u8>>,
-    #[cfg(feature = "rest")]
     pub(crate) rest_client: SalesforceRestClient,
     #[cfg(feature = "bulk")]
     pub(crate) bulk_client: BulkApiClient,
@@ -159,7 +160,6 @@ impl SfBridge {
     /// perform authentication -- that's the caller's responsibility.
     ///
     /// Must be called from within a tokio runtime context.
-    #[cfg(feature = "rest")]
     pub fn new(wasm_bytes: Vec<u8>, rest_client: SalesforceRestClient) -> Result<Self> {
         let handle = tokio::runtime::Handle::current();
         Self::with_handle(wasm_bytes, rest_client, handle)
@@ -168,7 +168,6 @@ impl SfBridge {
     /// Create a new bridge, providing a specific tokio runtime handle.
     ///
     /// Use this when constructing the bridge outside of a tokio context.
-    #[cfg(feature = "rest")]
     pub fn with_handle(
         wasm_bytes: Vec<u8>,
         rest_client: SalesforceRestClient,
@@ -181,7 +180,6 @@ impl SfBridge {
 
         Ok(Self {
             wasm_bytes: Arc::new(wasm_bytes),
-            #[cfg(feature = "rest")]
             rest_client,
             #[cfg(feature = "bulk")]
             bulk_client,
@@ -205,7 +203,6 @@ impl SfBridge {
         input: impl AsRef<[u8]> + Send + 'static,
     ) -> Result<Vec<u8>> {
         let wasm_bytes = self.wasm_bytes.clone();
-        #[cfg(feature = "rest")]
         let rest_client = self.rest_client.clone();
         #[cfg(feature = "bulk")]
         let bulk_client = self.bulk_client.clone();
@@ -218,7 +215,6 @@ impl SfBridge {
         // safely use Handle::block_on() for async Salesforce operations.
         tokio::task::spawn_blocking(move || {
             let state = BridgeState {
-                #[cfg(feature = "rest")]
                 rest_client,
                 #[cfg(feature = "bulk")]
                 bulk_client,

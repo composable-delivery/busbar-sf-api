@@ -3,9 +3,7 @@
 //! These functions map internal error types to stable, non-leaking error codes
 //! that are safe to return to WASM guests.
 
-#[cfg(feature = "rest")]
 use busbar_sf_client::ErrorKind as ClientErrorKind;
-#[cfg(feature = "rest")]
 use busbar_sf_rest::ErrorKind as RestErrorKind;
 
 /// Sanitize an error for safe return to WASM guests.
@@ -13,7 +11,6 @@ use busbar_sf_rest::ErrorKind as RestErrorKind;
 /// Maps internal error types to stable, non-leaking error codes.
 /// The message is preserved as it typically contains user-actionable info,
 /// but the code is sanitized to avoid exposing internal type names.
-#[cfg(feature = "rest")]
 pub(crate) fn sanitize_rest_error(err: &busbar_sf_rest::Error) -> (String, String) {
     let code = match &err.kind {
         RestErrorKind::Client(_msg) => {

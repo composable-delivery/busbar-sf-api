@@ -44,8 +44,6 @@
 //! SF_AUTH_URL="force://..." cargo test --test integration test_bridge_query_operation
 //! ```
 
-#![cfg(feature = "rest")]
-
 #[path = "support.rs"]
 mod support;
 

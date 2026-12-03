@@ -1,7 +1,5 @@
 //! The package manifest version the wasm request types default to is the clients' API version.
 
-#![cfg(feature = "rest")]
-
 use busbar_sf_wasm_types::MetadataRetrieveRequest;
 
 #[test]
