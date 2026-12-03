@@ -74,6 +74,13 @@
 //!     Ok(())
 //! }
 //! ```
+//!
+//! ## Features
+//!
+//! Every host function goes through the REST client, so each feature (`bulk`, `tooling`,
+//! `metadata`) enables `rest`, and the crate has no items without it.
+
+#![cfg(feature = "rest")]
 
 mod error;
 mod host_functions;
