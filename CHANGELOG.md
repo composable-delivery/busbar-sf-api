@@ -27,15 +27,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `busbar-sf-client`: `AccessToken::expose_secret` returns the token text.
 - `busbar-sf-auth`: `SfdxAuthUrl` parses a `force://` auth URL.
 - `busbar-sf-auth`: `SalesforceCredentials::revoke_session_with_http_client` and `SalesforceCredentials::from_sfdx_auth_url_with_http_client` send their request through a caller-supplied `SfHttpClient` and are available without the `reqwest` feature; `revoke_session` and `from_sfdx_auth_url` run the same code with the default client.
-- `busbar-sf-metadata`: `MetadataClient::from_client` builds a client over a `SalesforceClient`, `MetadataClient::deploy_archive` and `MetadataClient::deploy_status` deploy a zip archive and poll it (`typed` feature), and `Error::http_status` returns the status of a non-2xx answer.
-- `busbar-sf-metadata`: the `typed_deploy` module builds and parses the deploy and `checkDeployStatus` messages (`typed` feature), and re-exports the generated `DeployOptions`, `AsyncResult`, `DeployResult` and `DeployStatus` that `deploy_archive` and `deploy_status` use, apart from the hand-written types of the same names at the crate root.
-- `busbar-sf-metadata`: `ComponentArchive` builds, without a client, the zip file of typed metadata components and their `package.xml` (`typed` feature). Each component is written by the Metadata API XML writer of `busbar-sf-types` at the path its registry of metadata types gives, and the manifest is the generated `Package`. `MetadataClient::deploy_component`, `deploy_components` and `deploy_component_archive` deploy one component, several of one type, and an archive of several types; they take the generated `typed_deploy::DeployOptions`, return the generated `AsyncResult`, and send `singlePackage` true.
+- `busbar-sf-metadata`: `MetadataClient::from_client` builds a client over a `SalesforceClient`, and `Error::http_status` returns the status of a non-2xx answer.
+- `busbar-sf-metadata`: `MetadataClient::retrieve` starts the retrieve a generated `RetrieveRequest` describes.
+- `busbar-sf-metadata`: `ErrorKind::RequestNotSerialized`, `InvalidApiVersion` and `TooManyComponents`.
+- `busbar-sf-metadata`: `ComponentArchive` builds, without a client, the zip file of typed metadata components and their `package.xml` (`typed` feature). Each component is written by the Metadata API XML writer of `busbar-sf-types` at the path its registry of metadata types gives, and the manifest is the generated `Package`. `MetadataClient::deploy_component`, `deploy_components` and `deploy_component_archive` deploy one component, several of one type, and an archive of several types; they take the generated `DeployOptions`, return the generated `AsyncResult`, and send `singlePackage` true.
 - `busbar-sf-metadata`: `ErrorKind::NoComponents`, `MissingFullName`, `InvalidFullName`, `UnexpectedFullName`, `DuplicateComponent`, `ComponentNotSerialized` and `UnsupportedComponent`, with the reason enum `UnsupportedReason` (`Unregistered`, `ContentFile`, `Child`, `InSubdirectory`, `Folder`, `OtherFileLayout`), are the refusals of a typed deployment. None holds component content.
 - `busbar-sf-metadata`: `ComponentArchive` places a type of org settings. A `SecuritySettings` is written to `settings/Security.settings` and listed in the manifest as the member `Security` of the type `Settings`; its `fullName` is absent or is `Security`, another `fullName` is `ErrorKind::UnexpectedFullName`, as it is for a `CustomLabels` not named `CustomLabels`, and a second component of one settings type is `ErrorKind::DuplicateComponent`. A component is placed by the registry type and the settings member that its `busbar_sf_types::descriptor::TypeDescriptor` states (`registry_type_name`, `settings_member`), not by its type's name, so a type outside `busbar-sf-types` states them with `TypeDescriptor::with_registry_type_name` and `with_settings_member`, and is `UnsupportedReason::Unregistered` without the first.
 - `busbar-sf-metadata`: a component of a type with a legacy suffix, such as `CustomPageWebLink`, is written with the type's suffix (`weblinks/<name>.weblink`). The registry's legacy suffix only recognises existing source files and is never written.
 
 ### Changed
 
+- `busbar-sf-metadata`: every request and every reply is a typed value. Requests are serialized, and replies deserialized, by `quick-xml`'s serde support, inside a typed SOAP envelope; no XML is written or searched as text. `busbar-sf-types` is a required dependency with only its API message features (`metadata_api`, `deploy`), and no metadata component type is enabled by this crate. The generated message types are re-exported at the crate root and are what the client takes and returns:
+
+  | Call | Was | Is |
+  |---|---|---|
+  | `deploy` | `(&[u8], DeployOptions) -> String` with the hand-written options | `(&[u8], &DeployOptions) -> AsyncResult` with the generated options |
+  | `check_deploy_status`, `poll_deploy_status`, `deploy_and_wait` | the hand-written `DeployResult` | the generated `DeployResult`, whose component and test results are under `details` |
+  | `cancel_deploy` | the hand-written `CancelDeployResult` | the generated `CancelDeployResult` |
+  | `retrieve_unpackaged`, `retrieve_unpackaged_and_wait` | `&PackageManifest`, returning the id | `&Package`, returning `AsyncResult` |
+  | `retrieve_packaged` | `(&str) -> String` | `(package_name, api_version) -> AsyncResult` |
+  | `check_retrieve_status`, `poll_retrieve_status` | the hand-written `RetrieveResult` | the generated `RetrieveResult` |
+  | `describe_metadata`, `describe_value_type` | hand-written results | the generated `DescribeMetadataResult` and `DescribeValueTypeResult` |
+  | `list_metadata` | `(&str, Option<&str>) -> Vec<MetadataComponent>` | `(&[ListMetadataQuery]) -> Vec<FileProperties>` |
+  | `create_metadata`, `update_metadata`, `upsert_metadata` | `(&str, &[serde_json::Value])` | `(&[T])` for any `T: MetadataType`, returning the generated `SaveResult` or `UpsertResult` |
+  | `read_metadata` | `(&str, &[&str]) -> ReadResult` of JSON values | `(&[&str]) -> Vec<Option<T>>`, `None` for a name the org holds no component for |
+  | `delete_metadata`, `rename_metadata` | hand-written results | the generated `DeleteResult` and `SaveResult` |
+
+- `busbar-sf-metadata`: `DeployOptions::default()` is the generated type's, every option false and no test level; the hand-written default set `ignore_warnings`, `rollback_on_error` and `single_package`. Every member is sent as given, `run_tests` included whatever the test level.
+- `busbar-sf-metadata`: `ErrorKind::RetrieveFailed` holds the `RetrieveResult`, as `DeploymentFailed` holds the `DeployResult`; it held the error message. The message of `DeploymentFailed` also names the test failures.
+- `busbar-sf-metadata`: `ErrorKind::Parse` holds the deserializer's message with anything of the form of a session id replaced, and has no source. A reply whose body holds the `Response` element of another operation is this error.
+- `busbar-sf-metadata`: `SoapFault` derives `Deserialize`, `PartialEq` and `Eq` and no longer `Serialize`.
 - `busbar-sf-metadata`: `ErrorKind` is `#[non_exhaustive]` and gains the variants above, so a match on it outside the crate needs a wildcard arm.
 - `busbar-sf-metadata`: a typed deployment produces Metadata API XML. `TypedMetadataExt::deploy_typed` and `deploy_typed_batch` wrote JSON inside an XML root element, which Salesforce does not accept, placed files with a table of sixteen types and a fallback directory, and reported refusals as `ErrorKind::Other`. They are replaced by `MetadataClient::deploy_component` and `deploy_components` (see Added and Removed). A type that is not one XML file per component (one with content files such as `ApexClass`, a child type such as `CustomField`, a type whose files are in subdirectories of its directory such as `Report`, a folder type, or a type whose descriptor names no type of the registry) is now refused with `ErrorKind::UnsupportedComponent` instead of being written to a guessed path.
 - `busbar-sf-auth`: `SfdxAuthUrl::parse` splits the credentials from the instance at the last `@`, so an email-shaped username no longer leaks into the instance, and it refuses an empty client id, refresh token or instance with `ErrorKind::InvalidInput`.
@@ -72,8 +93,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `busbar-sf-client`: `ReqwestService::from_client`, which kept the caller's own redirect policy; `ReqwestService::from_builder` replaces it.
 - `busbar-sf-client`: `SalesforceClient::access_token`, `RequestBuilder::bearer_auth` and `RequestMethod::to_reqwest`.
 - `busbar-sf-metadata`: `MetadataClient::with_http_client` and `From<reqwest::Error>` for `Error`.
-- `with_api_version` on `SalesforceClient`, `SalesforceRestClient`, `BulkApiClient`, `ToolingClient`, `MetadataClient` and `SalesforceCredentials`, and the `api_version` method of the `Credentials` trait. The version written in a package manifest (`PackageManifest::new`, `ComponentArchive::new`, `MetadataRetrieveRequest::api_version`) is still the caller's.
-- `busbar-sf-metadata`: the `TypedMetadataExt` trait and its methods `deploy_typed` and `deploy_typed_batch` (`typed` feature). Use the inherent methods `MetadataClient::deploy_component` and `deploy_components`, which take `&typed_deploy::DeployOptions` in place of the hand-written `DeployOptions` and return the `AsyncResult` in place of its id.
+- `with_api_version` on `SalesforceClient`, `SalesforceRestClient`, `BulkApiClient`, `ToolingClient`, `MetadataClient` and `SalesforceCredentials`, and the `api_version` method of the `Credentials` trait. The version written in a package manifest (`Package::version`, `ComponentArchive::new`, `MetadataRetrieveRequest::api_version`) is still the caller's.
+- `busbar-sf-metadata`: the `TypedMetadataExt` trait and its methods `deploy_typed` and `deploy_typed_batch` (`typed` feature). Use the inherent methods `MetadataClient::deploy_component` and `deploy_components`, which take the generated `&DeployOptions` and return the `AsyncResult` in place of its id.
+- `busbar-sf-metadata`: the hand-written types `PackageManifest`, `PackageTypeMembers`, `RetrieveOptions`, `MetadataComponent`, `MetadataType` (the struct), `ComponentFailure`, `ComponentSuccess`, `TestFailure`, `MetadataError` and `ReadResult`, and the hand-written `DeployOptions`, `DeployResult`, `DeployStatus`, `CancelDeployResult`, `RetrieveResult`, `RetrieveStatus`, `RetrieveMessage`, `FileProperties`, `DescribeMetadataResult`, `DescribeValueTypeResult`, `ValueTypeField`, `PicklistEntry`, `SaveResult`, `UpsertResult`, `DeleteResult` and `TestLevel`, whose names are now the generated types of `busbar-sf-types`. `MetadataType` at the crate root is the component trait of `busbar-sf-types`, which the alias `TypedMetadata` named.
+- `busbar-sf-metadata`: `ErrorKind::Deploy`, `Retrieve`, `InvalidResponse` and `Other`, which nothing returns.
+- `busbar-sf-metadata`: the `serde_json` dependency.
+
+### Fixed
+
+- `busbar-sf-metadata`: `describe_value_type` reads a field of a nested type with its own name and type and with its nested fields; the name and type were those of its first nested field, and the nested fields were lost.
+- `busbar-sf-metadata`: `check_deploy_status` with details reads the deployment's own `id` and `success`; they were those of the first component.
+- `busbar-sf-metadata`: text of a reply is unescaped, so `&lt;` in a test failure's message is read as `<`.
+- `busbar-sf-metadata`: `deploy_recent_validation` sends the element `validationID` the API declares; it sent `validationId`.
+- `busbar-sf-metadata`: `read_metadata` returns every component of the reply; it returned one JSON value for the whole reply, with the `fullName` and `label` of the first component and the reply's text.
 
 ## [0.0.3] - 2026-02-01
 

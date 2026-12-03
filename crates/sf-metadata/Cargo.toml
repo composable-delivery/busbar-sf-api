@@ -15,25 +15,29 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 default = ["reqwest"]
 reqwest = ["busbar-sf-client/reqwest", "busbar-sf-auth/reqwest"]
-typed = ["dep:busbar-sf-types", "dep:zip", "dep:quick-xml"]
+# ComponentArchive and the deploy_component methods: typed components written to a deploy
+# archive at the paths of the registry of metadata types.
+typed = ["busbar-sf-types/registry", "dep:zip"]
 
 [dependencies]
 busbar-sf-client.workspace = true
 busbar-sf-auth.workspace = true
 tokio.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 base64.workspace = true
-# Needs busbar-sf-types 0.0.2. LOCAL ONLY: `path` points at the unreleased clone of
+# The Metadata API's message types: `metadata_api` (which enables `packaging`, the `Package` of
+# a retrieve request) and `deploy` (`DeployOptions`). No metadata component type is enabled
+# here. Needs busbar-sf-types 0.0.2. LOCAL ONLY: `path` points at the unreleased clone of
 # busbar-sf-types and is removed once 0.0.2 is published.
-busbar-sf-types = { version = "0.0.2", path = "../../../sf-types-review/crates/sf-types", optional = true, features = ["deploy", "metadata_api", "packaging", "registry"] }
+busbar-sf-types = { version = "0.0.2", path = "../../../sf-types-review/crates/sf-types", default-features = false, features = ["deploy", "metadata_api"] }
 zip = { workspace = true, optional = true }
-quick-xml = { workspace = true, features = ["serialize"], optional = true }
+# `overlapped-lists` reads a component whose list items have other elements between them.
+quick-xml = { workspace = true, features = ["serialize", "overlapped-lists"] }
 
 [dev-dependencies]
-# The component types the tests and doc examples of the `typed` feature deploy. LOCAL ONLY
+# The component types the tests and doc examples send and read. LOCAL ONLY
 # `path`, as above.
 busbar-sf-types = { version = "0.0.2", path = "../../../sf-types-review/crates/sf-types", features = ["apex", "custommetadata", "fleetmanagement", "integration", "layouts", "objects", "reports", "settings", "useraccess"] }
 wiremock.workspace = true

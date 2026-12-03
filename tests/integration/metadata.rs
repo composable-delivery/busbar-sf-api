@@ -2,10 +2,35 @@
 
 use super::common::get_credentials;
 use busbar_sf_auth::Credentials;
-use busbar_sf_metadata::{DeployOptions, DeployStatus, MetadataClient, API_VERSION};
-use serde_json::json;
+use busbar_sf_metadata::{
+    DeployOptions, DeployStatus, ListMetadataQuery, MetadataClient, API_VERSION,
+};
+use busbar_sf_types::metadata::custommetadata::CustomLabel;
 use std::io::Write;
 use std::time::Duration;
+
+/// The options of a deployment of a zip file whose files are at its root, which rolls back on
+/// an error and is not stopped by a warning.
+fn deploy_options() -> DeployOptions {
+    DeployOptions {
+        ignore_warnings: true,
+        rollback_on_error: true,
+        single_package: true,
+        ..DeployOptions::default()
+    }
+}
+
+/// A custom label named `name`, in English, whose text is `value`.
+fn label(name: &str, value: &str) -> CustomLabel {
+    CustomLabel {
+        full_name: Some(name.to_string()),
+        language: "en_US".to_string(),
+        protected: false,
+        short_description: name.to_string(),
+        value: value.to_string(),
+        ..CustomLabel::default()
+    }
+}
 
 // ============================================================================
 // Metadata API Tests
@@ -51,13 +76,17 @@ async fn test_metadata_list_custom_objects() {
     let creds = get_credentials().await;
     let client = MetadataClient::new(&creds).expect("Failed to create Metadata client");
 
+    let custom_objects = ListMetadataQuery {
+        r#type: "CustomObject".to_string(),
+        ..ListMetadataQuery::default()
+    };
     let result = client
-        .list_metadata("CustomObject", None)
+        .list_metadata(&[custom_objects])
         .await
         .expect("List metadata should succeed");
 
     for component in &result {
-        assert_eq!(component.metadata_type, "CustomObject");
+        assert_eq!(component.r#type, "CustomObject");
         assert!(!component.full_name.is_empty());
     }
 }
@@ -138,9 +167,10 @@ async fn test_metadata_cancel_deploy() {
 
     let package_zip = create_test_package();
     let async_id = client
-        .deploy(&package_zip, DeployOptions::default())
+        .deploy(&package_zip, &deploy_options())
         .await
-        .expect("Deploy should succeed");
+        .expect("Deploy should succeed")
+        .id;
 
     // Cancel may race with deploy finalization — both outcomes are valid.
     let cancel_result = client.cancel_deploy(&async_id).await;
@@ -183,13 +213,14 @@ async fn test_metadata_deploy_recent_validation() {
     let package_zip = create_test_package();
     let opts = DeployOptions {
         check_only: true,
-        ..Default::default()
+        ..deploy_options()
     };
 
     let async_id = client
-        .deploy(&package_zip, opts)
+        .deploy(&package_zip, &opts)
         .await
-        .expect("Validation deploy should succeed");
+        .expect("Validation deploy should succeed")
+        .id;
 
     let result = client
         .poll_deploy_status(&async_id, Duration::from_secs(120), Duration::from_secs(3))
@@ -250,16 +281,7 @@ async fn test_metadata_crud_custom_label_lifecycle() {
 
     // Create
     let create_results = client
-        .create_metadata(
-            "CustomLabel",
-            &[json!({
-                "fullName": label_name,
-                "language": "en_US",
-                "protected": false,
-                "shortDescription": label_name,
-                "value": "Initial value"
-            })],
-        )
+        .create_metadata(&[label(&label_name, "Initial value")])
         .await
         .expect("create_metadata should succeed");
 
@@ -271,28 +293,18 @@ async fn test_metadata_crud_custom_label_lifecycle() {
     );
 
     // Read
-    let read_result = client
-        .read_metadata("CustomLabel", &[&label_name])
+    let read: Vec<Option<CustomLabel>> = client
+        .read_metadata(&[&label_name])
         .await
         .expect("read_metadata should succeed");
 
-    assert!(
-        !read_result.records.is_empty(),
-        "Should read back the label"
-    );
+    assert_eq!(read.len(), 1);
+    let read_label = read[0].as_ref().expect("Should read back the label");
+    assert_eq!(read_label.value, "Initial value");
 
     // Update
     let update_results = client
-        .update_metadata(
-            "CustomLabel",
-            &[json!({
-                "fullName": label_name,
-                "language": "en_US",
-                "protected": false,
-                "shortDescription": label_name,
-                "value": "Updated value"
-            })],
-        )
+        .update_metadata(&[label(&label_name, "Updated value")])
         .await
         .expect("update_metadata should succeed");
 
@@ -356,20 +368,24 @@ async fn delete_custom_label_via_deploy(client: &MetadataClient, label_name: &st
     }
 
     let opts = DeployOptions {
-        single_package: true,
         purge_on_delete: true,
-        ..Default::default()
+        ..deploy_options()
     };
 
     let result = client
-        .deploy_and_wait(&buf, opts, Duration::from_secs(120), Duration::from_secs(3))
+        .deploy_and_wait(
+            &buf,
+            &opts,
+            Duration::from_secs(120),
+            Duration::from_secs(3),
+        )
         .await
         .expect("destructive-change deploy should succeed");
 
     assert!(
         result.success,
         "CustomLabel delete via destructive change should succeed: {:?}",
-        result.component_failures
+        result.details.component_failures
     );
 }
 
@@ -382,16 +398,7 @@ async fn test_metadata_upsert_custom_label() {
 
     // Upsert (create)
     let upsert_results = client
-        .upsert_metadata(
-            "CustomLabel",
-            &[json!({
-                "fullName": label_name,
-                "language": "en_US",
-                "protected": false,
-                "shortDescription": label_name,
-                "value": "Upserted value"
-            })],
-        )
+        .upsert_metadata(&[label(&label_name, "Upserted value")])
         .await
         .expect("upsert_metadata should succeed");
 
@@ -431,16 +438,7 @@ async fn test_metadata_rename_custom_label() {
 
     // Create
     let _ = client
-        .create_metadata(
-            "CustomLabel",
-            &[json!({
-                "fullName": old_name,
-                "language": "en_US",
-                "protected": false,
-                "shortDescription": old_name,
-                "value": "Rename test"
-            })],
-        )
+        .create_metadata(&[label(&old_name, "Rename test")])
         .await
         .expect("create should succeed");
 
@@ -470,21 +468,13 @@ async fn test_metadata_create_multiple_labels() {
         .map(|i| format!("BusbarMulti_{}_{}", ts, i))
         .collect();
 
-    let metadata_objects: Vec<serde_json::Value> = names
+    let labels: Vec<CustomLabel> = names
         .iter()
-        .map(|name| {
-            json!({
-                "fullName": name,
-                "language": "en_US",
-                "protected": false,
-                "shortDescription": name,
-                "value": format!("Value for {}", name)
-            })
-        })
+        .map(|name| label(name, &format!("Value for {}", name)))
         .collect();
 
     let create_results = client
-        .create_metadata("CustomLabel", &metadata_objects)
+        .create_metadata(&labels)
         .await
         .expect("create_metadata should succeed");
 
@@ -503,11 +493,11 @@ async fn test_metadata_crud_validation_max_limit() {
     let creds = get_credentials().await;
     let client = MetadataClient::new(&creds).expect("Failed to create Metadata client");
 
-    let objects: Vec<serde_json::Value> = (0..11)
-        .map(|i| json!({"fullName": format!("Obj{}", i)}))
+    let objects: Vec<CustomLabel> = (0..11)
+        .map(|i| label(&format!("Obj{}", i), "value"))
         .collect();
 
-    let result = client.create_metadata("CustomLabel", &objects).await;
+    let result = client.create_metadata(&objects).await;
     assert!(result.is_err(), "Should reject more than 10 components");
 
     let names: Vec<&str> = (0..11).map(|_| "x").collect();
@@ -520,14 +510,13 @@ async fn test_metadata_read_nonexistent() {
     let creds = get_credentials().await;
     let client = MetadataClient::new(&creds).expect("Failed to create Metadata client");
 
-    let result = client
-        .read_metadata("CustomLabel", &["NonExistentLabel_xyz_123"])
+    let result: Vec<Option<CustomLabel>> = client
+        .read_metadata(&["NonExistentLabel_xyz_123"])
         .await
         .expect("read_metadata should not error for nonexistent");
 
-    // Salesforce returns an empty or partial result for missing components
-    // Just verify we get a response without error
-    let _ = result.records;
+    // The reply has one item for the name asked for, whether or not the org holds it.
+    assert_eq!(result.len(), 1);
 }
 
 #[tokio::test]
@@ -552,16 +541,7 @@ async fn test_metadata_create_with_xml_escaping() {
     let label_name = format!("BusbarEsc_{}", jiff::Timestamp::now().as_millisecond());
 
     let create_results = client
-        .create_metadata(
-            "CustomLabel",
-            &[json!({
-                "fullName": label_name,
-                "language": "en_US",
-                "protected": false,
-                "shortDescription": label_name,
-                "value": "Value with <special> & \"characters\""
-            })],
-        )
+        .create_metadata(&[label(&label_name, "Value with <special> & \"characters\"")])
         .await
         .expect("create_metadata with special chars should succeed");
 

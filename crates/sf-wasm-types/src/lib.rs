@@ -702,7 +702,8 @@ pub struct MetadataRetrieveRequest {
     /// For unpackaged retrieval: the metadata types to include.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<MetadataPackageType>,
-    /// API version for the package manifest (default: "68.0").
+    /// The API version the org returns the metadata as, which is also the version of the
+    /// package manifest of an unpackaged retrieval (default: "68.0").
     #[serde(default = "default_api_version")]
     pub api_version: String,
 }

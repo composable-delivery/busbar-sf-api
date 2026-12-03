@@ -12,11 +12,53 @@ This crate is part of the **busbar-sf-api** workspace.
 
 Use `busbar-sf-metadata` if you only need metadata deploy/retrieve without pulling in the other APIs.
 
+## Typed requests and replies
+
+Every request and every reply is a typed value, written and read by `quick-xml`'s serde support inside a typed SOAP envelope. The messages of the API (`DeployOptions`, `DeployResult`, `RetrieveRequest`, `RetrieveResult`, `FileProperties`, `DescribeMetadataResult`, `DescribeValueTypeResult`, `SaveResult`, `Package` and the others) are the types `busbar-sf-types` generates from the API's declarations, re-exported at the root of this crate.
+
+| Call | Takes | Returns |
+|---|---|---|
+| `deploy` | zip bytes, `&DeployOptions` | `AsyncResult` |
+| `check_deploy_status`, `poll_deploy_status`, `deploy_and_wait` | the deployment's id | `DeployResult` |
+| `cancel_deploy` | the deployment's id | `CancelDeployResult` |
+| `deploy_recent_validation` | the validation's id | the new deployment's id |
+| `retrieve`, `retrieve_unpackaged`, `retrieve_packaged` | `&RetrieveRequest`, a `&Package` manifest, or a package name and an API version | `AsyncResult` |
+| `check_retrieve_status`, `poll_retrieve_status`, `retrieve_unpackaged_and_wait` | the retrieve's id | `RetrieveResult` |
+| `describe_metadata`, `describe_value_type` | | `DescribeMetadataResult`, `DescribeValueTypeResult` |
+| `list_metadata` | `&[ListMetadataQuery]` | `Vec<FileProperties>` |
+| `create_metadata`, `update_metadata` | `&[T]` | `Vec<SaveResult>` |
+| `upsert_metadata` | `&[T]` | `Vec<UpsertResult>` |
+| `read_metadata` | full names | `Vec<Option<T>>`, `None` for a name the org holds no component for |
+| `delete_metadata`, `rename_metadata` | a type name and full names | `Vec<DeleteResult>`, `SaveResult` |
+
+`DeployOptions::default()` is every option false and no test level. An archive whose files are at its root needs `single_package`, and a production org needs `rollback_on_error`.
+
+This crate enables no metadata component type. `T` is any type that implements `busbar_sf_types::traits::MetadataType`, so the component types that exist are the ones whose features you enable on the types crate:
+
+```toml
+[dependencies]
+busbar-sf-metadata = "0.0.4"
+busbar-sf-types = { version = "0.0.2", default-features = false, features = ["integration"] }
+```
+
+```rust
+use busbar_sf_types::metadata::integration::RemoteSiteSetting;
+
+let site = RemoteSiteSetting {
+    full_name: Some("Billing".to_string()),
+    is_active: true,
+    url: "https://billing.example.com".to_string(),
+    ..RemoteSiteSetting::default()
+};
+let results = client.create_metadata(&[site]).await?;
+let read: Vec<Option<RemoteSiteSetting>> = client.read_metadata(&["Billing"]).await?;
+```
+
 ## Optional Features
 
-### `typed` - Typed Metadata Operations
+### `typed` - Deploy archives of typed components
 
-The `typed` feature deploys values of the metadata types `busbar-sf-types` generates. Add the types crate too, with the feature of each type you deploy:
+The `typed` feature builds a deploy archive from values of the metadata types `busbar-sf-types` generates, and deploys it. Add the types crate too, with the feature of each type you deploy:
 
 ```toml
 [dependencies]
@@ -27,7 +69,7 @@ busbar-sf-types = { version = "0.0.2", features = ["objects", "integration"] }
 Deploy one component, or several of one type:
 
 ```rust
-use busbar_sf_metadata::typed_deploy::DeployOptions;
+use busbar_sf_metadata::DeployOptions;
 use busbar_sf_types::metadata::objects::{
     CustomField, CustomObject, DeploymentStatus, FieldType, SharingModel,
 };
@@ -53,7 +95,7 @@ let options = DeployOptions {
     ..DeployOptions::default()
 };
 let started = client.deploy_component(&object, &options).await?;
-let result = client.deploy_status(&started.id, true).await?;
+let result = client.check_deploy_status(&started.id, true).await?;
 ```
 
 Components of several types go into one `ComponentArchive`, which is built without a client:
@@ -83,4 +125,4 @@ Only a type whose component is one XML file is deployed this way. The others are
 | `Folder` | folder types | `ReportFolder` |
 | `OtherFileLayout` | types the registry gives a file layout this crate does not know | none of the current registry |
 
-Deploy those from a zip file you build, with `MetadataClient::deploy_archive`.
+Deploy those from a zip file you build, with `MetadataClient::deploy`.

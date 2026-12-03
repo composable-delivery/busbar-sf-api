@@ -2,18 +2,18 @@
 
 #[cfg(feature = "reqwest")]
 use busbar_sf_auth::{Credentials, SalesforceCredentials};
-use busbar_sf_client::{Placement, SalesforceClient, SoapApi, SOAP_ENVELOPE_OPEN};
+use busbar_sf_client::{Placement, SalesforceClient, SoapApi};
 
+use crate::envelope::{self, Operation, Reply};
 use crate::error::{Error, ErrorKind, Result};
 
-mod crud_sync;
+#[cfg(feature = "typed")]
+mod component_deploy;
+mod crud;
 mod deploy;
 mod describe;
 mod list;
 mod retrieve;
-#[cfg(feature = "typed")]
-mod typed_deploy;
-mod xml_helpers;
 
 /// Salesforce Metadata API client.
 ///
@@ -62,20 +62,28 @@ impl MetadataClient {
         self.client.metadata_url()
     }
 
-    /// Send one SOAP operation and return the response body.
+    /// Sends one operation and returns the content of its `Response` element.
     ///
-    /// `body` is the operation element. The envelope around it is fixed and
-    /// carries no credential. A SOAP fault in the reply is an error whatever
-    /// the HTTP status; any other non-2xx status is an error naming the
-    /// status.
-    pub(crate) async fn call(&self, soap_action: &str, body: &str) -> Result<String> {
-        let envelope = format!("{SOAP_ENVELOPE_OPEN}<soap:Body>{body}</soap:Body></soap:Envelope>");
+    /// The request is the operation serialized inside a SOAP envelope that carries no
+    /// credential. It is sent once.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of the kind
+    ///
+    /// - [`ErrorKind::RequestNotSerialized`] when the operation does not serialize, before
+    ///   anything is sent,
+    /// - [`ErrorKind::Client`] when the request is not sent or the reply is not read,
+    /// - [`ErrorKind::SoapFault`] when the reply holds a SOAP fault, whatever its HTTP status,
+    /// - [`ErrorKind::Http`] when the reply has a non-2xx status and holds no SOAP fault,
+    /// - [`ErrorKind::Parse`] when a reply with a 2xx status does not deserialize.
+    pub(crate) async fn call<O: Operation>(&self, operation: &O) -> Result<O::Reply> {
         let request = self
             .client
             .post(&self.metadata_url())
-            .xml(envelope)
+            .xml(envelope::request(operation)?)
             .header("Content-Type", "text/xml;charset=UTF-8")
-            .header("SOAPAction", soap_action)
+            .header("SOAPAction", O::NAME)
             .credential(Placement::SoapSessionHeader(SoapApi::Metadata));
 
         let response = self.client.send_once(request).await?;
@@ -83,13 +91,12 @@ impl MetadataClient {
         let success = response.is_success();
         let text = response.text().await?;
 
-        if let Some(fault) = self.parse_soap_fault(&text) {
-            return Err(Error::new(ErrorKind::SoapFault(fault)));
+        match (envelope::reply::<O>(&text), success) {
+            (Ok(Reply::Fault(fault)), _) => Err(Error::new(ErrorKind::SoapFault(fault))),
+            (_, false) => Err(Error::from_status(status)),
+            (Ok(Reply::Response(response)), true) => Ok(response),
+            (Err(error), true) => Err(error),
         }
-        if !success {
-            return Err(Error::from_status(status));
-        }
-        Ok(text)
     }
 }
 
@@ -106,7 +113,7 @@ mod tests {
 
     use super::*;
     use crate::error::ErrorKind;
-    use crate::types::API_VERSION;
+    use crate::{DeployStatus, API_VERSION};
 
     pub(crate) const INSTANCE: &str = "https://na1.salesforce.com";
     pub(crate) const TOKEN: &str = "tok-123";
@@ -171,9 +178,27 @@ mod tests {
         std::str::from_utf8(request.body()).unwrap()
     }
 
-    const OK_BODY: &str = "<checkDeployStatusResponse><result><done>false</done><id>0Af000000000001</id><status>InProgress</status><success>false</success></result></checkDeployStatusResponse>";
+    /// The text of the operation's element in `request`: what is between the fixed opening
+    /// of the envelope and body and their end tags.
+    pub(crate) fn operation_text(request: &http::Request<Bytes>) -> &str {
+        body_text(request)
+            .strip_prefix(SOAP_ENVELOPE_OPEN)
+            .and_then(|rest| rest.strip_prefix("<soap:Body>"))
+            .and_then(|rest| rest.strip_suffix("</soap:Body></soap:Envelope>"))
+            .expect("the request is the fixed envelope around one body")
+    }
 
-    const FAULT_BODY: &str = r#"<?xml version="1.0" encoding="UTF-8"?><soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:sf="http://soap.sforce.com/2006/04/metadata"><soapenv:Body><soapenv:Fault><faultcode>sf:INVALID_SESSION_ID</faultcode><faultstring>INVALID_SESSION_ID: Invalid Session ID found in SessionHeader: Illegal Session</faultstring></soapenv:Fault></soapenv:Body></soapenv:Envelope>"#;
+    /// Includes the recorded reply `tests/fixtures/replies/<case>.xml`.
+    macro_rules! recorded {
+        ($case:literal) => {
+            include_str!(concat!("../../tests/fixtures/replies/", $case, ".xml"))
+        };
+    }
+    pub(crate) use recorded;
+
+    const OK_BODY: &str = recorded!("check-deploy-status-check-only-first");
+
+    const FAULT_BODY: &str = recorded!("fault-invalid-session");
 
     #[test]
     fn test_client_creation() {
@@ -323,5 +348,37 @@ mod tests {
         assert!(body.starts_with(&format!("{SOAP_ENVELOPE_OPEN}<soap:Body>")));
         assert!(body.ends_with("</soap:Body></soap:Envelope>"));
         assert!(!body.contains("<soap:Header>"));
+    }
+
+    #[tokio::test]
+    async fn test_a_reply_of_another_operation_is_a_parse_error() {
+        let (client, _) = plain_client(200, OK_BODY);
+        let result = client.check_deploy_status("0Af", false).await.unwrap();
+        assert_eq!(result.status, DeployStatus::InProgress);
+
+        let (client, _) = plain_client(200, OK_BODY);
+        let error = client.describe_metadata().await.unwrap_err();
+        match &error.kind {
+            ErrorKind::Parse(text) => assert!(
+                text.contains("checkDeployStatusResponse, not describeMetadataResponse"),
+                "{text}"
+            ),
+            other => panic!("expected Parse, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_a_parse_error_does_not_show_a_session_id_of_the_reply() {
+        const SESSION: &str = "00Dxx0000001abcEAA!AQEAQNPSomeLongTokenBody123";
+        const REPLY: &str = r#"<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Body><checkDeployStatusResponse><result><status>00Dxx0000001abcEAA!AQEAQNPSomeLongTokenBody123</status></result></checkDeployStatusResponse></soapenv:Body></soapenv:Envelope>"#;
+        assert!(REPLY.contains(SESSION));
+
+        let (client, _) = plain_client(200, REPLY);
+        let error = client.check_deploy_status("0Af", false).await.unwrap_err();
+
+        assert!(matches!(error.kind, ErrorKind::Parse(_)), "{error:?}");
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("AQEAQNPSomeLongTokenBody123"), "{shown}");
+        assert!(std::error::Error::source(&error).is_none());
     }
 }

@@ -232,18 +232,24 @@ async fn deploy_test_metadata(creds: &SalesforceCredentials) {
     let opts = DeployOptions {
         single_package: true,
         rollback_on_error: true,
+        ignore_warnings: true,
         ..Default::default()
     };
 
     let result = client
-        .deploy_and_wait(&buf, opts, Duration::from_secs(120), Duration::from_secs(3))
+        .deploy_and_wait(
+            &buf,
+            &opts,
+            Duration::from_secs(120),
+            Duration::from_secs(3),
+        )
         .await
         .expect("Test metadata deploy failed");
 
     if !result.success {
         eprintln!(
             "\nTest metadata deploy failed. Status: {:?}, Errors: {:?}",
-            result.status, result.component_failures
+            result.status, result.details.component_failures
         );
         std::process::exit(1);
     }
@@ -300,18 +306,24 @@ async fn deploy_data_category_group(creds: &SalesforceCredentials) {
     let opts = DeployOptions {
         single_package: true,
         rollback_on_error: true,
+        ignore_warnings: true,
         ..Default::default()
     };
 
     let result = client
-        .deploy_and_wait(&buf, opts, Duration::from_secs(120), Duration::from_secs(3))
+        .deploy_and_wait(
+            &buf,
+            &opts,
+            Duration::from_secs(120),
+            Duration::from_secs(3),
+        )
         .await
         .expect("DataCategoryGroup deploy failed");
 
     if !result.success {
         eprintln!(
             "\nDataCategoryGroup deploy failed. Status: {:?}, Errors: {:?}",
-            result.status, result.component_failures
+            result.status, result.details.component_failures
         );
         std::process::exit(1);
     }

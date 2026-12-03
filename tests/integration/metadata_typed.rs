@@ -7,8 +7,9 @@
 use std::time::Duration;
 
 use super::common::get_credentials;
-use busbar_sf_metadata::typed_deploy::{DeployOptions, DeployResult, DeployStatus};
-use busbar_sf_metadata::{ComponentArchive, MetadataClient};
+use busbar_sf_metadata::{
+    ComponentArchive, DeployOptions, DeployResult, DeployStatus, MetadataClient,
+};
 use busbar_sf_types::common::{
     Encoding, LayoutSectionStyle, UiBehavior, WebLinkAvailability, WebLinkDisplayType,
     WebLinkPosition, WebLinkType, WebLinkWindowType,
@@ -141,7 +142,7 @@ async fn finished(client: &MetadataClient, id: &str) -> DeployResult {
     let poll = async {
         loop {
             let result = client
-                .deploy_status(id, true)
+                .check_deploy_status(id, true)
                 .await
                 .expect("the deployment's state is read");
             if result.done {

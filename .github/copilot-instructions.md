@@ -77,11 +77,10 @@ Ok(results.into_iter().flatten().collect())
 
 ### Adding a new Metadata SOAP operation
 
-1. Add the method to `MetadataClient` in `crates/sf-metadata/src/client.rs`
-2. Build the SOAP XML envelope following existing patterns
-3. Use `xml::escape()` from sf-client for any user-provided values
-4. Parse the SOAP response XML to extract the result
-5. Define result types matching the Salesforce Metadata API documentation
+1. Add a private serde struct for the content of the operation's element to `crates/sf-metadata/src/operations.rs`, and implement `Operation` for it: `NAME` is the element's name and `Reply` is `Single<T>` or `Each<T>` of the generated `busbar_sf_types::metadata::metadata_api` type the reply holds
+2. Add the method to `MetadataClient` in the module of `crates/sf-metadata/src/client/` it belongs to; it calls `self.call(&operation)` and returns the generated type
+3. Never write or search XML as text: requests are serialized and replies deserialized by `quick-xml`'s serde support
+4. Add a reply recorded from an org to `crates/sf-metadata/tests/fixtures/replies/` and a test that asserts specific values of it
 
 ## Security Requirements
 
@@ -167,7 +166,7 @@ The `codecov.yml` config enforces that coverage does not decrease on any PR.
 
 - Every client sends to one API version, `busbar_sf_client::API_VERSION` (`68.0`)
 - No client, credential or environment variable can select another version: the request and reply types describe that version only
-- The version written in a package manifest (`PackageManifest::new`, `ComponentArchive::new`) is the caller's data and is separate
+- The version written in a package manifest (`Package::version`, `ComponentArchive::new`) and the version a retrieve asks for metadata as (`RetrieveRequest::api_version`, the `api_version` of `MetadataClient::retrieve_packaged`) are the caller's data and are separate
 
 ## WASM Bridge Architecture
 

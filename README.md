@@ -204,25 +204,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### Metadata API
 
 ```rust
-use busbar_sf_metadata::MetadataClient;
+use busbar_sf_metadata::{MetadataClient, Package, PackageTypeMembers, API_VERSION};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let creds = SalesforceCredentials::from_sfdx_alias("my-org").await?;
-    let client = MetadataClient::new(
-        creds.instance_url(),
-        creds.access_token(),
-    ).await?;
+    let client = MetadataClient::new(&creds)?;
 
-    // Retrieve metadata
-    let metadata_types = vec!["ApexClass", "ApexTrigger"];
-    let retrieve_id = client.retrieve(&metadata_types).await?;
-    
+    // Retrieve every Apex class and trigger
+    let manifest = Package {
+        types: ["ApexClass", "ApexTrigger"]
+            .into_iter()
+            .map(|name| PackageTypeMembers {
+                members: vec!["*".to_string()],
+                name: name.to_string(),
+            })
+            .collect(),
+        version: API_VERSION.to_string(),
+        ..Package::default()
+    };
+    let started = client.retrieve_unpackaged(&manifest).await?;
+
     // Check retrieve status
-    let status = client.check_retrieve_status(&retrieve_id).await?;
-    
+    let status = client.check_retrieve_status(&started.id, true).await?;
+
     if status.done {
-        println!("Retrieve complete!");
+        println!("Retrieve complete: {:?}", status.status);
     }
 
     Ok(())

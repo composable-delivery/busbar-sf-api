@@ -1,8 +1,19 @@
 //! Error types for sf-metadata.
 
-use crate::deploy::DeployResult;
+use std::fmt::{self, Write as _};
+
+use busbar_sf_types::declared_enum::DeclaredEnum as _;
+use busbar_sf_types::metadata::metadata_api::{DeployResult, RetrieveResult};
+
+use crate::fault::SoapFault;
 use crate::redact::redact_session_ids;
-use crate::types::SoapFault;
+
+/// The most components one `createMetadata`, `updateMetadata`, `upsertMetadata` or
+/// `deleteMetadata` call takes, as the Metadata API documents it.
+pub(crate) const MAX_COMPONENTS_PER_CALL: usize = 10;
+
+/// The most component failures the message of [`ErrorKind::DeploymentFailed`] names.
+const SHOWN_COMPONENT_FAILURES: usize = 10;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -37,6 +48,23 @@ impl Error {
         )
     }
 
+    /// Creates the error of a reply that does not deserialize.
+    ///
+    /// The message is the deserializer's, which can quote the reply, with anything of the
+    /// form of a session id replaced. The deserializer's error is not kept as the source,
+    /// because its text is not redacted.
+    pub(crate) fn parse(error: impl fmt::Display) -> Self {
+        Self::new(ErrorKind::Parse(redact_session_ids(&error.to_string())))
+    }
+
+    /// Creates the error of a request of `operation` that does not serialize.
+    pub(crate) fn request_not_serialized(
+        operation: &'static str,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_source(ErrorKind::RequestNotSerialized { operation }, source)
+    }
+
     /// Returns the HTTP status of the reply, as a number, when the error is a non-2xx reply
     /// that held no SOAP fault.
     pub fn http_status(&self) -> Option<u16> {
@@ -59,34 +87,43 @@ pub enum ErrorKind {
     Client(String),
     #[error("Auth error: {0}")]
     Auth(String),
-    #[error("Deploy error: {0}")]
-    Deploy(String),
-    /// A deploy that reached a terminal, unsuccessful state. Carries the
-    /// FULL typed [`DeployResult`] Salesforce returned — not just a message
-    /// string — so callers get programmatic access to status, every count
-    /// (components/tests deployed/errored/total), and every
-    /// [`crate::deploy::ComponentFailure`], not only whatever fit in a
-    /// human-readable summary. `Display` renders a comprehensive message
-    /// from all of it, falling back
-    /// gracefully when Salesforce's own `errorMessage` is empty (which
-    /// happens whenever the real errors are per-component, not top-level —
-    /// previously this produced an unhelpful "Unknown error" with the actual
-    /// component failures silently dropped).
+    /// A deployment finished without success. `result` is the org's whole [`DeployResult`].
+    ///
+    /// The message states the status, the counts, the org's `errorMessage` when it has one,
+    /// and the first component failures and test failures, with anything of the form of a
+    /// session id replaced.
     #[error("{}", fmt_deployment_failed(result))]
     DeploymentFailed { result: Box<DeployResult> },
-    #[error("Retrieve error: {0}")]
-    Retrieve(String),
-    #[error("Retrieve failed: {0}")]
-    RetrieveFailed(String),
+    /// A retrieve finished without success. `result` is the org's whole [`RetrieveResult`].
+    ///
+    /// The message states the status and the org's `errorStatusCode` and `errorMessage`,
+    /// with anything of the form of a session id replaced.
+    #[error("{}", fmt_retrieve_failed(result))]
+    RetrieveFailed { result: Box<RetrieveResult> },
     /// The reply held a SOAP fault. The fault's `faultcode` and `faultstring` are its fields.
     #[error("{0}")]
     SoapFault(SoapFault),
     #[error("HTTP error: {0}")]
     Http(String),
+    /// A reply with a 2xx status is not a SOAP envelope whose body holds the operation's
+    /// response with content valid for its type. The text is the deserializer's message.
     #[error("XML parse error: {0}")]
     Parse(String),
-    #[error("Invalid response: {0}")]
-    InvalidResponse(String),
+    /// The request of the named operation did not serialize; nothing was sent.
+    #[error("the {operation} request does not serialize")]
+    RequestNotSerialized {
+        /// The name of the operation, such as `createMetadata`.
+        operation: &'static str,
+    },
+    /// The API version given for a retrieve is not a number such as `62.0`.
+    #[error("{0} is not an API version")]
+    InvalidApiVersion(String),
+    /// More components were given than one call takes; nothing was sent.
+    #[error("{given} components were given and one call takes at most {MAX_COMPONENTS_PER_CALL}")]
+    TooManyComponents {
+        /// How many components were given.
+        given: usize,
+    },
     #[error("Timeout")]
     Timeout,
     #[error("IO error: {0}")]
@@ -140,8 +177,6 @@ pub enum ErrorKind {
         /// Why the type is refused.
         reason: UnsupportedReason,
     },
-    #[error("{0}")]
-    Other(String),
 }
 
 /// Why a metadata type is refused by [`ErrorKind::UnsupportedComponent`].
@@ -181,46 +216,79 @@ pub enum UnsupportedReason {
     OtherFileLayout,
 }
 
-/// Build a comprehensive, human-readable summary of a failed deploy from the
-/// full typed [`DeployResult`] — status, counts, and up to the first 10
-/// component failures (each with its component type/name/problem), not just
-/// whatever Salesforce put in the top-level `errorMessage` (which is often
-/// empty when the real errors are per-component). Session ids/tokens are
-/// redacted defensively (see [`crate::redact`]) — Salesforce-generated
-/// problem text shouldn't contain one, but a malformed/faulted response
-/// occasionally echoes request content back.
+/// Writes the message of [`ErrorKind::DeploymentFailed`]: the status, the counts, the org's
+/// `errorMessage`, up to [`SHOWN_COMPONENT_FAILURES`] component failures and every test
+/// failure, with anything of the form of a session id replaced.
 fn fmt_deployment_failed(result: &DeployResult) -> String {
-    let mut msg = format!(
-        "deployment {:?} ({}/{} component(s) failed",
-        result.status, result.number_components_errors, result.number_components_total,
+    // Writing to a `String` does not fail, so the results of `write!` are dropped.
+    let mut message = String::new();
+    let _ = write!(
+        message,
+        "deployment {} ({}/{} component(s) failed",
+        result.status.as_str(),
+        result.number_component_errors,
+        result.number_components_total,
     );
-    if result.number_tests_errors > 0 {
-        msg.push_str(&format!(", {} test(s) failed", result.number_tests_errors));
+    if result.number_test_errors > 0 {
+        let _ = write!(message, ", {} test(s) failed", result.number_test_errors);
     }
-    msg.push(')');
-    if let Some(m) = &result.error_message {
-        if !m.is_empty() {
-            msg.push_str(&format!(": {m}"));
+    message.push(')');
+    if let Some(text) = result.error_message.as_deref().filter(|m| !m.is_empty()) {
+        let _ = write!(message, ": {text}");
+    }
+
+    let failures = &result.details.component_failures;
+    for (index, failure) in failures.iter().take(SHOWN_COMPONENT_FAILURES).enumerate() {
+        message.push_str(if index == 0 {
+            " — component failures: "
+        } else {
+            "; "
+        });
+        let _ = write!(message, "[{}]", failure.full_name);
+        if let Some(problem_type) = failure.problem_type {
+            let _ = write!(message, " {}", problem_type.as_str());
+        }
+        if let Some(problem) = &failure.problem {
+            let _ = write!(message, ": {problem}");
         }
     }
-    if !result.component_failures.is_empty() {
-        msg.push_str(" — component failures: ");
-        let shown = result.component_failures.iter().take(10);
-        let lines: Vec<String> = shown
-            .map(|f| {
-                let name = f.full_name.as_deref().unwrap_or("<unknown>");
-                format!("[{name}] {}: {}", f.problem_type, f.problem)
-            })
-            .collect();
-        msg.push_str(&lines.join("; "));
-        if result.component_failures.len() > 10 {
-            msg.push_str(&format!(
-                " (+{} more)",
-                result.component_failures.len() - 10
-            ));
-        }
+    if failures.len() > SHOWN_COMPONENT_FAILURES {
+        let more = failures.len() - SHOWN_COMPONENT_FAILURES;
+        let _ = write!(message, " (+{more} more)");
     }
-    redact_session_ids(&msg)
+
+    let test_failures = result
+        .details
+        .run_test_result
+        .iter()
+        .flat_map(|tests| &tests.failures);
+    for (index, failure) in test_failures.enumerate() {
+        message.push_str(if index == 0 {
+            " — test failures: "
+        } else {
+            "; "
+        });
+        let _ = write!(message, "[{}", failure.name);
+        if let Some(method) = &failure.method_name {
+            let _ = write!(message, ".{method}");
+        }
+        let _ = write!(message, "] {}", failure.message);
+    }
+    redact_session_ids(&message)
+}
+
+/// Writes the message of [`ErrorKind::RetrieveFailed`].
+fn fmt_retrieve_failed(result: &RetrieveResult) -> String {
+    // Writing to a `String` does not fail, so the results of `write!` are dropped.
+    let mut message = String::new();
+    let _ = write!(message, "retrieve {}", result.status.as_str());
+    if let Some(code) = result.error_status_code {
+        let _ = write!(message, ": {}", code.as_str());
+    }
+    if let Some(text) = &result.error_message {
+        let _ = write!(message, ": {text}");
+    }
+    redact_session_ids(&message)
 }
 
 impl From<busbar_sf_client::Error> for Error {

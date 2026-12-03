@@ -223,7 +223,7 @@ impl ComponentArchive {
     /// `package.xml` in them otherwise.
     /// [`MetadataClient::deploy_component_archive`](crate::MetadataClient::deploy_component_archive)
     /// sets the option, and a caller that sends the bytes with
-    /// [`MetadataClient::deploy_archive`](crate::MetadataClient::deploy_archive) sets it
+    /// [`MetadataClient::deploy`](crate::MetadataClient::deploy) sets it
     /// itself.
     ///
     /// The same components and API version give the same bytes.
