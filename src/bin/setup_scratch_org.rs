@@ -11,6 +11,7 @@
 use busbar_sf_auth::{Credentials, SalesforceCredentials};
 use busbar_sf_metadata::{DeployOptions, MetadataClient, API_VERSION};
 use busbar_sf_rest::SalesforceRestClient;
+use busbar_sf_tooling::ToolingClient;
 use std::io::Write;
 use std::time::Duration;
 
@@ -59,7 +60,147 @@ async fn main() {
     deploy_data_category_group(&creds).await;
     println!("done");
 
+    // 4. Create the invocable Apex action
+    print!("  Creating invocable Apex action... ");
+    ensure_invocable_apex_class(&creds).await;
+    println!("done");
+
+    // 5. Publish a Knowledge article
+    print!("  Publishing Knowledge article... ");
+    ensure_published_article(&creds).await;
+    println!("done");
+
     println!("\nScratch org setup complete.");
+}
+
+const ECHO_CLASS_NAME: &str = "BusbarIntTestEcho";
+
+/// Apex class with one invocable method that returns the list it receives.
+const ECHO_CLASS_BODY: &str = "public class BusbarIntTestEcho {
+    @InvocableMethod(label='Busbar Integration Test Echo' description='Returns the values it receives')
+    public static List<String> echo(List<String> values) {
+        return values;
+    }
+}";
+
+const ARTICLE_TITLE: &str = "Busbar Integration Test Article";
+const ARTICLE_URL_NAME: &str = "busbar-integration-test-article";
+
+/// Create the Apex class `BusbarIntTestEcho` through the Tooling API unless it exists.
+async fn ensure_invocable_apex_class(creds: &SalesforceCredentials) {
+    let client = ToolingClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create Tooling client");
+
+    let existing = client
+        .get_apex_class_by_name(ECHO_CLASS_NAME)
+        .await
+        .expect("Query for the Apex class failed");
+    if existing.is_some() {
+        return;
+    }
+
+    client
+        .create(
+            "ApexClass",
+            &serde_json::json!({"Name": ECHO_CLASS_NAME, "Body": ECHO_CLASS_BODY}),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("Failed to create Apex class {ECHO_CLASS_NAME}: {e}"));
+}
+
+/// Make the running user a Knowledge user, then create and publish the test article unless an
+/// Online article with its URL name exists.
+async fn ensure_published_article(creds: &SalesforceCredentials) {
+    let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create REST client");
+
+    let user_id = running_user_id(&client).await;
+    ensure_knowledge_user(&client, &user_id).await;
+
+    let online: Vec<serde_json::Value> = client
+        .query_all(&format!(
+            "SELECT Id FROM Knowledge__kav WHERE PublishStatus = 'Online' \
+             AND UrlName = '{ARTICLE_URL_NAME}'"
+        ))
+        .await
+        .expect("Query for the published article failed");
+    if !online.is_empty() {
+        return;
+    }
+
+    let drafts: Vec<serde_json::Value> = client
+        .query_all(&format!(
+            "SELECT Id FROM Knowledge__kav WHERE PublishStatus = 'Draft' \
+             AND UrlName = '{ARTICLE_URL_NAME}'"
+        ))
+        .await
+        .expect("Query for the draft article failed");
+    let version_id = match drafts.first().and_then(|d| d["Id"].as_str()) {
+        Some(id) => id.to_string(),
+        None => client
+            .create(
+                "Knowledge__kav",
+                &serde_json::json!({"Title": ARTICLE_TITLE, "UrlName": ARTICLE_URL_NAME}),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("Failed to create the Knowledge article: {e}")),
+    };
+
+    let request = busbar_sf_rest::InvocableActionRequest {
+        inputs: vec![serde_json::json!({
+            "articleVersionIdList": [version_id],
+            "pubAction": "PUBLISH_ARTICLE",
+        })],
+    };
+    let results = client
+        .invoke_standard_action("publishKnowledgeArticles", &request)
+        .await
+        .unwrap_or_else(|e| panic!("publishKnowledgeArticles failed: {e}"));
+    for result in &results {
+        assert!(
+            result.is_success,
+            "publishKnowledgeArticles reported errors: {:?}",
+            result.errors
+        );
+    }
+}
+
+/// The Id of the user the credentials belong to.
+async fn running_user_id(client: &SalesforceRestClient) -> String {
+    let info: serde_json::Value = client
+        .inner()
+        .get_json("/services/oauth2/userinfo")
+        .await
+        .expect("Failed to read the running user's identity");
+    info["user_id"]
+        .as_str()
+        .expect("The userinfo reply has no user_id")
+        .to_string()
+}
+
+/// Set `UserPermissionsKnowledgeUser` on the user when it is not set.
+async fn ensure_knowledge_user(client: &SalesforceRestClient, user_id: &str) {
+    let users: Vec<serde_json::Value> = client
+        .query_all(&format!(
+            "SELECT UserPermissionsKnowledgeUser FROM User WHERE Id = '{user_id}'"
+        ))
+        .await
+        .expect("Query for the running user failed");
+    let already = users
+        .first()
+        .and_then(|u| u["UserPermissionsKnowledgeUser"].as_bool())
+        .expect("The running user was not returned");
+    if already {
+        return;
+    }
+    client
+        .update(
+            "User",
+            user_id,
+            &serde_json::json!({"UserPermissionsKnowledgeUser": true}),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("Failed to make the running user a Knowledge user: {e}"));
 }
 
 async fn ensure_test_accounts(creds: &SalesforceCredentials) -> usize {
