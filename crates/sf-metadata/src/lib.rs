@@ -107,6 +107,7 @@ mod envelope;
 mod error;
 mod fault;
 mod operations;
+mod record;
 mod redact;
 
 #[cfg(feature = "typed")]

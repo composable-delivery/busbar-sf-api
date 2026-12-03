@@ -30,11 +30,12 @@ use busbar_sf_types::metadata::metadata_api::{
     SaveResult, UpsertResult,
 };
 use busbar_sf_types::traits::MetadataType;
-use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, Visitor};
+use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::attributes::WithAttributes;
 use crate::envelope::{Each, Operation, Single};
+use crate::record::Record;
 
 /// Bytes written as base64 text.
 pub(crate) struct Base64<'a>(pub(crate) &'a [u8]);
@@ -58,9 +59,12 @@ impl<T: MetadataType> Serialize for Component<'_, T> {
     }
 }
 
-/// The `result` of `readMetadata`: one `records` element for each name asked for, in the
-/// order asked. The element of a name the org holds no component for is `xsi:nil`, read as
-/// `None`.
+/// The `result` of `readMetadata`: its `records` elements, in the order the reply holds
+/// them, which is the order of the names asked for.
+///
+/// An element with `xsi:nil`, which the org sends for a name it holds no component for, is
+/// read as `None`. Every other element is read as a [`Record`], so one that states another
+/// type than `T` in `xsi:type` is a deserialization error.
 #[derive(Debug)]
 pub(crate) struct Records<T> {
     pub(crate) records: Vec<Option<T>>,
@@ -69,14 +73,14 @@ pub(crate) struct Records<T> {
 /// The name of the element of one component in the `result` of `readMetadata`.
 const RECORDS_ELEMENT: &str = "records";
 
-impl<'de, T: DeserializeOwned> Deserialize<'de> for Records<T> {
+impl<'de, T: MetadataType> Deserialize<'de> for Records<T> {
     /// Reads each `records` element as the value of a field of its own, which is where the
     /// deserializer reads an element with `xsi:nil` as `None`; as an item of a list field it
     /// would be read as a component with no elements.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct RecordsVisitor<T>(PhantomData<fn() -> T>);
 
-        impl<'de, T: DeserializeOwned> Visitor<'de> for RecordsVisitor<T> {
+        impl<'de, T: MetadataType> Visitor<'de> for RecordsVisitor<T> {
             type Value = Records<T>;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -87,7 +91,8 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Records<T> {
                 let mut records = Vec::new();
                 while let Some(element) = map.next_key::<String>()? {
                     if element == RECORDS_ELEMENT {
-                        records.push(map.next_value::<Option<T>>()?);
+                        let record = map.next_value::<Option<Record<T>>>()?;
+                        records.push(record.map(|Record(component)| component));
                     } else {
                         map.next_value::<IgnoredAny>()?;
                     }

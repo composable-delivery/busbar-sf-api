@@ -55,15 +55,26 @@ impl super::MetadataClient {
 
     /// Reads the components of the type `T` named by `full_names`.
     ///
-    /// The result has one item for each name, in the order of `full_names`: the component, or
-    /// `None` for a name the org holds no component of the type for. No names is no call and
-    /// no items.
+    /// The result has one item for each `records` element of the reply, in the reply's order.
+    /// The org sends one element for each name, in the order of `full_names`, and the element
+    /// of a name it holds no component of the type for is empty with `xsi:nil`: that item is
+    /// `None`, and every other item is the component.
+    ///
+    /// The result is as long as the reply's `records`, whatever the length of `full_names`.
+    /// When the org sends fewer elements than names, the result is that much shorter, and
+    /// nothing in it says which names have no element, so an item is the component of the
+    /// name at its index only when the lengths are equal; the `full_name` of a component
+    /// states its own name.
+    ///
+    /// No names is no call and no items.
     ///
     /// # Errors
     ///
-    /// Returns the errors of a call: [`ErrorKind::SoapFault`], [`ErrorKind::Client`],
-    /// [`ErrorKind::Http`], and [`ErrorKind::Parse`] when a component of the reply is not
-    /// valid for `T`.
+    /// Returns an error of the kind [`ErrorKind::TooManyComponents`] for more than ten names,
+    /// before anything is sent. Returns the errors of a call after that:
+    /// [`ErrorKind::SoapFault`], [`ErrorKind::Client`], [`ErrorKind::Http`], and
+    /// [`ErrorKind::Parse`] when a `records` element states another type than `T`'s in its
+    /// `xsi:type` attribute, states none, or holds content that is not valid for `T`.
     ///
     /// # Examples
     ///
@@ -86,6 +97,7 @@ impl super::MetadataClient {
         if full_names.is_empty() {
             return Ok(Vec::new());
         }
+        at_most_one_call(full_names.len())?;
         let reply = self.call(&ReadMetadata::<T>::new(full_names)).await?;
         Ok(reply.result.records)
     }
@@ -422,6 +434,131 @@ mod tests {
         assert_eq!(sites, [None]);
     }
 
+    /// A `readMetadata` reply whose `result` holds `$records`.
+    macro_rules! read_reply {
+        ($records:literal) => {
+            concat!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><soapenv:Envelope "#,
+                r#"xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" "#,
+                r#"xmlns="http://soap.sforce.com/2006/04/metadata" "#,
+                r#"xmlns:tns="http://soap.sforce.com/2006/04/metadata" "#,
+                r#"xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><soapenv:Body>"#,
+                "<readMetadataResponse><result>",
+                $records,
+                "</result></readMetadataResponse></soapenv:Body></soapenv:Envelope>"
+            )
+        };
+    }
+
+    /// The message of the parse error of reading `reply` as remote site settings.
+    async fn read_refusal(reply: &'static str) -> String {
+        let (client, _) = plain_client(200, reply);
+        let error = client
+            .read_metadata::<RemoteSiteSetting>(&["RecordedSiteA"])
+            .await
+            .unwrap_err();
+        match error.kind {
+            ErrorKind::Parse(message) => message,
+            other => panic!("expected Parse, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_record_of_another_type_is_refused_with_both_types_named() {
+        // Every element of this object is absent from or optional in a remote site setting,
+        // so nothing but the type the element states tells the two apart.
+        let message = read_refusal(read_reply!(
+            r#"<records xsi:type="CustomObject"><fullName>Account</fullName><description>an object</description><url>https://a.example.com</url></records>"#
+        ))
+        .await;
+        assert!(
+            message.contains(
+                "a record of readMetadata is of the type CustomObject, not RemoteSiteSetting"
+            ),
+            "{message}"
+        );
+
+        let message = read_refusal(read_reply!(
+            r#"<records xsi:type="tns:CustomObject"><fullName>Account</fullName></records>"#
+        ))
+        .await;
+        assert!(
+            message.contains(
+                "a record of readMetadata is of the type tns:CustomObject, not RemoteSiteSetting"
+            ),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_record_that_states_no_type_is_refused() {
+        let message = read_refusal(read_reply!(
+            "<records><fullName>RecordedSiteA</fullName><isActive>true</isActive><url>https://a.example.com</url></records>"
+        ))
+        .await;
+        assert!(
+            message.contains(
+                "a record of readMetadata states no type in xsi:type, and RemoteSiteSetting was \
+                 asked for"
+            ),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_record_whose_type_has_a_prefix_is_read_by_the_name_after_the_prefix() {
+        let (client, _) = plain_client(
+            200,
+            read_reply!(
+                r#"<records xsi:type="tns:RemoteSiteSetting"><fullName>RecordedSiteA</fullName><description>recorded</description><disableProtocolSecurity>false</disableProtocolSecurity><isActive>true</isActive><url>https://a.example.com</url></records>"#
+            ),
+        );
+        let sites: Vec<Option<RemoteSiteSetting>> =
+            client.read_metadata(&["RecordedSiteA"]).await.unwrap();
+        assert_eq!(
+            sites,
+            [Some(site(
+                "RecordedSiteA",
+                "recorded",
+                "https://a.example.com"
+            ))]
+        );
+    }
+
+    #[tokio::test]
+    async fn nil_records_and_components_are_read_in_the_order_of_the_reply() {
+        let (client, _) = plain_client(
+            200,
+            read_reply!(
+                r#"<records xsi:nil="true"/><records xsi:type="RemoteSiteSetting"><fullName>RecordedSiteA</fullName><description>recorded</description><disableProtocolSecurity>false</disableProtocolSecurity><isActive>true</isActive><url>https://a.example.com</url></records><records xsi:nil="true"/><records xsi:nil="true"/><records xsi:type="RemoteSiteSetting"><fullName>RecordedSiteB</fullName><description>recorded</description><disableProtocolSecurity>false</disableProtocolSecurity><isActive>true</isActive><url>https://b.example.com</url></records>"#
+            ),
+        );
+        let sites: Vec<Option<RemoteSiteSetting>> = client
+            .read_metadata(&["None1", "RecordedSiteA", "None2", "None3", "RecordedSiteB"])
+            .await
+            .unwrap();
+        assert_eq!(
+            sites,
+            [
+                None,
+                Some(site("RecordedSiteA", "recorded", "https://a.example.com")),
+                None,
+                None,
+                Some(site("RecordedSiteB", "recorded", "https://b.example.com")),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reply_of_fewer_records_than_names_is_a_result_of_that_many_items() {
+        let (client, _) = plain_client(200, recorded!("read-metadata-missing"));
+        let sites: Vec<Option<RemoteSiteSetting>> = client
+            .read_metadata(&["RecordedNoSuchSite", "RecordedSiteA"])
+            .await
+            .unwrap();
+        assert_eq!(sites, [None]);
+    }
+
     #[tokio::test]
     async fn read_of_a_component_with_nested_lists_reads_every_item() {
         let (client, seen) = plain_client(200, recorded!("read-metadata-custom-object"));
@@ -562,6 +699,10 @@ mod tests {
             client.create_metadata(&sites).await.unwrap_err(),
             client.update_metadata(&sites).await.unwrap_err(),
             client.upsert_metadata(&sites).await.unwrap_err(),
+            client
+                .read_metadata::<RemoteSiteSetting>(&names)
+                .await
+                .unwrap_err(),
             client
                 .delete_metadata("RemoteSiteSetting", &names)
                 .await
