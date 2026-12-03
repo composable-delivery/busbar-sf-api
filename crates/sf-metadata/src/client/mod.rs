@@ -13,6 +13,7 @@ mod crud;
 mod deploy;
 mod describe;
 mod list;
+mod poll;
 mod retrieve;
 
 /// Salesforce Metadata API client.
@@ -168,6 +169,48 @@ mod tests {
             INSTANCE,
         )
         .unwrap();
+        let http =
+            SfHttpClient::with_service(service, ClientConfig::builder().without_retry().build());
+        let client =
+            MetadataClient::from_client(SalesforceClient::with_http_client(INSTANCE, http));
+        (client, seen)
+    }
+
+    /// What a [`scripted_client`] answers one request with.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) enum Answer {
+        /// A reply of this status and body.
+        Reply(u16, &'static str),
+        /// No reply: the service fails, as a transport does on a refused connection.
+        ConnectionFailure,
+    }
+
+    /// A client whose stack has no `Authorize`, and whose service records each request and
+    /// answers the first with the first of `answers`, the second with the second, and every
+    /// request after the last of `answers` with that last one.
+    pub(crate) fn scripted_client(answers: &'static [Answer]) -> (MetadataClient, Seen) {
+        let seen = Seen::default();
+        let service = {
+            let seen = seen.clone();
+            tower::service_fn(move |request: http::Request<Bytes>| {
+                let seen = seen.clone();
+                async move {
+                    let mut seen = seen.lock().unwrap();
+                    let answer = answers[seen.len().min(answers.len() - 1)];
+                    seen.push(request);
+                    match answer {
+                        Answer::Reply(status, body) => Ok(http::Response::builder()
+                            .status(status)
+                            .body(Bytes::from_static(body.as_bytes()))
+                            .unwrap()),
+                        Answer::ConnectionFailure => Err(std::io::Error::new(
+                            std::io::ErrorKind::ConnectionRefused,
+                            "connection refused",
+                        )),
+                    }
+                }
+            })
+        };
         let http =
             SfHttpClient::with_service(service, ClientConfig::builder().without_retry().build());
         let client =

@@ -1,6 +1,7 @@
 //! Error types for sf-metadata.
 
 use std::fmt::{self, Write as _};
+use std::time::Duration;
 
 use busbar_sf_types::declared_enum::DeclaredEnum as _;
 use busbar_sf_types::metadata::metadata_api::{DeployResult, RetrieveResult};
@@ -80,6 +81,70 @@ impl Error {
         Self::with_source(ErrorKind::RequestNotSerialized { operation }, source)
     }
 
+    /// Creates the error of the asynchronous process `async_process_id` that was not done
+    /// after `timeout`. `failed_read` is the error of the last read of its state, when that
+    /// read failed in the transport, and becomes the source.
+    pub(crate) fn timeout(
+        async_process_id: &str,
+        timeout: Duration,
+        failed_read: Option<Error>,
+    ) -> Self {
+        Self {
+            kind: ErrorKind::Timeout {
+                async_process_id: async_process_id.to_owned(),
+                timeout,
+            },
+            source: failed_read.map(|error| Box::new(error) as _),
+        }
+    }
+
+    /// Returns the error as one that names the asynchronous process `async_process_id`.
+    ///
+    /// An error that names an asynchronous process already is returned as it is. Any other
+    /// error becomes the source of an error of the kind [`ErrorKind::StatusNotRead`].
+    pub(crate) fn of_process(self, async_process_id: &str) -> Self {
+        if self.async_process_id().is_some() {
+            return self;
+        }
+        Self {
+            kind: ErrorKind::StatusNotRead {
+                async_process_id: async_process_id.to_owned(),
+                cause: self.to_string(),
+            },
+            source: Some(Box::new(self)),
+        }
+    }
+
+    /// Returns whether the error is of a request that was not sent or whose reply was not
+    /// read, in a way that sending the request again may not repeat: a connection failure or
+    /// a request timeout.
+    pub(crate) fn is_transport_failure(&self) -> bool {
+        self.source
+            .as_deref()
+            .and_then(|source| source.downcast_ref::<busbar_sf_client::Error>())
+            .is_some_and(busbar_sf_client::Error::is_retryable)
+    }
+
+    /// Returns the id of the deployment or retrieve the error is about, with which the
+    /// caller reads its state again or cancels it.
+    ///
+    /// The id is present on an error of the kind [`ErrorKind::Timeout`],
+    /// [`ErrorKind::StatusNotRead`], [`ErrorKind::DeploymentFailed`] and
+    /// [`ErrorKind::RetrieveFailed`].
+    pub fn async_process_id(&self) -> Option<&str> {
+        match &self.kind {
+            ErrorKind::Timeout {
+                async_process_id, ..
+            }
+            | ErrorKind::StatusNotRead {
+                async_process_id, ..
+            } => Some(async_process_id),
+            ErrorKind::DeploymentFailed { result } => Some(&result.id),
+            ErrorKind::RetrieveFailed { result } => Some(&result.id),
+            _ => None,
+        }
+    }
+
     /// Returns the HTTP status of the reply, as a number, when the error is a non-2xx reply
     /// that held no SOAP fault.
     pub fn http_status(&self) -> Option<u16> {
@@ -145,8 +210,30 @@ pub enum ErrorKind {
         /// How many components were given.
         given: usize,
     },
-    #[error("Timeout")]
-    Timeout,
+    /// A deployment or retrieve was not done after the time given to wait for it. The org
+    /// goes on with it.
+    ///
+    /// The source of the error is the error of the last read of the state, when that read
+    /// failed in the transport.
+    #[error("the asynchronous process {async_process_id} was not done after {timeout:?}")]
+    Timeout {
+        /// The id of the deployment or retrieve.
+        async_process_id: String,
+        /// The time that was given to wait.
+        timeout: Duration,
+    },
+    /// A deployment or retrieve started, and its state was then not read. The org goes on
+    /// with it.
+    ///
+    /// The source of the error is the [`Error`] of the read, such as one of the kind
+    /// [`ErrorKind::SoapFault`].
+    #[error("the status of the asynchronous process {async_process_id} was not read: {cause}")]
+    StatusNotRead {
+        /// The id of the deployment or retrieve.
+        async_process_id: String,
+        /// The message of the error of the read.
+        cause: String,
+    },
     #[error("IO error: {0}")]
     Io(String),
     /// An archive of typed components was asked for before any component was added to it.

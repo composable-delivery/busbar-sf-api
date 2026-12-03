@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use busbar_sf_types::metadata::deploy::DeployOptions;
 use busbar_sf_types::metadata::metadata_api::{AsyncResult, CancelDeployResult, DeployResult};
-use tokio::time::sleep;
 
+use super::poll;
 use crate::error::{Error, ErrorKind, Result};
 use crate::operations::{Base64, CancelDeploy, CheckDeployStatus, Deploy, DeployRecentValidation};
 
@@ -59,37 +59,40 @@ impl super::MetadataClient {
     /// Reads the state of the deployment `async_process_id`, with details, every
     /// `poll_interval` until it is done.
     ///
+    /// A read that fails in the transport, by a connection failure or a request timeout, does
+    /// not end the wait: the state is read again after `poll_interval`.
+    ///
     /// # Errors
     ///
-    /// Returns an error of the kind [`ErrorKind::DeploymentFailed`], which holds the result,
-    /// when the deployment is done without success; [`ErrorKind::Timeout`] when it is not
-    /// done after `timeout`; and the errors of
-    /// [`check_deploy_status`](Self::check_deploy_status).
+    /// Returns an error of the kind
+    ///
+    /// - [`ErrorKind::DeploymentFailed`], which holds the result, when the deployment is done
+    ///   without success,
+    /// - [`ErrorKind::Timeout`], which names `async_process_id`, when the deployment is not
+    ///   done after `timeout`; its source is the error of the last read when that read failed
+    ///   in the transport,
+    /// - any other error of [`check_deploy_status`](Self::check_deploy_status), such as
+    ///   [`ErrorKind::SoapFault`], at the first read that returns it.
     pub async fn poll_deploy_status(
         &self,
         async_process_id: &str,
         timeout: Duration,
         poll_interval: Duration,
     ) -> Result<DeployResult> {
-        let start = tokio::time::Instant::now();
-
-        loop {
-            if start.elapsed() > timeout {
-                return Err(Error::new(ErrorKind::Timeout));
-            }
-
-            let result = self.check_deploy_status(async_process_id, true).await?;
-            if result.done {
-                return if result.success {
-                    Ok(result)
-                } else {
-                    Err(Error::new(ErrorKind::DeploymentFailed {
-                        result: Box::new(result),
-                    }))
-                };
-            }
-
-            sleep(poll_interval).await;
+        let result = poll::until_done(
+            async_process_id,
+            timeout,
+            poll_interval,
+            || self.check_deploy_status(async_process_id, true),
+            |result: &DeployResult| result.done,
+        )
+        .await?;
+        if result.success {
+            Ok(result)
+        } else {
+            Err(Error::new(ErrorKind::DeploymentFailed {
+                result: Box::new(result),
+            }))
         }
     }
 
@@ -97,7 +100,13 @@ impl super::MetadataClient {
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`deploy`](Self::deploy) and of
+    /// Returns the errors of [`deploy`](Self::deploy) when the deployment does not start.
+    ///
+    /// Once it has started, every error names the deployment:
+    /// [`Error::async_process_id`] returns its id. The error is of the kind
+    /// [`ErrorKind::DeploymentFailed`] or [`ErrorKind::Timeout`] as
+    /// [`poll_deploy_status`](Self::poll_deploy_status) returns them, or
+    /// [`ErrorKind::StatusNotRead`], whose source is any other error of
     /// [`poll_deploy_status`](Self::poll_deploy_status).
     pub async fn deploy_and_wait(
         &self,
@@ -109,6 +118,7 @@ impl super::MetadataClient {
         let started = self.deploy(archive, options).await?;
         self.poll_deploy_status(&started.id, timeout, poll_interval)
             .await
+            .map_err(|error| error.of_process(&started.id))
     }
 
     /// Asks the org to cancel the deployment `async_process_id`.
@@ -152,8 +162,8 @@ mod tests {
         AsyncRequestState, DeployProblemType, DeployResult, DeployStatus,
     };
 
-    use super::super::tests::{operation_text, plain_client, recorded};
-    use crate::error::ErrorKind;
+    use super::super::tests::{operation_text, plain_client, recorded, scripted_client, Answer};
+    use crate::error::{Error, ErrorKind};
 
     const NAMESPACE: &str = r#"xmlns="http://soap.sforce.com/2006/04/metadata""#;
 
@@ -545,6 +555,203 @@ mod tests {
             .await
             .unwrap();
         assert!(result.success);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    const SHORT: Duration = Duration::from_millis(40);
+    const OFTEN: Duration = Duration::from_millis(1);
+    const IN_PROGRESS: Answer =
+        Answer::Reply(200, recorded!("check-deploy-status-check-only-first"));
+    const SUCCEEDED: Answer = Answer::Reply(200, recorded!("check-deploy-status-check-only"));
+    const UNKNOWN_ID: Answer = Answer::Reply(500, recorded!("check-deploy-status-unknown"));
+    const STARTED: Answer = Answer::Reply(200, recorded!("deploy-check-only"));
+    const STARTED_ID: &str = "0Afgw000001GYgOCAW";
+
+    /// The error that is the source of `error`.
+    fn source_of(error: &Error) -> &Error {
+        std::error::Error::source(error)
+            .expect("the error has a source")
+            .downcast_ref()
+            .expect("the source is an error of this crate")
+    }
+
+    #[tokio::test]
+    async fn polling_a_deployment_that_is_not_done_in_time_is_a_timeout_that_names_it() {
+        let (client, seen) = scripted_client(&[IN_PROGRESS]);
+        let error = client
+            .poll_deploy_status("0Af000000000001", SHORT, OFTEN)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                &error.kind,
+                ErrorKind::Timeout { async_process_id, timeout }
+                    if async_process_id == "0Af000000000001" && *timeout == SHORT
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.async_process_id(), Some("0Af000000000001"));
+        assert_eq!(
+            error.to_string(),
+            "the asynchronous process 0Af000000000001 was not done after 40ms"
+        );
+        assert!(std::error::Error::source(&error).is_none());
+        assert!(seen.lock().unwrap().len() > 1);
+    }
+
+    #[tokio::test]
+    async fn a_read_that_fails_in_the_transport_does_not_end_the_poll() {
+        let (client, seen) = scripted_client(&[
+            Answer::ConnectionFailure,
+            Answer::ConnectionFailure,
+            IN_PROGRESS,
+            Answer::ConnectionFailure,
+            SUCCEEDED,
+        ]);
+        let result = client
+            .poll_deploy_status("0Af", Duration::from_secs(5), OFTEN)
+            .await
+            .unwrap();
+        assert!(result.success);
+        assert_eq!(seen.lock().unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_poll_whose_last_read_failed_in_the_transport_times_out_with_that_error_as_source() {
+        let (client, seen) = scripted_client(&[IN_PROGRESS, Answer::ConnectionFailure]);
+        let error = client
+            .poll_deploy_status("0Af000000000001", SHORT, OFTEN)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error.kind, ErrorKind::Timeout { .. }), "{error:?}");
+        assert_eq!(error.async_process_id(), Some("0Af000000000001"));
+        let source = source_of(&error);
+        assert!(matches!(source.kind, ErrorKind::Client(_)), "{source:?}");
+        assert!(
+            source.to_string().contains("connection refused"),
+            "{source}"
+        );
+        assert!(seen.lock().unwrap().len() > 2);
+    }
+
+    #[tokio::test]
+    async fn a_timeout_after_a_read_that_succeeded_has_no_source() {
+        let (client, _) = scripted_client(&[Answer::ConnectionFailure, IN_PROGRESS]);
+        let error = client
+            .poll_deploy_status("0Af", SHORT, OFTEN)
+            .await
+            .unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::Timeout { .. }), "{error:?}");
+        assert!(std::error::Error::source(&error).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_fault_ends_the_poll_at_once() {
+        let (client, seen) = scripted_client(&[Answer::ConnectionFailure, UNKNOWN_ID, SUCCEEDED]);
+        let error = client
+            .poll_deploy_status("0Af", Duration::from_secs(5), OFTEN)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error.kind, ErrorKind::SoapFault(fault) if fault.fault_code == "sf:MALFORMED_ID"),
+            "{error:?}"
+        );
+        assert_eq!(error.async_process_id(), None);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_reply_of_a_non_2xx_status_without_a_fault_ends_the_poll_at_once() {
+        let (client, seen) =
+            scripted_client(&[Answer::Reply(503, "Service Unavailable"), SUCCEEDED]);
+        let error = client
+            .poll_deploy_status("0Af", Duration::from_secs(5), OFTEN)
+            .await
+            .unwrap_err();
+        assert_eq!(error.http_status(), Some(503));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn deploy_and_wait_names_the_started_deployment_in_a_timeout() {
+        let (client, _) = scripted_client(&[STARTED, IN_PROGRESS]);
+        let error = client
+            .deploy_and_wait(b"zip", &DeployOptions::default(), SHORT, OFTEN)
+            .await
+            .unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::Timeout { .. }), "{error:?}");
+        assert_eq!(error.async_process_id(), Some(STARTED_ID));
+    }
+
+    #[tokio::test]
+    async fn deploy_and_wait_names_the_started_deployment_when_its_status_is_not_read() {
+        let (client, seen) = scripted_client(&[STARTED, UNKNOWN_ID]);
+        let error = client
+            .deploy_and_wait(
+                b"zip",
+                &DeployOptions::default(),
+                Duration::from_secs(5),
+                OFTEN,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                &error.kind,
+                ErrorKind::StatusNotRead { async_process_id, .. } if async_process_id == STARTED_ID
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.async_process_id(), Some(STARTED_ID));
+        assert_eq!(
+            error.to_string(),
+            "the status of the asynchronous process 0Afgw000001GYgOCAW was not read: SOAP Fault: \
+             sf:MALFORMED_ID - MALFORMED_ID: malformed id 0Af000000000000AAA"
+        );
+        let source = source_of(&error);
+        assert!(matches!(source.kind, ErrorKind::SoapFault(_)), "{source:?}");
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn deploy_and_wait_returns_a_failed_deployment_as_the_error_that_holds_its_result() {
+        let (client, _) = scripted_client(&[
+            STARTED,
+            Answer::Reply(200, recorded!("check-deploy-status-component-failures")),
+        ]);
+        let error = client
+            .deploy_and_wait(
+                b"zip",
+                &DeployOptions::default(),
+                Duration::from_secs(5),
+                OFTEN,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.kind, ErrorKind::DeploymentFailed { .. }),
+            "{error:?}"
+        );
+        assert_eq!(error.async_process_id(), Some("0Afgw000001Gf3SCAS"));
+    }
+
+    #[tokio::test]
+    async fn deploy_and_wait_of_a_deployment_that_does_not_start_names_no_deployment() {
+        let (client, seen) = scripted_client(&[UNKNOWN_ID]);
+        let error = client
+            .deploy_and_wait(
+                b"zip",
+                &DeployOptions::default(),
+                Duration::from_secs(5),
+                OFTEN,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::SoapFault(_)), "{error:?}");
+        assert_eq!(error.async_process_id(), None);
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 

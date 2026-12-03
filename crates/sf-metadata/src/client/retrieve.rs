@@ -3,8 +3,8 @@ use std::time::Duration;
 use busbar_sf_types::metadata::metadata_api::{AsyncResult, RetrieveRequest, RetrieveResult};
 use busbar_sf_types::packaging::packages::Package;
 use busbar_sf_types::Decimal;
-use tokio::time::sleep;
 
+use super::poll;
 use crate::error::{Error, ErrorKind, Result};
 use crate::operations::{CheckRetrieveStatus, Retrieve};
 
@@ -124,37 +124,40 @@ impl super::MetadataClient {
     /// Reads the state of the retrieve `async_process_id`, with its zip file, every
     /// `poll_interval` until it is done.
     ///
+    /// A read that fails in the transport, by a connection failure or a request timeout, does
+    /// not end the wait: the state is read again after `poll_interval`.
+    ///
     /// # Errors
     ///
-    /// Returns an error of the kind [`ErrorKind::RetrieveFailed`], which holds the result,
-    /// when the retrieve is done without success; [`ErrorKind::Timeout`] when it is not done
-    /// after `timeout`; and the errors of
-    /// [`check_retrieve_status`](Self::check_retrieve_status).
+    /// Returns an error of the kind
+    ///
+    /// - [`ErrorKind::RetrieveFailed`], which holds the result, when the retrieve is done
+    ///   without success,
+    /// - [`ErrorKind::Timeout`], which names `async_process_id`, when the retrieve is not
+    ///   done after `timeout`; its source is the error of the last read when that read failed
+    ///   in the transport,
+    /// - any other error of [`check_retrieve_status`](Self::check_retrieve_status), such as
+    ///   [`ErrorKind::SoapFault`], at the first read that returns it.
     pub async fn poll_retrieve_status(
         &self,
         async_process_id: &str,
         timeout: Duration,
         poll_interval: Duration,
     ) -> Result<RetrieveResult> {
-        let start = tokio::time::Instant::now();
-
-        loop {
-            if start.elapsed() > timeout {
-                return Err(Error::new(ErrorKind::Timeout));
-            }
-
-            let result = self.check_retrieve_status(async_process_id, true).await?;
-            if result.done {
-                return if result.success {
-                    Ok(result)
-                } else {
-                    Err(Error::new(ErrorKind::RetrieveFailed {
-                        result: Box::new(result),
-                    }))
-                };
-            }
-
-            sleep(poll_interval).await;
+        let result = poll::until_done(
+            async_process_id,
+            timeout,
+            poll_interval,
+            || self.check_retrieve_status(async_process_id, true),
+            |result: &RetrieveResult| result.done,
+        )
+        .await?;
+        if result.success {
+            Ok(result)
+        } else {
+            Err(Error::new(ErrorKind::RetrieveFailed {
+                result: Box::new(result),
+            }))
         }
     }
 
@@ -162,7 +165,13 @@ impl super::MetadataClient {
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`retrieve_unpackaged`](Self::retrieve_unpackaged) and of
+    /// Returns the errors of [`retrieve_unpackaged`](Self::retrieve_unpackaged) when the
+    /// retrieve does not start.
+    ///
+    /// Once it has started, every error names the retrieve: [`Error::async_process_id`]
+    /// returns its id. The error is of the kind [`ErrorKind::RetrieveFailed`] or
+    /// [`ErrorKind::Timeout`] as [`poll_retrieve_status`](Self::poll_retrieve_status) returns
+    /// them, or [`ErrorKind::StatusNotRead`], whose source is any other error of
     /// [`poll_retrieve_status`](Self::poll_retrieve_status).
     pub async fn retrieve_unpackaged_and_wait(
         &self,
@@ -173,6 +182,7 @@ impl super::MetadataClient {
         let started = self.retrieve_unpackaged(manifest).await?;
         self.poll_retrieve_status(&started.id, timeout, poll_interval)
             .await
+            .map_err(|error| error.of_process(&started.id))
     }
 }
 
@@ -191,8 +201,8 @@ mod tests {
     };
     use busbar_sf_types::packaging::packages::{Package, PackageTypeMembers};
 
-    use super::super::tests::{operation_text, plain_client, recorded};
-    use crate::error::ErrorKind;
+    use super::super::tests::{operation_text, plain_client, recorded, scripted_client, Answer};
+    use crate::error::{Error, ErrorKind};
     use crate::API_VERSION;
 
     const NAMESPACE: &str = r#"xmlns="http://soap.sforce.com/2006/04/metadata""#;
@@ -411,6 +421,126 @@ mod tests {
             ErrorKind::RetrieveFailed { result } => assert_eq!(result.id, "09Sgw000000oAnPEAU"),
             other => panic!("expected RetrieveFailed, got {other:?}"),
         }
+    }
+
+    const SHORT: Duration = Duration::from_millis(40);
+    const OFTEN: Duration = Duration::from_millis(1);
+    const STARTED: Answer = Answer::Reply(200, recorded!("retrieve-unpackaged"));
+    const STARTED_ID: &str = "09Sgw000000oB3WEAU";
+    const SUCCEEDED: Answer = Answer::Reply(200, recorded!("check-retrieve-status-unpackaged"));
+    const UNKNOWN_ID: Answer = Answer::Reply(500, recorded!("check-retrieve-status-unknown"));
+
+    /// The error that is the source of `error`.
+    fn source_of(error: &Error) -> &Error {
+        std::error::Error::source(error)
+            .expect("the error has a source")
+            .downcast_ref()
+            .expect("the source is an error of this crate")
+    }
+
+    #[tokio::test]
+    async fn a_read_that_fails_in_the_transport_does_not_end_the_poll() {
+        let (client, seen) = scripted_client(&[
+            Answer::ConnectionFailure,
+            Answer::ConnectionFailure,
+            SUCCEEDED,
+        ]);
+        let result = client
+            .poll_retrieve_status("09S", Duration::from_secs(5), OFTEN)
+            .await
+            .unwrap();
+        assert!(result.success);
+        assert_eq!(seen.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_poll_whose_reads_fail_in_the_transport_times_out_naming_the_retrieve() {
+        let (client, seen) = scripted_client(&[Answer::ConnectionFailure]);
+        let error = client
+            .poll_retrieve_status("09S000000000001", SHORT, OFTEN)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                &error.kind,
+                ErrorKind::Timeout { async_process_id, timeout }
+                    if async_process_id == "09S000000000001" && *timeout == SHORT
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.async_process_id(), Some("09S000000000001"));
+        let source = source_of(&error);
+        assert!(matches!(source.kind, ErrorKind::Client(_)), "{source:?}");
+        assert!(seen.lock().unwrap().len() > 1);
+    }
+
+    #[tokio::test]
+    async fn a_fault_ends_the_poll_at_once() {
+        let (client, seen) = scripted_client(&[Answer::ConnectionFailure, UNKNOWN_ID, SUCCEEDED]);
+        let error = client
+            .poll_retrieve_status("09S", Duration::from_secs(5), OFTEN)
+            .await
+            .unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::SoapFault(_)), "{error:?}");
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn retrieve_and_wait_names_the_started_retrieve_in_a_timeout() {
+        let (client, _) = scripted_client(&[STARTED, Answer::ConnectionFailure]);
+        let error = client
+            .retrieve_unpackaged_and_wait(&manifest("68.0"), SHORT, OFTEN)
+            .await
+            .unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::Timeout { .. }), "{error:?}");
+        assert_eq!(error.async_process_id(), Some(STARTED_ID));
+        assert_eq!(
+            error.to_string(),
+            "the asynchronous process 09Sgw000000oB3WEAU was not done after 40ms"
+        );
+    }
+
+    #[tokio::test]
+    async fn retrieve_and_wait_names_the_started_retrieve_when_its_status_is_not_read() {
+        let (client, _) = scripted_client(&[STARTED, UNKNOWN_ID]);
+        let error = client
+            .retrieve_unpackaged_and_wait(&manifest("68.0"), Duration::from_secs(5), OFTEN)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                &error.kind,
+                ErrorKind::StatusNotRead { async_process_id, .. } if async_process_id == STARTED_ID
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.async_process_id(), Some(STARTED_ID));
+        assert_eq!(
+            error.to_string(),
+            "the status of the asynchronous process 09Sgw000000oB3WEAU was not read: SOAP Fault: \
+             sf:UNKNOWN_EXCEPTION - UNKNOWN_EXCEPTION: invalid parameter value"
+        );
+        let source = source_of(&error);
+        assert!(matches!(source.kind, ErrorKind::SoapFault(_)), "{source:?}");
+    }
+
+    #[tokio::test]
+    async fn retrieve_and_wait_returns_a_failed_retrieve_as_the_error_that_holds_its_result() {
+        let (client, _) = scripted_client(&[
+            STARTED,
+            Answer::Reply(200, recorded!("check-retrieve-status-packaged-unknown")),
+        ]);
+        let error = client
+            .retrieve_unpackaged_and_wait(&manifest("68.0"), Duration::from_secs(5), OFTEN)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.kind, ErrorKind::RetrieveFailed { .. }),
+            "{error:?}"
+        );
+        assert_eq!(error.async_process_id(), Some("09Sgw000000oAnPEAU"));
     }
 
     #[tokio::test]
