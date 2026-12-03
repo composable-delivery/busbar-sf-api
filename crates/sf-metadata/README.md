@@ -92,6 +92,8 @@ let object = CustomObject {
 // `check_only` validates the deployment and keeps nothing in the org.
 let options = DeployOptions {
     check_only: true,
+    rollback_on_error: true,
+    single_package: true,
     ..DeployOptions::default()
 };
 let started = client.deploy_component(&object, &options).await?;

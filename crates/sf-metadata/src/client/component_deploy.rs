@@ -28,9 +28,12 @@ impl super::MetadataClient {
     ///     ..RemoteSiteSetting::default()
     /// };
     ///
-    /// let started = client
-    ///     .deploy_component(&site, &DeployOptions::default())
-    ///     .await?;
+    /// let options = DeployOptions {
+    ///     rollback_on_error: true,
+    ///     single_package: true,
+    ///     ..DeployOptions::default()
+    /// };
+    /// let started = client.deploy_component(&site, &options).await?;
     /// let result = client.check_deploy_status(&started.id, true).await?;
     /// println!("{:?}", result.status);
     /// # Ok(())
@@ -111,6 +114,8 @@ impl super::MetadataClient {
     /// archive.add(&labels)?.add(&site)?;
     /// let options = DeployOptions {
     ///     check_only: true,
+    ///     rollback_on_error: true,
+    ///     single_package: true,
     ///     ..DeployOptions::default()
     /// };
     /// let started = client.deploy_component_archive(&archive, &options).await?;

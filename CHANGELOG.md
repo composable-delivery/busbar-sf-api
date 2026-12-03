@@ -35,6 +35,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `busbar-sf-metadata`: `ComponentArchive` places a type of org settings. A `SecuritySettings` is written to `settings/Security.settings` and listed in the manifest as the member `Security` of the type `Settings`; its `fullName` is absent or is `Security`, another `fullName` is `ErrorKind::UnexpectedFullName`, as it is for a `CustomLabels` not named `CustomLabels`, and a second component of one settings type is `ErrorKind::DuplicateComponent`. A component is placed by the registry type and the settings member that its `busbar_sf_types::descriptor::TypeDescriptor` states (`registry_type_name`, `settings_member`), not by its type's name, so a type outside `busbar-sf-types` states them with `TypeDescriptor::with_registry_type_name` and `with_settings_member`, and is `UnsupportedReason::Unregistered` without the first.
 - `busbar-sf-metadata`: a component of a type with a legacy suffix, such as `CustomPageWebLink`, is written with the type's suffix (`weblinks/<name>.weblink`). The registry's legacy suffix only recognises existing source files and is never written.
 
+### Breaking: `DeployOptions::default()` no longer rolls back on error
+
+`busbar-sf-metadata`: `DeployOptions` is the type `busbar-sf-types` generates, and its `default()` is every option false and no test level. Code that deploys with `DeployOptions::default()`, or with `..DeployOptions::default()` for the options it does not name, compiles unchanged and now sends three options with other values:
+
+| Option | The hand-written default | `DeployOptions::default()` now | Effect of the new value |
+|---|---|---|---|
+| `rollback_on_error` | `true` | `false` | a deployment in which a component fails keeps the components that succeeded; the Metadata API requires `true` for a production org |
+| `single_package` | `true` | `false` | an archive whose files are at its root is not read as one package |
+| `ignore_warnings` | `true` | `false` | a warning fails the deployment |
+
+Set each of the three explicitly. `deploy_component`, `deploy_components` and `deploy_component_archive` send `singlePackage` true whatever the options hold.
+
 ### Changed
 
 - `busbar-sf-metadata`: every request and every reply is a typed value. Requests are serialized, and replies deserialized, by `quick-xml`'s serde support, inside a typed SOAP envelope; no XML is written or searched as text. `busbar-sf-types` is a required dependency with only its API message features (`metadata_api`, `deploy`), and no metadata component type is enabled by this crate. The generated message types are re-exported at the crate root and are what the client takes and returns:
@@ -53,7 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | `read_metadata` | `(&str, &[&str]) -> ReadResult` of JSON values | `(&[&str]) -> Vec<Option<T>>`, `None` for a name the org holds no component for |
   | `delete_metadata`, `rename_metadata` | hand-written results | the generated `DeleteResult` and `SaveResult` |
 
-- `busbar-sf-metadata`: `DeployOptions::default()` is the generated type's, every option false and no test level; the hand-written default set `ignore_warnings`, `rollback_on_error` and `single_package`. Every member is sent as given, `run_tests` included whatever the test level.
+- `busbar-sf-metadata`: every member of `DeployOptions` is sent as given, `run_tests` included whatever the test level.
 - `busbar-sf-metadata`: `ErrorKind::RetrieveFailed` holds the `RetrieveResult`, as `DeploymentFailed` holds the `DeployResult`; it held the error message. The message of `DeploymentFailed` also names the test failures.
 - `busbar-sf-metadata`: `ErrorKind::Http` is `Http { status, body, omitted_bytes }`; it was `Http(String)` and held only the status. `body` is the reply's body with anything of the form of a session id replaced, cut to its first 2048 bytes, and the message shows it and says when it is cut. The error has no source.
 - `busbar-sf-metadata`: `ErrorKind::Timeout` is `Timeout { async_process_id, timeout }`; it was a unit variant that named no deployment or retrieve. `poll_deploy_status` and `poll_retrieve_status` read the state again after a read that fails by a connection failure or a request timeout, where they returned that error; when the time runs out after such a read, its error is the source of the `Timeout`. A SOAP fault, a non-2xx reply and a reply that does not parse still end the poll at once.
