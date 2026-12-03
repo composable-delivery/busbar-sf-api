@@ -1367,8 +1367,11 @@ async fn test_invocable_actions_list_custom_types() {
         .list_custom_action_types()
         .await
         .expect("list_custom_action_types should succeed");
-    // Custom action types may be empty on a fresh scratch org — that's valid
-    println!("Custom action type categories: {}", types.len());
+    assert!(
+        types.contains_key("apex"),
+        "The org should list the custom action type apex, got: {:?}",
+        types.keys().collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test]
@@ -1377,27 +1380,20 @@ async fn test_invocable_actions_describe_custom() {
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    let types = client
-        .list_custom_action_types()
+    let describe = client
+        .describe_custom_action("apex", "BusbarIntTestEcho")
         .await
-        .expect("list_custom_action_types should succeed");
-
-    for action_type_name in types.keys() {
-        let collection = client
-            .list_custom_actions(action_type_name)
-            .await
-            .expect("list_custom_actions should succeed");
-        if let Some(action) = collection.actions.first() {
-            let describe = client
-                .describe_custom_action(action_type_name, &action.name)
-                .await
-                .expect("describe_custom_action should succeed");
-            assert_eq!(describe.name, action.name);
-            return;
-        }
-    }
-    // No custom actions is valid on a fresh scratch org
-    println!("No custom actions found — scratch org has no custom actions deployed");
+        .expect(
+            "describe_custom_action should describe the apex action BusbarIntTestEcho. \
+             Run: cargo run --bin setup-scratch-org",
+        );
+    assert_eq!(describe.name, "BusbarIntTestEcho");
+    assert!(
+        describe.inputs.iter().any(|p| p.name == "values"),
+        "BusbarIntTestEcho should have the input parameter values, got: {:?}. \
+         Run: cargo run --bin setup-scratch-org",
+        describe.inputs.iter().map(|p| &p.name).collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test]
@@ -1406,92 +1402,30 @@ async fn test_invocable_actions_invoke_custom() {
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    let types = client
-        .list_custom_action_types()
+    let request = busbar_sf_rest::InvocableActionRequest {
+        inputs: vec![serde_json::json!({"values": "busbar"})],
+    };
+    let results = client
+        .invoke_custom_action("apex", "BusbarIntTestEcho", &request)
         .await
-        .expect("list_custom_action_types should succeed");
-
-    for action_type_name in types.keys() {
-        let collection = client
-            .list_custom_actions(action_type_name)
-            .await
-            .expect("list_custom_actions should succeed");
-        for action in &collection.actions {
-            // Describe the action to learn its required inputs
-            let describe = client
-                .describe_custom_action(action_type_name, &action.name)
-                .await
-                .expect("describe_custom_action should succeed");
-
-            // Build inputs from required parameters using type-appropriate defaults
-            let mut input = serde_json::Map::new();
-            let mut has_unsatisfiable_input = false;
-            for param in &describe.inputs {
-                if !param.required {
-                    continue;
-                }
-                match param.param_type.as_str() {
-                    "STRING" | "TEXTAREA" => {
-                        input.insert(param.name.clone(), serde_json::json!("test"));
-                    }
-                    "BOOLEAN" => {
-                        input.insert(param.name.clone(), serde_json::json!(false));
-                    }
-                    "NUMBER" | "INTEGER" | "DOUBLE" | "DECIMAL" | "CURRENCY" => {
-                        input.insert(param.name.clone(), serde_json::json!(0));
-                    }
-                    _ => {
-                        // REFERENCE, PICKLIST, etc. require org-specific values
-                        has_unsatisfiable_input = true;
-                        break;
-                    }
-                }
-            }
-            if has_unsatisfiable_input {
-                continue; // Try next action
-            }
-
-            let request = busbar_sf_rest::InvocableActionRequest {
-                inputs: vec![serde_json::Value::Object(input)],
-            };
-
-            // Invoke the action — some custom actions (e.g., Flow-based) may return
-            // HTTP 400 even with valid inputs if they require specific org state.
-            // Both success and Salesforce-level errors prove our client works.
-            match client
-                .invoke_custom_action(action_type_name, &action.name, &request)
-                .await
-            {
-                Ok(results) => {
-                    assert!(!results.is_empty(), "Should have at least one result");
-                    return;
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    // These are valid Salesforce responses (our serialization worked)
-                    if msg.contains("UNKNOWN_EXCEPTION")
-                        || msg.contains("INVALID_INPUT")
-                        || msg.contains("flow interview")
-                        || msg.contains("400")
-                    {
-                        // Action invoked but failed server-side — still a valid test
-                        return;
-                    }
-                    // Try next action for unexpected errors
-                    continue;
-                }
-            }
-        }
-    }
-    // No custom actions with simple inputs is valid — all CRUD/list/describe calls above
-    // already exercised the API. Only panic if there were NO custom actions at all.
-    let total_actions: usize = types.len();
-    if total_actions == 0 {
-        // No custom action types at all — that's fine for a scratch org
-        return;
-    }
-    // Had custom actions but all require REFERENCE-type inputs we can't satisfy
-    // The list/describe calls above already tested the API, so this is acceptable
+        .expect(
+            "invoke_custom_action should invoke the apex action BusbarIntTestEcho. \
+             Run: cargo run --bin setup-scratch-org",
+        );
+    assert_eq!(results.len(), 1, "One input should give one result");
+    assert!(
+        results[0].is_success,
+        "BusbarIntTestEcho should succeed: {:?}",
+        results[0].errors
+    );
+    let output = results[0]
+        .output_values
+        .as_ref()
+        .expect("BusbarIntTestEcho should return output values");
+    assert_eq!(
+        output["output"], "busbar",
+        "BusbarIntTestEcho should echo its input"
+    );
 }
 
 #[tokio::test]
@@ -1548,11 +1482,15 @@ async fn test_knowledge_settings() {
         .knowledge_settings()
         .await
         .expect("knowledge_settings should succeed");
-    // Just verify deserialization works; knowledge_enabled may be false in some orgs
-    if settings.knowledge_enabled {
-        // If Knowledge is enabled, languages might be populated
-        assert!(settings.default_language.is_some() || settings.languages.is_empty());
-    }
+    assert!(
+        settings.knowledge_enabled,
+        "Knowledge should be enabled in the org. Run: cargo run --bin setup-scratch-org"
+    );
+    assert_eq!(
+        settings.default_language.as_deref(),
+        Some("en_US"),
+        "The Knowledge default language should be en_US. Run: cargo run --bin setup-scratch-org"
+    );
 }
 
 #[tokio::test]
