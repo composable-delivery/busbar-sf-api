@@ -292,7 +292,7 @@ For security vulnerabilities, see our [Security Policy](SECURITY.md)
 
 ## Requirements
 
-- Rust 1.88 or later
+- Rust 1.94 or later
 - Tokio runtime for async operations
 
 ## Documentation

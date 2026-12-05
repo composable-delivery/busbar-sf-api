@@ -4,7 +4,7 @@ version = "0.0.4"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/composable-delivery/busbar-sf-api"
-rust-version = "1.88"
+rust-version = "1.96"
 description = "Extism host bridge for sandboxed WASM access to Salesforce APIs"
 
 # Excluded from the main busbar-sf-api workspace (see root Cargo.toml

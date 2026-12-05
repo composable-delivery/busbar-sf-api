@@ -4,7 +4,7 @@ version = "0.0.4"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/composable-delivery/busbar-sf-api"
-rust-version = "1.88"
+rust-version = "1.94"
 description = "Guest SDK for building WASM plugins that interact with Salesforce via the bridge"
 
 # Exclude from workspace - compiles to wasm32-unknown-unknown only

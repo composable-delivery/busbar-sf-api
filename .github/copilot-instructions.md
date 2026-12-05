@@ -148,7 +148,7 @@ The CI pipeline (`ci.yml`) runs these parallel jobs on every PR:
 | **clippy** | `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | **test** | Unit tests + coverage via `cargo-llvm-cov`, uploaded to Codecov |
 | **docs** | `cargo doc` with `-D warnings` |
-| **msrv** | `cargo check` with Rust 1.88 |
+| **msrv** | `cargo check` with Rust 1.94 |
 | **integration** | Integration tests + coverage against real org (requires `scratch` environment) |
 
 Coverage is uploaded to Codecov with separate flags for `unit-tests` and `integration-tests`.
