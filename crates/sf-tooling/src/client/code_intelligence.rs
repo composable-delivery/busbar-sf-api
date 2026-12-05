@@ -30,7 +30,7 @@ impl super::ToolingClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::super::ToolingClient;
     use wiremock::matchers::{header, method, path, query_param};
@@ -54,7 +54,7 @@ mod tests {
         });
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v62.0/tooling/completions"))
+            .and(path("/services/data/v68.0/tooling/completions"))
             .and(query_param("type", "apex"))
             .and(header("Authorization", "Bearer test-token"))
             .respond_with(ResponseTemplate::new(200).set_body_json(mock_response))
@@ -89,7 +89,7 @@ mod tests {
         });
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v62.0/tooling/completions"))
+            .and(path("/services/data/v68.0/tooling/completions"))
             .and(query_param("type", "visualforce"))
             .and(header("Authorization", "Bearer test-token"))
             .respond_with(ResponseTemplate::new(200).set_body_json(mock_response))

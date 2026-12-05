@@ -123,8 +123,8 @@ mod tests {
             "id": "00Bxx0000000001",
             "developerName": "AllAccounts",
             "label": "All Accounts",
-            "describeUrl": "/services/data/v62.0/sobjects/Account/listviews/00Bxx0000000001/describe",
-            "resultsUrl": "/services/data/v62.0/sobjects/Account/listviews/00Bxx0000000001/results",
+            "describeUrl": "/services/data/v68.0/sobjects/Account/listviews/00Bxx0000000001/describe",
+            "resultsUrl": "/services/data/v68.0/sobjects/Account/listviews/00Bxx0000000001/results",
             "sobjectType": "Account"
         });
         let lv: ListView = serde_json::from_value(json).unwrap();
@@ -179,14 +179,14 @@ mod tests {
         let json = json!({
             "done": true,
             "listviews": [{
-                "describeUrl": "/services/data/v62.0/sobjects/Account/listviews/00Bxx0000000001/describe",
+                "describeUrl": "/services/data/v68.0/sobjects/Account/listviews/00Bxx0000000001/describe",
                 "developerName": "AllAccounts",
                 "id": "00Bxx0000000001",
                 "label": "All Accounts",
-                "resultsUrl": "/services/data/v62.0/sobjects/Account/listviews/00Bxx0000000001/results",
+                "resultsUrl": "/services/data/v68.0/sobjects/Account/listviews/00Bxx0000000001/results",
                 "sobjectType": "Account",
                 "soqlCompatible": true,
-                "url": "/services/data/v62.0/sobjects/Account/listviews/00Bxx0000000001"
+                "url": "/services/data/v68.0/sobjects/Account/listviews/00Bxx0000000001"
             }],
             "nextRecordsUrl": null,
             "size": 1,

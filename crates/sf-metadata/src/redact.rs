@@ -1,17 +1,15 @@
 //! Minimal, dependency-free secret redaction for error/log text.
 //!
-//! `sf-metadata`'s SOAP envelopes embed the session id (bearer token)
-//! verbatim in the request body (`<sessionId>{token}</sessionId>`) — if a
-//! fault/error response ever echoes request content back (some SOAP APIs do,
-//! for debugging), or a caller logs a raw response body, that token could
-//! leak into error text. This is applied at error-construction time in this
-//! crate as defense in depth, independent of whatever the caller does with
-//! the resulting `Error`.
+//! A Metadata API request carries the session id (bearer token) in its SOAP
+//! header (`<sessionId>{token}</sessionId>`), written by the transport that
+//! sends it. If a fault or error response echoes request content back, or a
+//! caller logs a raw response body, that token could reach error text. The
+//! redaction is applied at error-construction time in this crate as defense
+//! in depth, independent of whatever the caller does with the resulting
+//! `Error`.
 //!
-//! Deliberately narrow in scope (just the shape this crate's own SOAP
-//! envelopes can leak — a Salesforce session id) rather than a general
-//! secret-detection library; a fuller rollout across sf-client/sf-auth/
-//! sf-rest/sf-bulk/sf-tooling is a reasonable follow-up, not done here.
+//! The scope is the one secret a Metadata API reply can echo, a Salesforce
+//! session id; this is not a general secret-detection library.
 
 const REDACTED: &str = "[REDACTED]";
 

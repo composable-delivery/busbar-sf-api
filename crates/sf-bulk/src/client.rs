@@ -7,7 +7,9 @@ use std::time::Duration;
 use tokio::time::sleep;
 use tracing::instrument;
 
-use busbar_sf_client::{ClientConfig, SalesforceClient};
+#[cfg(feature = "reqwest")]
+use busbar_sf_client::ClientConfig;
+use busbar_sf_client::SalesforceClient;
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::types::*;
@@ -55,6 +57,9 @@ pub struct BulkApiClient {
 
 impl BulkApiClient {
     /// Create a new Bulk API client.
+    ///
+    /// Present with the `reqwest` feature; without it use [`from_client`](Self::from_client).
+    #[cfg(feature = "reqwest")]
     pub fn new(instance_url: impl Into<String>, access_token: impl Into<String>) -> Result<Self> {
         let client = SalesforceClient::new(instance_url, access_token)?;
         Ok(Self {
@@ -65,6 +70,9 @@ impl BulkApiClient {
     }
 
     /// Create a new Bulk API client with custom HTTP configuration.
+    ///
+    /// Present with the `reqwest` feature.
+    #[cfg(feature = "reqwest")]
     pub fn with_config(
         instance_url: impl Into<String>,
         access_token: impl Into<String>,
@@ -97,15 +105,10 @@ impl BulkApiClient {
         self.client.instance_url()
     }
 
-    /// Get the API version.
-    pub fn api_version(&self) -> &str {
+    /// The API version of the endpoints this client calls: always
+    /// [`API_VERSION`](busbar_sf_client::API_VERSION).
+    pub fn api_version(&self) -> &'static str {
         self.client.api_version()
-    }
-
-    /// Set the API version.
-    pub fn with_api_version(mut self, version: impl Into<String>) -> Self {
-        self.client = self.client.with_api_version(version);
-        self
     }
 
     /// Set the polling interval for job status checks.
@@ -413,6 +416,7 @@ impl BulkApiClient {
     }
 
     /// Wait for a query job to complete (internal implementation).
+    #[cfg(feature = "query-builder")]
     #[instrument(skip(self))]
     async fn wait_for_query_job_internal(&self, job_id: &str) -> Result<QueryJob> {
         let start = std::time::Instant::now();
@@ -750,7 +754,7 @@ impl BulkApiClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::*;
 
@@ -759,7 +763,32 @@ mod tests {
         let client = BulkApiClient::new("https://test.salesforce.com", "token123").unwrap();
 
         assert_eq!(client.instance_url(), "https://test.salesforce.com");
-        assert_eq!(client.api_version(), "62.0");
+        assert_eq!(client.api_version(), busbar_sf_client::API_VERSION);
+    }
+
+    #[tokio::test]
+    async fn test_requests_go_to_the_constant_api_version() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/services/data/v{}/jobs/ingest",
+                busbar_sf_client::API_VERSION
+            )))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "records": [], "done": true })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = BulkApiClient::new(server.uri(), "token").unwrap();
+
+        let jobs = client.get_all_ingest_jobs().await.unwrap();
+
+        assert!(jobs.records.is_empty());
     }
 
     #[test]
@@ -784,8 +813,8 @@ mod tests {
     fn test_normalize_url_relative() {
         let client = BulkApiClient::new("https://na1.salesforce.com", "token").unwrap();
         assert_eq!(
-            client.normalize_url("/services/data/v62.0/jobs/query/750xx/results/1"),
-            "https://na1.salesforce.com/services/data/v62.0/jobs/query/750xx/results/1"
+            client.normalize_url("/services/data/v68.0/jobs/query/750xx/results/1"),
+            "https://na1.salesforce.com/services/data/v68.0/jobs/query/750xx/results/1"
         );
     }
 
@@ -794,9 +823,9 @@ mod tests {
         let client = BulkApiClient::new("https://na1.salesforce.com", "token").unwrap();
         assert_eq!(
             client.normalize_url(
-                "https://na1.salesforce.com/services/data/v62.0/jobs/query/750xx/results/1"
+                "https://na1.salesforce.com/services/data/v68.0/jobs/query/750xx/results/1"
             ),
-            "https://na1.salesforce.com/services/data/v62.0/jobs/query/750xx/results/1"
+            "https://na1.salesforce.com/services/data/v68.0/jobs/query/750xx/results/1"
         );
     }
 
@@ -804,8 +833,8 @@ mod tests {
     fn test_normalize_url_bare_path() {
         let client = BulkApiClient::new("https://na1.salesforce.com", "token").unwrap();
         assert_eq!(
-            client.normalize_url("services/data/v62.0/jobs/query/750xx/results/1"),
-            "https://na1.salesforce.com/services/data/v62.0/jobs/query/750xx/results/1"
+            client.normalize_url("services/data/v68.0/jobs/query/750xx/results/1"),
+            "https://na1.salesforce.com/services/data/v68.0/jobs/query/750xx/results/1"
         );
     }
 
@@ -818,8 +847,8 @@ mod tests {
 
         let response_body = serde_json::json!({
             "resultUrl": [
-                "/services/data/v62.0/jobs/query/750xx000000001/results/1",
-                "/services/data/v62.0/jobs/query/750xx000000001/results/2"
+                "/services/data/v68.0/jobs/query/750xx000000001/results/1",
+                "/services/data/v68.0/jobs/query/750xx000000001/results/2"
             ],
             "nextRecordsUrl": null
         });
@@ -852,7 +881,7 @@ mod tests {
 
         let response_body = serde_json::json!({
             "resultUrl": [
-                "/services/data/v62.0/jobs/query/750xx000000002/results/1"
+                "/services/data/v68.0/jobs/query/750xx000000002/results/1"
             ]
         });
 
@@ -883,8 +912,8 @@ mod tests {
         // Mock parallel results endpoint
         let response_body = serde_json::json!({
             "resultUrl": [
-                format!("{}/services/data/v62.0/jobs/query/750xx000000003/results/1", mock_server.uri()),
-                format!("{}/services/data/v62.0/jobs/query/750xx000000003/results/2", mock_server.uri())
+                format!("{}/services/data/v68.0/jobs/query/750xx000000003/results/1", mock_server.uri()),
+                format!("{}/services/data/v68.0/jobs/query/750xx000000003/results/2", mock_server.uri())
             ]
         });
 

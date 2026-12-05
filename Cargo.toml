@@ -31,14 +31,24 @@ autotests = false
 
 [features]
 # Preserve current behavior: depending on busbar-sf-api includes all API surfaces.
-default = ["full"]
+default = ["full", "reqwest"]
+
+# Forwards the reqwest transport to every enabled member crate.
+reqwest = [
+    "busbar-sf-client?/reqwest",
+    "busbar-sf-auth?/reqwest",
+    "busbar-sf-rest?/reqwest",
+    "busbar-sf-bulk?/reqwest",
+    "busbar-sf-metadata?/reqwest",
+    "busbar-sf-tooling?/reqwest",
+]
 
 full = ["auth", "rest", "bulk", "metadata", "tooling"]
 
 client = ["dep:busbar-sf-client"]
 auth = ["client", "dep:busbar-sf-auth"]
 rest = ["auth", "dep:busbar-sf-rest"]
-bulk = ["auth", "dep:busbar-sf-bulk"]
+bulk = ["auth", "dep:busbar-sf-bulk", "busbar-sf-bulk/query-builder"]
 metadata = ["auth", "dep:busbar-sf-metadata"]
 tooling = ["auth", "dep:busbar-sf-tooling"]
 
@@ -64,7 +74,7 @@ busbar-sf-bulk = { workspace = true, optional = true }
 busbar-sf-metadata = { workspace = true, optional = true }
 busbar-sf-tooling = { workspace = true, optional = true }
 tokio.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing-subscriber.workspace = true
@@ -72,21 +82,26 @@ zip.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+# The component types tests/integration/metadata.rs creates and reads and
+# tests/integration/metadata_typed.rs deploys.
+busbar-sf-types = { workspace = true, features = ["common", "custommetadata", "integration", "layouts", "objects", "settings"] }
 
 [[bin]]
 name = "setup-scratch-org"
 path = "src/bin/setup_scratch_org.rs"
+required-features = ["full", "reqwest"]
 
 [[test]]
 name = "integration"
 path = "tests/integration.rs"
+required-features = ["full", "reqwest"]
 
 [workspace.package]
-version = "0.0.3"
+version = "0.0.4"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/composable-delivery/busbar-sf-api"
-rust-version = "1.88"
+rust-version = "1.94"
 
 [workspace.dependencies]
 # Async runtime
@@ -100,20 +115,25 @@ reqwest = { version = "0.13", default-features = false, features = [
     "deflate",
     "rustls",
 ] }
+http = "1.5"
+tower = { version = "0.5", default-features = false, features = ["util"] }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_urlencoded = "0.7"
-rmp-serde = "1"
 csv = "1.3"
 
 # XML (for SOAP/Metadata API)
-quick-xml = "0.36"
+quick-xml = "0.42.0"
+
+# Salesforce Metadata API types. No feature is enabled here: each crate names the ones it uses.
+# UNRELEASED: `git` and `branch` name the branch of busbar-sf-types that becomes 0.0.2 and are
+# removed once 0.0.2 is published.
+busbar-sf-types = { version = "0.0.2", git = "https://github.com/composable-delivery/busbar-sf-types.git", branch = "fix/generated-type-references", default-features = false }
 
 # Error handling
 thiserror = "2.0"
-anyhow = "1.0"
 
 # Logging/Tracing
 tracing = "0.1"
@@ -123,11 +143,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2.5"
 urlencoding = "2.1"
 base64 = "0.22"
-uuid = { version = "1.10", features = ["v4"] }
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "1.0", features = ["serde"] }
 bytes = "1.7"
+zeroize = "1.9"
 tempfile = "3.12"
-zip = "7.2"
+zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 dirs = "6.0"
 
 # Crypto (for JWT)
@@ -136,17 +156,16 @@ sha2 = "0.10"
 
 # Testing
 wiremock = "0.6"
-mockito = "1.5"
-tokio-test = "0.4"
 
 # Internal crates (busbar-sf-* naming, directory names stay as sf-*)
-busbar-sf-client = { version = "0.0.3", path = "crates/sf-client" }
-busbar-sf-auth = { version = "0.0.3", path = "crates/sf-auth" }
-busbar-sf-rest = { version = "0.0.3", path = "crates/sf-rest" }
-busbar-sf-bulk = { version = "0.0.3", path = "crates/sf-bulk" }
-busbar-sf-metadata = { version = "0.0.3", path = "crates/sf-metadata" }
-busbar-sf-wasm-types = { version = "0.0.3", path = "crates/sf-wasm-types" }
-busbar-sf-tooling = { version = "0.0.3", path = "crates/sf-tooling" }
+# default-features = false so a dependent that leaves the `reqwest` feature off does not
+# compile reqwest; each dependent forwards its own `reqwest` feature.
+busbar-sf-client = { version = "0.0.4", path = "crates/sf-client", default-features = false }
+busbar-sf-auth = { version = "0.0.4", path = "crates/sf-auth", default-features = false }
+busbar-sf-rest = { version = "0.0.4", path = "crates/sf-rest", default-features = false }
+busbar-sf-bulk = { version = "0.0.4", path = "crates/sf-bulk", default-features = false }
+busbar-sf-metadata = { version = "0.0.4", path = "crates/sf-metadata", default-features = false }
+busbar-sf-tooling = { version = "0.0.4", path = "crates/sf-tooling", default-features = false }
 # busbar-sf-bridge is intentionally NOT listed here: it's excluded from this
 # workspace (see [workspace] exclude above) so the public CI/lockfile never
 # needs to resolve its optional busbar-capability dependency, which lives in

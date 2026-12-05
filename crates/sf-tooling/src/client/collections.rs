@@ -214,7 +214,7 @@ impl super::ToolingClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::super::ToolingClient;
 
@@ -246,7 +246,7 @@ mod tests {
         let url = client.client.tooling_url("composite/sobjects");
         assert_eq!(
             url,
-            "https://na1.salesforce.com/services/data/v62.0/tooling/composite/sobjects"
+            "https://na1.salesforce.com/services/data/v68.0/tooling/composite/sobjects"
         );
     }
 
@@ -267,7 +267,7 @@ mod tests {
 
         assert_eq!(
             url,
-            "https://na1.salesforce.com/services/data/v62.0/tooling/composite/sobjects?ids=01p000000000001AAA,01p000000000002AAA&allOrNone=false"
+            "https://na1.salesforce.com/services/data/v68.0/tooling/composite/sobjects?ids=01p000000000001AAA,01p000000000002AAA&allOrNone=false"
         );
     }
 

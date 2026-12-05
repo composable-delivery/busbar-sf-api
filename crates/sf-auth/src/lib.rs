@@ -40,15 +40,27 @@
 
 mod credentials;
 mod error;
+mod incomplete_token_reply;
 mod jwt;
 mod oauth;
+mod sfdx_auth_url;
 mod storage;
+#[cfg(test)]
+mod test_transport;
+mod token_exchange;
 
 pub use credentials::{Credentials, SalesforceCredentials};
 pub use error::{Error, ErrorKind, Result};
+pub use incomplete_token_reply::{IncompleteTokenReply, ReplyInstanceUrl};
 pub use jwt::JwtAuth;
 pub use oauth::{OAuthClient, OAuthConfig, TokenInfo, TokenResponse, WebFlowAuth};
+pub use sfdx_auth_url::SfdxAuthUrl;
 pub use storage::{FileTokenStorage, TokenStorage};
+pub use token_exchange::{
+    ActorToken, ClientId, ClientSecret, HandlerName, RefusalSource, SubjectToken,
+    TokenExchangeRefusal, TokenExchangeRequest, TokenExchangeResponse, TokenExchangeUnreadable,
+    TokenTypeIdentifier, UnreadableBody,
+};
 
 /// Default Salesforce login URL for production.
 pub const PRODUCTION_LOGIN_URL: &str = "https://login.salesforce.com";

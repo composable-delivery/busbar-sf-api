@@ -1,10 +1,10 @@
 [package]
 name = "busbar-sf-bridge"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/composable-delivery/busbar-sf-api"
-rust-version = "1.88"
+rust-version = "1.96"
 description = "Extism host bridge for sandboxed WASM access to Salesforce APIs"
 
 # Excluded from the main busbar-sf-api workspace (see root Cargo.toml
@@ -18,11 +18,13 @@ description = "Extism host bridge for sandboxed WASM access to Salesforce APIs"
 
 [features]
 default = ["full"]
-full = ["rest", "bulk", "tooling", "metadata"]
-rest = ["dep:busbar-sf-rest", "dep:busbar-sf-client"]
-bulk = ["rest", "dep:busbar-sf-bulk"]
-tooling = ["rest", "dep:busbar-sf-tooling"]
-metadata = ["rest", "dep:busbar-sf-metadata"]
+full = ["bulk", "tooling", "metadata"]
+# The REST host functions are always compiled: every host function goes through the REST
+# client. The feature enables nothing and exists so that `features = ["rest"]` resolves.
+rest = []
+bulk = ["dep:busbar-sf-bulk"]
+tooling = ["dep:busbar-sf-tooling"]
+metadata = ["dep:busbar-sf-metadata"]
 # `busbar` feature (HostCapability integration with the private busbar repo)
 # is temporarily disabled — see crates/sf-bridge/src/capability.rs and
 # src/lib.rs. Re-enable by uncommenting this line, the busbar-capability
@@ -31,12 +33,12 @@ metadata = ["rest", "dep:busbar-sf-metadata"]
 
 [dependencies]
 # Internal crates
-busbar-sf-wasm-types = { version = "0.0.3", path = "../sf-wasm-types" }
-busbar-sf-rest = { version = "0.0.3", path = "../sf-rest", optional = true }
-busbar-sf-client = { version = "0.0.3", path = "../sf-client", optional = true }
-busbar-sf-bulk = { version = "0.0.3", path = "../sf-bulk", optional = true }
-busbar-sf-tooling = { version = "0.0.3", path = "../sf-tooling", optional = true }
-busbar-sf-metadata = { version = "0.0.3", path = "../sf-metadata", optional = true }
+busbar-sf-wasm-types = { version = "0.0.4", path = "../sf-wasm-types" }
+busbar-sf-rest = { version = "0.0.4", path = "../sf-rest" }
+busbar-sf-client = { version = "0.0.4", path = "../sf-client" }
+busbar-sf-bulk = { version = "0.0.4", path = "../sf-bulk", optional = true }
+busbar-sf-tooling = { version = "0.0.4", path = "../sf-tooling", optional = true }
+busbar-sf-metadata = { version = "0.0.4", path = "../sf-metadata", optional = true }
 
 # Extism host SDK
 extism = "1"
@@ -64,5 +66,5 @@ tracing = "0.1"
 [dev-dependencies]
 tokio = { version = "1.40", features = ["full"] }
 wiremock = "0.6"
-busbar-sf-auth = { version = "0.0.3", path = "../sf-auth" }
-chrono = { version = "0.4", features = ["serde"] }
+busbar-sf-auth = { version = "0.0.4", path = "../sf-auth" }
+jiff = "1.0"

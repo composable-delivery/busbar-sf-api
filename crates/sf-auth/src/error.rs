@@ -98,19 +98,6 @@ pub enum ErrorKind {
     Other(String),
 }
 
-impl From<reqwest::Error> for Error {
-    fn from(err: reqwest::Error) -> Self {
-        // Sanitize the error message to avoid exposing URLs with tokens
-        let message = err.to_string();
-        let sanitized = if message.contains("access_token") || message.contains("token=") {
-            "HTTP request failed (details redacted for security)".to_string()
-        } else {
-            message
-        };
-        Error::with_source(ErrorKind::Http(sanitized), err)
-    }
-}
-
 impl From<serde_json::Error> for Error {
     fn from(err: serde_json::Error) -> Self {
         Error::with_source(ErrorKind::Json(err.to_string()), err)

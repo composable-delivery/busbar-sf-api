@@ -11,11 +11,17 @@
 use serde::{de::DeserializeOwned, Serialize};
 use tracing::instrument;
 
+#[cfg(feature = "reqwest")]
+use crate::authorize::AccessToken;
+#[cfg(feature = "reqwest")]
+use crate::authorize::Authorize;
+use crate::authorize::Placement;
 use crate::client::SfHttpClient;
+#[cfg(feature = "reqwest")]
 use crate::config::ClientConfig;
 use crate::error::{Error, ErrorKind, Result};
 use crate::request::RequestBuilder;
-use crate::DEFAULT_API_VERSION;
+use crate::API_VERSION;
 
 /// High-level Salesforce API client.
 ///
@@ -25,8 +31,8 @@ use crate::DEFAULT_API_VERSION;
 ///
 /// ## Security
 ///
-/// The access token is redacted in Debug output to prevent accidental
-/// exposure in logs.
+/// The client holds no access token: requests are marked with a
+/// [`Placement`] and the transport service applies the credential.
 ///
 /// # Example
 ///
@@ -42,52 +48,59 @@ use crate::DEFAULT_API_VERSION;
 ///
 /// // POST with body and typed response
 /// let result: CreateResult = client
-///     .post_json("/services/data/v62.0/sobjects/Account", &account)
+///     .post_json("/services/data/v68.0/sobjects/Account", &account)
 ///     .await?;
 /// ```
 #[derive(Clone)]
 pub struct SalesforceClient {
     http: SfHttpClient,
     instance_url: String,
-    access_token: String,
-    api_version: String,
 }
 
 impl std::fmt::Debug for SalesforceClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SalesforceClient")
             .field("instance_url", &self.instance_url)
-            .field("access_token", &"[REDACTED]")
-            .field("api_version", &self.api_version)
+            .field("api_version", &API_VERSION)
             .finish_non_exhaustive()
     }
 }
 
 impl SalesforceClient {
     /// Create a new Salesforce client with the given instance URL and access token.
+    #[cfg(feature = "reqwest")]
     pub fn new(instance_url: impl Into<String>, access_token: impl Into<String>) -> Result<Self> {
         Self::with_config(instance_url, access_token, ClientConfig::default())
     }
 
     /// Create a new Salesforce client with custom configuration.
+    #[cfg(feature = "reqwest")]
     pub fn with_config(
         instance_url: impl Into<String>,
         access_token: impl Into<String>,
         config: ClientConfig,
     ) -> Result<Self> {
-        let http = SfHttpClient::new(config)?;
-        Ok(Self {
-            http,
-            instance_url: instance_url.into().trim_end_matches('/').to_string(),
-            access_token: access_token.into(),
-            api_version: DEFAULT_API_VERSION.to_string(),
-        })
+        let instance_url = instance_url.into();
+        let service = Authorize::new(
+            crate::transport::ReqwestService::new(&config)?,
+            AccessToken::new(access_token),
+            &instance_url,
+        )
+        .map_err(|e| Error::with_source(ErrorKind::InvalidUrl(instance_url.clone()), e))?;
+        let http = SfHttpClient::with_service(service, config);
+        Ok(Self::with_http_client(instance_url, http))
     }
 
-    /// Set the API version (e.g., "62.0").
-    pub fn with_api_version(mut self, version: impl Into<String>) -> Self {
-        self.api_version = version.into();
-        self
+    /// Create a new Salesforce client that sends with the given HTTP client.
+    ///
+    /// Every request the client builds is marked [`Placement::BearerHeader`].
+    /// The supplied client's service is responsible for applying the
+    /// credential, for example by wrapping it in [`Authorize`](crate::Authorize).
+    pub fn with_http_client(instance_url: impl Into<String>, http: SfHttpClient) -> Self {
+        Self {
+            http,
+            instance_url: instance_url.into().trim_end_matches('/').to_string(),
+        }
     }
 
     /// Get the instance URL.
@@ -95,14 +108,9 @@ impl SalesforceClient {
         &self.instance_url
     }
 
-    /// Get the access token.
-    pub fn access_token(&self) -> &str {
-        &self.access_token
-    }
-
-    /// Get the API version.
-    pub fn api_version(&self) -> &str {
-        &self.api_version
+    /// The API version of the endpoints this client calls: always [`API_VERSION`].
+    pub fn api_version(&self) -> &'static str {
+        API_VERSION
     }
 
     /// Build the full URL for a path.
@@ -121,29 +129,29 @@ impl SalesforceClient {
 
     /// Build the REST API URL for a path.
     ///
-    /// Example: `rest_url("sobjects/Account")` -> `/services/data/v62.0/sobjects/Account`
+    /// Example: `rest_url("sobjects/Account")` -> `/services/data/v68.0/sobjects/Account`
     pub fn rest_url(&self, path: &str) -> String {
         let path = path.trim_start_matches('/');
         format!(
             "{}/services/data/v{}/{}",
-            self.instance_url, self.api_version, path
+            self.instance_url, API_VERSION, path
         )
     }
 
     /// Build the Tooling API URL for a path.
     ///
-    /// Example: `tooling_url("sobjects/ApexClass")` -> `/services/data/v62.0/tooling/sobjects/ApexClass`
+    /// Example: `tooling_url("sobjects/ApexClass")` -> `/services/data/v68.0/tooling/sobjects/ApexClass`
     pub fn tooling_url(&self, path: &str) -> String {
         let path = path.trim_start_matches('/');
         format!(
             "{}/services/data/v{}/tooling/{}",
-            self.instance_url, self.api_version, path
+            self.instance_url, API_VERSION, path
         )
     }
 
     /// Build the Metadata API URL (SOAP endpoint).
     pub fn metadata_url(&self) -> String {
-        format!("{}/services/Soap/m/{}", self.instance_url, self.api_version)
+        format!("{}/services/Soap/m/{}", self.instance_url, API_VERSION)
     }
 
     /// Build the Bulk API 2.0 URL for a path.
@@ -151,7 +159,7 @@ impl SalesforceClient {
         let path = path.trim_start_matches('/');
         format!(
             "{}/services/data/v{}/jobs/{}",
-            self.instance_url, self.api_version, path
+            self.instance_url, API_VERSION, path
         )
     }
 
@@ -161,32 +169,38 @@ impl SalesforceClient {
 
     /// Create a GET request builder with authentication.
     pub fn get(&self, url: &str) -> RequestBuilder {
-        self.http.get(url).bearer_auth(&self.access_token)
+        self.http.get(url).credential(Placement::BearerHeader)
     }
 
     /// Create a POST request builder with authentication.
     pub fn post(&self, url: &str) -> RequestBuilder {
-        self.http.post(url).bearer_auth(&self.access_token)
+        self.http.post(url).credential(Placement::BearerHeader)
     }
 
     /// Create a PATCH request builder with authentication.
     pub fn patch(&self, url: &str) -> RequestBuilder {
-        self.http.patch(url).bearer_auth(&self.access_token)
+        self.http.patch(url).credential(Placement::BearerHeader)
     }
 
     /// Create a PUT request builder with authentication.
     pub fn put(&self, url: &str) -> RequestBuilder {
-        self.http.put(url).bearer_auth(&self.access_token)
+        self.http.put(url).credential(Placement::BearerHeader)
     }
 
     /// Create a DELETE request builder with authentication.
     pub fn delete(&self, url: &str) -> RequestBuilder {
-        self.http.delete(url).bearer_auth(&self.access_token)
+        self.http.delete(url).credential(Placement::BearerHeader)
     }
 
     /// Execute a request and return the raw response.
     pub async fn execute(&self, request: RequestBuilder) -> Result<crate::Response> {
         self.http.execute(request).await
+    }
+
+    /// Send a request exactly once and return the response whatever its HTTP
+    /// status: no retry, and no conversion of a 429 or 5xx status to an error.
+    pub async fn send_once(&self, request: RequestBuilder) -> Result<crate::Response> {
+        self.http.send_once(request).await
     }
 
     // =========================================================================
@@ -345,7 +359,7 @@ impl SalesforceClient {
         let encoded = urlencoding::encode(soql);
         let url = format!(
             "{}/services/data/v{}/query?q={}",
-            self.instance_url, self.api_version, encoded
+            self.instance_url, API_VERSION, encoded
         );
         self.get_json(&url).await
     }
@@ -355,7 +369,7 @@ impl SalesforceClient {
         let encoded = urlencoding::encode(soql);
         let url = format!(
             "{}/services/data/v{}/tooling/query?q={}",
-            self.instance_url, self.api_version, encoded
+            self.instance_url, API_VERSION, encoded
         );
         self.get_json(&url).await
     }
@@ -412,7 +426,7 @@ pub struct QueryResult<T> {
     pub records: Vec<T>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::*;
 
@@ -441,33 +455,61 @@ mod tests {
         // REST API URL
         assert_eq!(
             client.rest_url("sobjects/Account"),
-            "https://na1.salesforce.com/services/data/v62.0/sobjects/Account"
+            format!("https://na1.salesforce.com/services/data/v{API_VERSION}/sobjects/Account")
         );
 
         // Tooling API URL
         assert_eq!(
             client.tooling_url("sobjects/ApexClass"),
-            "https://na1.salesforce.com/services/data/v62.0/tooling/sobjects/ApexClass"
+            format!("https://na1.salesforce.com/services/data/v{API_VERSION}/tooling/sobjects/ApexClass")
         );
 
         // Bulk API URL
         assert_eq!(
             client.bulk_url("ingest"),
-            "https://na1.salesforce.com/services/data/v62.0/jobs/ingest"
+            format!("https://na1.salesforce.com/services/data/v{API_VERSION}/jobs/ingest")
         );
     }
 
     #[test]
-    fn test_api_version() {
-        let client = SalesforceClient::new("https://na1.salesforce.com", "token")
-            .unwrap()
-            .with_api_version("60.0");
+    fn test_api_version_is_the_constant() {
+        let client = SalesforceClient::new("https://na1.salesforce.com", "token").unwrap();
 
-        assert_eq!(client.api_version(), "60.0");
+        assert_eq!(client.api_version(), API_VERSION);
         assert_eq!(
-            client.rest_url("limits"),
-            "https://na1.salesforce.com/services/data/v60.0/limits"
+            client.metadata_url(),
+            format!("https://na1.salesforce.com/services/Soap/m/{API_VERSION}")
         );
+    }
+
+    #[tokio::test]
+    async fn test_requests_go_to_the_constant_api_version() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        for endpoint in ["limits", "tooling/sobjects", "query", "tooling/query"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/services/data/v{API_VERSION}/{endpoint}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "totalSize": 0,
+                    "done": true,
+                    "records": []
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let client = SalesforceClient::new(server.uri(), "token").unwrap();
+
+        let _: serde_json::Value = client.rest_get("limits").await.unwrap();
+        let _: serde_json::Value = client.tooling_get("sobjects").await.unwrap();
+        let _: QueryResult<serde_json::Value> =
+            client.query("SELECT Id FROM Account").await.unwrap();
+        let _: QueryResult<serde_json::Value> = client
+            .tooling_query("SELECT Id FROM ApexClass")
+            .await
+            .unwrap();
     }
 
     #[test]
@@ -481,7 +523,7 @@ mod tests {
         assert_eq!(client.instance_url(), "https://na1.salesforce.com");
         assert_eq!(
             client.rest_url("limits"),
-            "https://na1.salesforce.com/services/data/v62.0/limits"
+            format!("https://na1.salesforce.com/services/data/v{API_VERSION}/limits")
         );
     }
 }

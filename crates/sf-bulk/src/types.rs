@@ -263,6 +263,7 @@ pub(crate) struct CreateQueryJobRequest {
 
 impl CreateQueryJobRequest {
     /// Create a new query job request (internal).
+    #[cfg(any(feature = "query-builder", test))]
     pub(crate) fn new(soql: impl Into<String>) -> Self {
         Self {
             query: soql.into(),
@@ -619,7 +620,7 @@ mod tests {
             "numberRecordsFailed": 2,
             "createdDate": "2024-01-15T10:30:00.000Z",
             "totalProcessingTime": 5000,
-            "apiVersion": 62.0,
+            "apiVersion": 68.0,
             "concurrencyMode": "Parallel"
         });
 
@@ -630,7 +631,7 @@ mod tests {
         assert_eq!(job.number_records_processed, 100);
         assert_eq!(job.number_records_failed, 2);
         // API version should be deserialized from float to string
-        assert_eq!(job.api_version, Some("62.0".to_string()));
+        assert_eq!(job.api_version, Some("68.0".to_string()));
     }
 
     #[test]
@@ -641,11 +642,11 @@ mod tests {
             "state": "Open",
             "object": "Contact",
             "operation": "update",
-            "apiVersion": "62.0"
+            "apiVersion": "68.0"
         });
 
         let job: IngestJob = serde_json::from_value(json).unwrap();
-        assert_eq!(job.api_version, Some("62.0".to_string()));
+        assert_eq!(job.api_version, Some("68.0".to_string()));
     }
 
     #[test]
@@ -817,18 +818,18 @@ mod tests {
     fn test_parallel_results_batch_deserialization() {
         let json = r#"{
             "resultUrl": [
-                "/services/data/v62.0/jobs/query/750xx00000000001/results/1",
-                "/services/data/v62.0/jobs/query/750xx00000000001/results/2",
-                "/services/data/v62.0/jobs/query/750xx00000000001/results/3"
+                "/services/data/v68.0/jobs/query/750xx00000000001/results/1",
+                "/services/data/v68.0/jobs/query/750xx00000000001/results/2",
+                "/services/data/v68.0/jobs/query/750xx00000000001/results/3"
             ],
-            "nextRecordsUrl": "/services/data/v62.0/jobs/query/750xx00000000001/parallelResults?maxRecords=5"
+            "nextRecordsUrl": "/services/data/v68.0/jobs/query/750xx00000000001/parallelResults?maxRecords=5"
         }"#;
 
         let batch: ParallelResultsBatch = serde_json::from_str(json).unwrap();
         assert_eq!(batch.result_url.len(), 3);
         assert_eq!(
             batch.result_url[0],
-            "/services/data/v62.0/jobs/query/750xx00000000001/results/1"
+            "/services/data/v68.0/jobs/query/750xx00000000001/results/1"
         );
         assert!(batch.next_records_url.is_some());
     }
@@ -837,7 +838,7 @@ mod tests {
     fn test_parallel_results_batch_deserialization_no_next() {
         let json = r#"{
             "resultUrl": [
-                "/services/data/v62.0/jobs/query/750xx00000000001/results/1"
+                "/services/data/v68.0/jobs/query/750xx00000000001/results/1"
             ]
         }"#;
 

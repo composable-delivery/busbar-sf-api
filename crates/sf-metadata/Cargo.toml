@@ -13,22 +13,32 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-default = []
-typed = ["dep:busbar-sf-types", "dep:zip"]
+default = ["reqwest"]
+reqwest = ["busbar-sf-client/reqwest", "busbar-sf-auth/reqwest"]
+# ComponentArchive and the deploy_component methods: typed components written to a deploy
+# archive at the paths of the registry of metadata types.
+typed = ["busbar-sf-types/registry", "dep:zip"]
 
 [dependencies]
 busbar-sf-client.workspace = true
 busbar-sf-auth.workspace = true
-reqwest.workspace = true
 tokio.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
-tracing.workspace = true
 base64.workspace = true
-busbar-sf-types = { version = "0.0.1", optional = true }
+# The Metadata API's message types: `metadata_api` (which enables `packaging`, the `Package` of
+# a retrieve request) and `deploy` (`DeployOptions`). No metadata component type is enabled
+# here.
+busbar-sf-types = { workspace = true, features = ["deploy", "metadata_api"] }
 zip = { workspace = true, optional = true }
+# `overlapped-lists` reads a component whose list items have other elements between them.
+quick-xml = { workspace = true, features = ["serialize", "overlapped-lists"] }
 
 [dev-dependencies]
+# The component types the tests and doc examples send and read.
+busbar-sf-types = { workspace = true, features = ["common", "apex", "custommetadata", "fleetmanagement", "integration", "layouts", "objects", "reports", "settings", "useraccess"] }
 wiremock.workspace = true
+tower.workspace = true
+http.workspace = true
+bytes.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

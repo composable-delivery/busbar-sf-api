@@ -1,114 +1,138 @@
 //! # busbar-sf-metadata
 //!
-//! Salesforce Metadata API client for deploying and retrieving metadata.
+//! Salesforce Metadata API client: the SOAP API that deploys, retrieves, describes, lists and
+//! edits an org's metadata.
 //!
-//! ## Features
+//! | Calls of [`MetadataClient`] | Operation |
+//! |---|---|
+//! | `deploy`, `check_deploy_status`, `poll_deploy_status`, `deploy_and_wait`, `cancel_deploy`, `deploy_recent_validation` | deployment of a zip file |
+//! | `retrieve`, `retrieve_unpackaged`, `retrieve_packaged`, `check_retrieve_status`, `poll_retrieve_status`, `retrieve_unpackaged_and_wait` | retrieve into a zip file |
+//! | `describe_metadata`, `list_metadata_types`, `describe_value_type` | the org's metadata types and their fields |
+//! | `list_metadata` | the components of a type |
+//! | `create_metadata`, `read_metadata`, `update_metadata`, `upsert_metadata`, `delete_metadata`, `rename_metadata` | single components, in one call that takes effect at once |
 //!
-//! - **Deploy** - Deploy metadata packages via SOAP API
-//! - **Retrieve** - Retrieve metadata from an org
-//! - **List Metadata** - List metadata components by type
-//! - **Describe Metadata** - Get available metadata types
-//! - **Status Polling** - Automatic polling for async operations
-//! - **Typed Operations** (optional) - Type-safe deploy/retrieve with `busbar-sf-types`
+//! ## Types
 //!
-//! ## Optional Features
+//! Every request and every reply is a typed value. The messages of the API ([`DeployOptions`],
+//! [`DeployResult`], [`RetrieveRequest`], [`RetrieveResult`], [`FileProperties`],
+//! [`DescribeMetadataResult`], [`SaveResult`] and the others re-exported here) are the types
+//! `busbar-sf-types` generates from the API's declarations. They are written and read by
+//! `quick-xml`'s serde support, inside a SOAP envelope that is a typed value too.
 //!
-//! ### `typed` - Typed Metadata Operations
-//!
-//! Enable the `typed` feature to use fully-typed metadata structures from `busbar-sf-types`:
+//! This crate enables no metadata component type of `busbar-sf-types`. The calls that carry a
+//! component (`create_metadata`, `read_metadata`, `update_metadata`, `upsert_metadata`) are
+//! generic over [`MetadataType`], so the component types that exist are the ones whose
+//! features the caller enables on the types crate:
 //!
 //! ```toml
 //! [dependencies]
-//! busbar-sf-metadata = { version = "0.0.3", features = ["typed"] }
-//! busbar-sf-types = "0.0.1"  # Also add the types crate
+//! busbar-sf-metadata = "0.0.4"
+//! busbar-sf-types = { version = "0.0.2", default-features = false, features = ["integration"] }
 //! ```
 //!
-//! This enables the `TypedMetadataExt` trait for type-safe operations:
+//! ## Optional features
 //!
-//! ```rust,ignore
-//! use busbar_sf_metadata::{MetadataClient, TypedMetadataExt, DeployOptions};
-//! use busbar_sf_types::metadata::objects::CustomObject;
+//! | Feature | Adds |
+//! |---|---|
+//! | `reqwest` (default) | [`MetadataClient::new`] and [`MetadataClient::from_parts`], which send through `reqwest` |
+//! | `typed` | `ComponentArchive`, which builds the zip file of typed components and their `package.xml` without a client, and `MetadataClient::deploy_component`, `deploy_components` and `deploy_component_archive`, which deploy it |
 //!
-//! let obj = CustomObject {
-//!     full_name: Some("MyObject__c".to_string()),
-//!     label: Some("My Object".to_string()),
-//!     ..Default::default()
-//! };
-//!
-//! let async_id = client.deploy_typed(&obj, DeployOptions::default()).await?;
-//! ```
+//! With `typed`, each component is written by the types crate's Metadata API XML writer at
+//! the path its registry of metadata types gives. A type that is not one XML file per
+//! component, such as an Apex class with its body, is refused with
+//! [`ErrorKind::UnsupportedComponent`]; the documentation of `ComponentArchive` lists what is
+//! refused and has the examples.
 //!
 //! ## Example
 //!
-//! ```rust,ignore
-//! use busbar_sf_metadata::{MetadataClient, DeployOptions};
+//! ```no_run
+//! # #[cfg(feature = "reqwest")]
+//! # mod example {
+//! use busbar_sf_metadata::{
+//!     DeployOptions, ListMetadataQuery, MetadataClient, Package, PackageTypeMembers,
+//!     API_VERSION,
+//! };
 //! use busbar_sf_auth::SalesforceCredentials;
 //! use std::time::Duration;
 //!
 //! #[tokio::main]
+//! # pub
 //! async fn main() -> Result<(), busbar_sf_metadata::Error> {
 //!     let creds = SalesforceCredentials::from_env()?;
 //!     let client = MetadataClient::new(&creds)?;
 //!
-//!     // Deploy a package
+//!     // Deploy a zip file whose files are at its root, and wait for the result.
 //!     let zip_bytes = std::fs::read("package.zip")?;
-//!     let async_id = client.deploy(&zip_bytes, DeployOptions::default()).await?;
-//!
-//!     // Poll for completion
-//!     let result = client.poll_deploy_status(
-//!         &async_id,
-//!         Duration::from_secs(600),
-//!         Duration::from_secs(5),
-//!     ).await?;
-//!
+//!     let options = DeployOptions {
+//!         single_package: true,
+//!         rollback_on_error: true,
+//!         ..DeployOptions::default()
+//!     };
+//!     let started = client.deploy(&zip_bytes, &options).await?;
+//!     let result = client
+//!         .poll_deploy_status(&started.id, Duration::from_secs(600), Duration::from_secs(5))
+//!         .await?;
 //!     println!("Deploy status: {:?}", result.status);
 //!
-//!     // Retrieve metadata (with secure XML escaping)
-//!     let manifest = PackageManifest::new("62.0")
-//!         .add_type("ApexClass", vec!["*".to_string()])
-//!         .add_type("ApexTrigger", vec!["*".to_string()]);
-//!     let retrieve_id = client.retrieve_unpackaged(&manifest).await?;
+//!     // Retrieve every Apex class.
+//!     let manifest = Package {
+//!         types: vec![PackageTypeMembers {
+//!             members: vec!["*".to_string()],
+//!             name: "ApexClass".to_string(),
+//!         }],
+//!         version: API_VERSION.to_string(),
+//!         ..Package::default()
+//!     };
+//!     let retrieve = client.retrieve_unpackaged(&manifest).await?;
+//!     println!("Retrieve id: {}", retrieve.id);
 //!
-//!     // List metadata
-//!     let apex_classes = client.list_metadata("ApexClass", None).await?;
-//!     for class in apex_classes {
+//!     // List the Apex classes.
+//!     let classes = ListMetadataQuery {
+//!         r#type: "ApexClass".to_string(),
+//!         ..ListMetadataQuery::default()
+//!     };
+//!     for class in client.list_metadata(&[classes]).await? {
 //!         println!("  {}", class.full_name);
 //!     }
 //!
 //!     Ok(())
 //! }
+//! # }
+//! # fn main() {}
 //! ```
 
+mod attributes;
 mod client;
-mod deploy;
-mod describe;
+mod envelope;
 mod error;
-mod list;
+mod fault;
+mod operations;
+mod record;
 mod redact;
-mod retrieve;
-mod types;
 
 #[cfg(feature = "typed")]
-mod typed;
+mod component_archive;
 
+pub use busbar_sf_client::API_VERSION;
+pub use busbar_sf_types::metadata::deploy::{DeployOptions, TestLevel};
+/// One error of a [`SaveResult`], an [`UpsertResult`] or a [`DeleteResult`]: the Metadata
+/// API's `Error` type.
+pub use busbar_sf_types::metadata::metadata_api::Error as ComponentError;
+pub use busbar_sf_types::metadata::metadata_api::{
+    AsyncRequestState, AsyncResult, CancelDeployResult, CodeCoverageResult, CodeCoverageWarning,
+    CodeLocation, DeleteResult, DeployDetails, DeployExtensionResult, DeployExtensionStatus,
+    DeployMessage, DeployNotification, DeployProblemType, DeployResult, DeployStatus,
+    DescribeMetadataObject, DescribeMetadataResult, DescribeValueTypeResult, ExtendedErrorCode,
+    ExtendedErrorDetails, FileProperties, FlowCoverageResult, FlowCoverageWarning,
+    ListMetadataQuery, ManageableState, PicklistEntry, RetrieveMessage, RetrieveRequest,
+    RetrieveResult, RetrieveStatus, RunTestFailure, RunTestSuccess, RunTestsResult, SaveResult,
+    StatusCode, UpsertResult, ValueTypeField,
+};
+pub use busbar_sf_types::packaging::packages::{Package, PackageTypeMembers};
+pub use busbar_sf_types::traits::MetadataType;
 pub use client::MetadataClient;
-pub use deploy::{CancelDeployResult, ComponentFailure, DeployOptions, DeployResult, DeployStatus};
-pub use describe::{
-    DescribeMetadataResult, DescribeValueTypeResult, MetadataType, PicklistEntry, ValueTypeField,
-};
-pub use error::{Error, ErrorKind, Result};
-pub use list::MetadataComponent;
-pub use retrieve::{
-    PackageManifest, PackageTypeMembers, RetrieveMessage, RetrieveOptions, RetrieveResult,
-    RetrieveStatus,
-};
-pub use types::{
-    ComponentSuccess, DeleteResult, FileProperties, MetadataError, ReadResult, SaveResult,
-    SoapFault, TestFailure, TestLevel, UpsertResult, DEFAULT_API_VERSION,
-};
+pub use error::{Error, ErrorKind, Result, UnsupportedReason};
+pub use fault::SoapFault;
 
 #[cfg(feature = "typed")]
-pub use typed::TypedMetadataExt;
-
-#[cfg(feature = "typed")]
-pub use busbar_sf_types::traits::MetadataType as TypedMetadata;
+pub use component_archive::ComponentArchive;

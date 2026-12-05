@@ -48,12 +48,9 @@ async fn test_revoke_refresh_token() {
     // We MUST NOT revoke the real refresh token — it is shared across all tests
     // and across CI runs. Instead, create credentials with a dummy refresh token
     // to exercise the revoke_session(true, ...) code path.
-    let creds_with_dummy = busbar_sf_auth::SalesforceCredentials::new(
-        creds.instance_url(),
-        creds.access_token(),
-        creds.api_version(),
-    )
-    .with_refresh_token("dummy-refresh-token-for-revocation-test");
+    let creds_with_dummy =
+        busbar_sf_auth::SalesforceCredentials::new(creds.instance_url(), creds.access_token())
+            .with_refresh_token("dummy-refresh-token-for-revocation-test");
 
     // Salesforce's revoke endpoint should return 200 per RFC 7009, but some
     // environments reject fabricated tokens. Either outcome validates that
@@ -138,11 +135,8 @@ async fn test_revoke_session_without_refresh_token() {
     let login_url = login_url_for(&creds);
 
     // Create credentials without refresh token
-    let creds_no_refresh = busbar_sf_auth::SalesforceCredentials::new(
-        creds.instance_url(),
-        creds.access_token(),
-        creds.api_version(),
-    );
+    let creds_no_refresh =
+        busbar_sf_auth::SalesforceCredentials::new(creds.instance_url(), creds.access_token());
 
     // Try to revoke refresh token when none exists — should fail with InvalidInput
     let result = creds_no_refresh.revoke_session(true, login_url).await;

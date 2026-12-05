@@ -197,6 +197,5 @@ pub async fn get_revocable_credentials() -> SalesforceCredentials {
     SalesforceCredentials::new(
         shared.instance_url(),
         "00D_FABRICATED_ACCESS_TOKEN_FOR_REVOCATION_TEST",
-        shared.api_version(),
     )
 }

@@ -123,7 +123,7 @@ impl super::SalesforceRestClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::super::SalesforceRestClient;
 
@@ -274,7 +274,7 @@ mod tests {
                 "name": "Account",
                 "label": "Account",
                 "keyPrefix": "001",
-                "urls": {"sobject": "/services/data/v62.0/sobjects/Account"},
+                "urls": {"sobject": "/services/data/v68.0/sobjects/Account"},
                 "custom": false,
                 "createable": true,
                 "updateable": true,

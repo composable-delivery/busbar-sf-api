@@ -3,8 +3,11 @@
 //! This client wraps `SalesforceClient` from `sf-client` and provides
 //! typed methods for Tooling API operations.
 
-use busbar_sf_client::{ClientConfig, SalesforceClient};
+#[cfg(feature = "reqwest")]
+use busbar_sf_client::ClientConfig;
+use busbar_sf_client::SalesforceClient;
 
+#[cfg(feature = "reqwest")]
 use crate::error::Result;
 
 mod apex;
@@ -55,12 +58,18 @@ pub struct ToolingClient {
 
 impl ToolingClient {
     /// Create a new Tooling API client with the given instance URL and access token.
+    ///
+    /// Present with the `reqwest` feature; without it use [`from_client`](Self::from_client).
+    #[cfg(feature = "reqwest")]
     pub fn new(instance_url: impl Into<String>, access_token: impl Into<String>) -> Result<Self> {
         let client = SalesforceClient::new(instance_url, access_token)?;
         Ok(Self { client })
     }
 
     /// Create a new Tooling API client with custom HTTP configuration.
+    ///
+    /// Present with the `reqwest` feature.
+    #[cfg(feature = "reqwest")]
     pub fn with_config(
         instance_url: impl Into<String>,
         access_token: impl Into<String>,
@@ -85,19 +94,14 @@ impl ToolingClient {
         self.client.instance_url()
     }
 
-    /// Get the API version.
-    pub fn api_version(&self) -> &str {
+    /// The API version of the endpoints this client calls: always
+    /// [`API_VERSION`](busbar_sf_client::API_VERSION).
+    pub fn api_version(&self) -> &'static str {
         self.client.api_version()
-    }
-
-    /// Set the API version.
-    pub fn with_api_version(mut self, version: impl Into<String>) -> Self {
-        self.client = self.client.with_api_version(version);
-        self
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::*;
 
@@ -106,15 +110,6 @@ mod tests {
         let client = ToolingClient::new("https://na1.salesforce.com", "token123").unwrap();
 
         assert_eq!(client.instance_url(), "https://na1.salesforce.com");
-        assert_eq!(client.api_version(), "62.0");
-    }
-
-    #[test]
-    fn test_api_version_override() {
-        let client = ToolingClient::new("https://na1.salesforce.com", "token")
-            .unwrap()
-            .with_api_version("60.0");
-
-        assert_eq!(client.api_version(), "60.0");
+        assert_eq!(client.api_version(), busbar_sf_client::API_VERSION);
     }
 }
