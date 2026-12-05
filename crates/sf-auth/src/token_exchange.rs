@@ -1094,11 +1094,16 @@ mod tests {
     #[tokio::test]
     async fn no_secret_of_the_request_or_the_reply_appears_in_their_debug() {
         let request = format!("{:?}", full_request());
-        for secret in [SUBJECT, ACTOR, CLIENT_SECRET] {
-            assert!(!request.contains(secret), "{request}");
+        // A failure names the secret and never prints the text that holds it.
+        for (name, secret) in [
+            ("subject token", SUBJECT),
+            ("actor token", ACTOR),
+            ("client secret", CLIENT_SECRET),
+        ] {
+            assert!(!request.contains(secret), "the {name} is in the Debug text");
         }
-        assert!(request.contains("Handler_1"), "{request}");
-        assert!(request.contains("client-1"), "{request}");
+        assert!(request.contains("Handler_1"));
+        assert!(request.contains("client-1"));
         assert_eq!(
             format!("{:?}", ActorToken::new(ACTOR)),
             "ActorToken([REDACTED])"
@@ -1114,8 +1119,11 @@ mod tests {
         )
         .await;
         let reply = format!("{:?}", result.unwrap());
-        assert!(!reply.contains("SECRET"), "{reply}");
-        assert!(reply.contains("api"), "{reply}");
+        assert!(
+            !reply.contains("SECRET"),
+            "a token of the reply is in the Debug text"
+        );
+        assert!(reply.contains("api"));
     }
 
     #[tokio::test]
