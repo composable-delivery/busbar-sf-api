@@ -154,8 +154,8 @@ pub use consent::{
 
 // PR #54: Knowledge types
 pub use knowledge::{
-    DataCategoriesResponse, DataCategory, DataCategoryGroup, DataCategoryGroupsResponse,
-    KnowledgeArticle, KnowledgeArticlesResponse, KnowledgeSettings,
+    DataCategory, DataCategoryGroup, DataCategoryGroupsResponse, KnowledgeArticle,
+    KnowledgeArticlesResponse, KnowledgeLanguage, KnowledgeSettings,
 };
 
 // PR #54: User Password types

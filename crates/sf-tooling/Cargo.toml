@@ -13,14 +13,14 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-default = []
+default = ["reqwest"]
+reqwest = ["busbar-sf-client/reqwest", "busbar-sf-auth/reqwest", "busbar-sf-rest/reqwest"]
 dependencies = ["busbar-sf-client/dependencies"]
 
 [dependencies]
 busbar-sf-client.workspace = true
 busbar-sf-auth.workspace = true
 busbar-sf-rest.workspace = true
-reqwest.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

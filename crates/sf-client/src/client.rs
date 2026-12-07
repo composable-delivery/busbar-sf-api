@@ -1,48 +1,82 @@
 //! Core HTTP client with retry, compression, and Salesforce-specific handling.
 
 use std::time::Duration;
+use tower::ServiceExt;
 use tracing::{debug, info, instrument, warn};
 
 use crate::config::ClientConfig;
 use crate::error::{Error, ErrorKind, Result};
-use crate::request::{RequestBody, RequestBuilder, RequestMethod};
+use crate::request::{RequestBuilder, RequestMethod};
 use crate::response::{Response, ResponseExt};
 use crate::retry::RetryPolicy;
+use crate::transport::{transport_error, BoxError, HttpRequest, HttpResponse, HttpService};
 
 /// HTTP client for Salesforce APIs with built-in retry, compression, and error handling.
+///
+/// Requests are sent by an [`HttpService`]. [`SfHttpClient::new`] uses
+/// [`ReqwestService`](crate::ReqwestService); [`SfHttpClient::with_service`]
+/// accepts any other [`tower::Service`] over `http` types.
 #[derive(Debug, Clone)]
 pub struct SfHttpClient {
-    inner: reqwest::Client,
+    service: HttpService,
     config: ClientConfig,
 }
 
 impl SfHttpClient {
-    /// Create a new HTTP client with default configuration.
+    /// Create a new HTTP client that sends with a [`ReqwestService`](crate::ReqwestService)
+    /// built from `config`.
+    #[cfg(feature = "reqwest")]
     pub fn new(config: ClientConfig) -> Result<Self> {
-        let mut builder = reqwest::Client::builder()
-            .timeout(config.timeout)
-            .connect_timeout(config.connect_timeout)
-            .pool_idle_timeout(config.pool_idle_timeout)
-            .pool_max_idle_per_host(config.pool_max_idle_per_host)
-            .user_agent(&config.user_agent);
-
-        // Configure compression
-        if config.compression.accept_compressed {
-            builder = builder.gzip(true).deflate(true);
-        } else {
-            builder = builder.gzip(false).deflate(false);
-        }
-
-        let inner = builder
-            .build()
-            .map_err(|e| Error::with_source(ErrorKind::Config(e.to_string()), e))?;
-
-        Ok(Self { inner, config })
+        let service = crate::transport::ReqwestService::new(&config)?;
+        Ok(Self::with_service(service, config))
     }
 
     /// Create a new HTTP client with default configuration.
+    #[cfg(feature = "reqwest")]
     pub fn default_client() -> Result<Self> {
         Self::new(ClientConfig::default())
+    }
+
+    /// Create a new HTTP client that sends with the given service.
+    ///
+    /// `service` is the whole stack: each request goes to it as built, and
+    /// the client adds no layer around or inside it. A request built with
+    /// [`RequestBuilder::credential`] carries a [`Placement`](crate::Placement)
+    /// in its extensions and no credential. [`Authorize`](crate::Authorize)
+    /// in the stack writes the credential and removes the `Placement`, so it
+    /// must sit between this client and the service that sends the request,
+    /// as in `with_service(Authorize::new(inner, token, instance_url)?, config)`.
+    ///
+    /// The client cannot check that a credential was applied: it hands the
+    /// request to the outermost layer, before any `Authorize` in the stack
+    /// has run. The service that sends a request to the network must do it:
+    /// it refuses, without sending, every request that still carries a
+    /// `Placement`, by returning a boxed
+    /// [`AuthorizeError::PlacementNotApplied`](crate::AuthorizeError::PlacementNotApplied).
+    /// The client returns that refusal as
+    /// [`ErrorKind::RequestRefused`](crate::ErrorKind::RequestRefused) and
+    /// does not retry it. [`ReqwestService`](crate::ReqwestService) does this;
+    /// a service that does not sends such a request without a credential.
+    ///
+    /// The client refuses every response whose buffered body is longer than
+    /// [`ClientConfig::max_response_bytes`] with
+    /// [`ErrorKind::ResponseTooLarge`](crate::ErrorKind::ResponseTooLarge),
+    /// and does not retry it. It sees the body only once the service has
+    /// buffered all of it, so the service bounds the memory a response takes:
+    /// it stops reading a body once it exceeds `max_response_bytes` and
+    /// returns a boxed [`BodyLimitExceeded`](crate::BodyLimitExceeded), which
+    /// the client returns as the same `ResponseTooLarge`.
+    /// [`ReqwestService`](crate::ReqwestService) does this.
+    pub fn with_service<S>(service: S, config: ClientConfig) -> Self
+    where
+        S: tower::Service<HttpRequest, Response = HttpResponse> + Clone + Send + Sync + 'static,
+        S::Error: Into<BoxError>,
+        S::Future: Send + 'static,
+    {
+        Self {
+            service: HttpService::new(service.map_err(Into::into)),
+            config,
+        }
     }
 
     /// Get the client configuration.
@@ -127,103 +161,30 @@ impl SfHttpClient {
         }
     }
 
+    /// Send a request exactly once and return the response whatever its HTTP
+    /// status.
+    ///
+    /// There is no retry, and a 429 or 5xx status is not converted to an
+    /// error: the caller reads the status and the body.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request cannot be built or sent, and
+    /// [`ErrorKind::ResponseTooLarge`] when the response body is longer than
+    /// [`ClientConfig::max_response_bytes`].
+    pub async fn send_once(&self, request: RequestBuilder) -> Result<Response> {
+        self.transport(&request).await
+    }
+
     /// Execute a single request without retry logic.
     async fn execute_once(&self, request: &RequestBuilder) -> Result<Response> {
-        // Build URL with query parameters
-        let url = if !request.query_params.is_empty() {
-            let mut url = url::Url::parse(&request.url)
-                .map_err(|e| Error::with_source(ErrorKind::InvalidUrl(request.url.clone()), e))?;
-
-            // Add query parameters
-            for (key, value) in &request.query_params {
-                url.query_pairs_mut().append_pair(key, value);
-            }
-
-            url.to_string()
-        } else {
-            request.url.clone()
-        };
-
-        let mut req = self.inner.request(request.method.to_reqwest(), &url);
-
-        // Add bearer token
-        if let Some(ref token) = request.bearer_token {
-            req = req.bearer_auth(token);
-        }
-
-        // Add headers
-        for (name, value) in &request.headers {
-            req = req.header(name.as_str(), value.as_str());
-        }
-
-        // Add conditional headers
-        if let Some(ref etag) = request.if_match {
-            req = req.header("If-Match", etag.as_str());
-        }
-        if let Some(ref etag) = request.if_none_match {
-            req = req.header("If-None-Match", etag.as_str());
-        }
-        if let Some(ref ts) = request.if_modified_since {
-            req = req.header("If-Modified-Since", ts.as_str());
-        }
-        if let Some(ref ts) = request.if_unmodified_since {
-            req = req.header("If-Unmodified-Since", ts.as_str());
-        }
-
-        // Add compression headers if enabled
-        if self.config.compression.accept_compressed {
-            req = req.header("Accept-Encoding", "gzip, deflate");
-        }
-
-        // Add body
-        if let Some(ref body) = request.body {
-            req = match body {
-                RequestBody::Json(value) => req.json(value),
-                RequestBody::Text(text) => req.body(text.clone()),
-                RequestBody::Bytes(bytes) => req.body(bytes.clone()),
-                RequestBody::Form(data) => {
-                    // Serialize form data to URL-encoded format
-                    let encoded = serde_urlencoded::to_string(data).map_err(|e| {
-                        Error::with_source(
-                            ErrorKind::Serialization("Failed to encode form data".to_string()),
-                            e,
-                        )
-                    })?;
-                    req.header("Content-Type", "application/x-www-form-urlencoded")
-                        .body(encoded)
-                }
-            };
-        }
-
-        if self.config.enable_tracing {
-            debug!(
-                method = ?request.method,
-                url = %request.url,
-                "Sending request"
-            );
-        }
-
-        let response = req.send().await?;
-
-        if self.config.enable_tracing {
-            let status = response.status().as_u16();
-            let content_length = response.content_length();
-
-            if response.status().is_success() {
-                debug!(status, content_length, "Response received");
-            } else {
-                info!(status, content_length, "Non-success response");
-            }
-        }
-
-        let status = response.status().as_u16();
+        let response = self.transport(request).await?;
+        let status = response.status();
 
         // Check for rate limiting
         if status == 429 {
             let retry_after = response
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
+                .header("retry-after")
                 .and_then(|v| v.parse::<u64>().ok())
                 .map(Duration::from_secs);
 
@@ -238,7 +199,45 @@ impl SfHttpClient {
             }));
         }
 
-        Ok(Response::new(response))
+        Ok(response)
+    }
+
+    /// Build the HTTP request, send it through the service and wrap the reply.
+    async fn transport(&self, request: &RequestBuilder) -> Result<Response> {
+        let http_request = request.to_http()?;
+
+        if self.config.enable_tracing {
+            debug!(
+                method = ?request.method,
+                url = %request.url,
+                "Sending request"
+            );
+        }
+
+        let response = self
+            .service
+            .clone()
+            .oneshot(http_request)
+            .await
+            .map_err(transport_error)?;
+        let limit = self.config.max_response_bytes;
+        if response.body().len() > limit {
+            return Err(Error::new(ErrorKind::ResponseTooLarge { limit }));
+        }
+        let response = Response::from_http(response);
+
+        if self.config.enable_tracing {
+            let status = response.status();
+            let content_length = response.header("content-length");
+
+            if response.is_success() {
+                debug!(status, content_length, "Response received");
+            } else {
+                info!(status, content_length, "Non-success response");
+            }
+        }
+
+        Ok(response)
     }
 
     /// Execute a request and return the response, checking for errors.
@@ -259,6 +258,186 @@ impl SfHttpClient {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_with_service_sends_http_request_and_decodes_reply() {
+        use std::sync::{Arc, Mutex};
+
+        let recorded: Arc<Mutex<Vec<HttpRequest>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = recorded.clone();
+        let service = tower::service_fn(move |request: HttpRequest| {
+            let sink = sink.clone();
+            async move {
+                sink.lock().unwrap().push(request);
+                let response = http::Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(bytes::Bytes::from_static(br#"{"id":"001","ok":true}"#))
+                    .unwrap();
+                Ok::<_, std::convert::Infallible>(response)
+            }
+        });
+
+        let service = crate::Authorize::new(
+            service,
+            crate::AccessToken::new("token"),
+            "https://example.my.salesforce.com",
+        )
+        .unwrap();
+        let client =
+            SfHttpClient::with_service(service, ClientConfig::builder().without_retry().build());
+        let reply: serde_json::Value = client
+            .send_json(
+                client
+                    .post("https://example.my.salesforce.com/services/data/v62.0/sobjects/Account")
+                    .query("fields", "Name")
+                    .header("X-Custom", "value")
+                    .credential(crate::Placement::BearerHeader)
+                    .text("hello"),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(reply, serde_json::json!({"id": "001", "ok": true}));
+
+        let recorded = recorded.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        let request = &recorded[0];
+        assert_eq!(request.method(), http::Method::POST);
+        assert_eq!(
+            request.uri().to_string(),
+            "https://example.my.salesforce.com/services/data/v62.0/sobjects/Account?fields=Name"
+        );
+        assert_eq!(request.headers()["x-custom"], "value");
+        assert_eq!(request.headers()["authorization"], "Bearer token");
+        assert_eq!(request.body().as_ref(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn test_send_once_returns_a_500_with_its_body_after_one_call() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let service = tower::service_fn(move |_request: HttpRequest| {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let response = http::Response::builder()
+                    .status(500)
+                    .body(bytes::Bytes::from_static(b"fault body"))
+                    .unwrap();
+                Ok::<_, std::convert::Infallible>(response)
+            }
+        });
+        let client = SfHttpClient::with_service(service, ClientConfig::default());
+
+        let response = client
+            .send_once(client.get("https://example.my.salesforce.com/x"))
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), 500);
+        assert_eq!(response.text().await.unwrap(), "fault body");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// A client over a caller-supplied service that answers every request
+    /// with `reply`, with retry on and a 16-byte response limit, and the
+    /// number of requests that reached the service.
+    fn limited_client_over<F>(
+        reply: F,
+    ) -> (SfHttpClient, std::sync::Arc<std::sync::atomic::AtomicUsize>)
+    where
+        F: Fn() -> std::result::Result<HttpResponse, BoxError> + Clone + Send + Sync + 'static,
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let service = tower::service_fn(move |_request: HttpRequest| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(reply())
+        });
+        let config = ClientConfig::builder()
+            .with_retry(
+                crate::RetryConfig::default()
+                    .with_max_attempts(3)
+                    .with_initial_delay(Duration::from_millis(10)),
+            )
+            .with_max_response_bytes(16)
+            .build();
+        (SfHttpClient::with_service(service, config), calls)
+    }
+
+    #[tokio::test]
+    async fn a_caller_service_body_over_the_limit_is_refused_once() {
+        use std::sync::atomic::Ordering;
+
+        let (client, calls) = limited_client_over(|| {
+            Ok(http::Response::builder()
+                .status(200)
+                .body(bytes::Bytes::from_static(b"ZZZZZZZZZZZZZZZZZ"))
+                .expect("a status and a body make a response"))
+        });
+
+        let err = client
+            .send(client.get("https://example.my.salesforce.com/x"))
+            .await
+            .expect_err("the body is one byte over the limit");
+
+        assert!(
+            matches!(err.kind, ErrorKind::ResponseTooLarge { limit: 16 }),
+            "{err:?}"
+        );
+        assert!(!err.is_retryable());
+        assert!(!format!("{err} {err:?}").contains("ZZZZ"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_caller_service_body_at_the_limit_is_returned() {
+        let (client, _calls) = limited_client_over(|| {
+            Ok(http::Response::builder()
+                .status(200)
+                .body(bytes::Bytes::from_static(b"ZZZZZZZZZZZZZZZZ"))
+                .expect("a status and a body make a response"))
+        });
+
+        let response = client
+            .send_once(client.get("https://example.my.salesforce.com/x"))
+            .await
+            .unwrap();
+
+        assert_eq!(response.bytes().await.unwrap().len(), 16);
+    }
+
+    #[tokio::test]
+    async fn a_caller_service_that_stops_reading_is_refused_once() {
+        use std::sync::atomic::Ordering;
+
+        let (client, calls) =
+            limited_client_over(|| Err(Box::new(crate::BodyLimitExceeded::new(16)) as BoxError));
+
+        let err = client
+            .send(client.get("https://example.my.salesforce.com/x"))
+            .await
+            .expect_err("the service refused the body");
+
+        assert!(
+            matches!(err.kind, ErrorKind::ResponseTooLarge { limit: 16 }),
+            "{err:?}"
+        );
+        assert!(!err.is_retryable());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(all(test, feature = "reqwest"))]
+mod reqwest_tests {
     use super::*;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -282,13 +461,20 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let client = SfHttpClient::new(ClientConfig::builder().without_retry().build()).unwrap();
+        let config = ClientConfig::builder().without_retry().build();
+        let service = crate::Authorize::new(
+            crate::ReqwestService::new(&config).unwrap(),
+            crate::AccessToken::new("test-token"),
+            &mock_server.uri(),
+        )
+        .unwrap();
+        let client = SfHttpClient::with_service(service, config);
 
         let response = client
             .send(
                 client
                     .get(format!("{}/test", mock_server.uri()))
-                    .bearer_auth("test-token"),
+                    .credential(crate::Placement::BearerHeader),
             )
             .await
             .unwrap();
@@ -315,11 +501,7 @@ mod tests {
         let client = SfHttpClient::new(ClientConfig::builder().without_retry().build()).unwrap();
 
         let result = client
-            .send(
-                client
-                    .get(format!("{}/error", mock_server.uri()))
-                    .bearer_auth("token"),
-            )
+            .send(client.get(format!("{}/error", mock_server.uri())))
             .await;
 
         assert!(result.is_err());
@@ -340,11 +522,7 @@ mod tests {
         let client = SfHttpClient::new(ClientConfig::builder().without_retry().build()).unwrap();
 
         let result = client
-            .send(
-                client
-                    .get(format!("{}/limited", mock_server.uri()))
-                    .bearer_auth("token"),
-            )
+            .send(client.get(format!("{}/limited", mock_server.uri())))
             .await;
 
         assert!(result.is_err());
@@ -390,11 +568,7 @@ mod tests {
         .unwrap();
 
         let response = client
-            .send(
-                client
-                    .get(format!("{}/retry", mock_server.uri()))
-                    .bearer_auth("token"),
-            )
+            .send(client.get(format!("{}/retry", mock_server.uri())))
             .await
             .unwrap();
 
@@ -419,7 +593,6 @@ mod tests {
             .send(
                 client
                     .get(format!("{}/cached", mock_server.uri()))
-                    .bearer_auth("token")
                     .if_none_match("\"abc123\""),
             )
             .await

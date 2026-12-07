@@ -5,6 +5,142 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `busbar-sf-client`: `SfHttpClient::with_service` builds a client over a caller-supplied `tower` service, and `SfHttpClient::send_once` and `SalesforceClient::send_once` send a request once, without retry.
+- `busbar-sf-client`: `HttpRequest`, `HttpResponse`, `HttpService` and `BoxError` name the transport's types; `ReqwestService` is the default transport and `ReqwestService::without_redirects` one that follows no redirect.
+- `busbar-sf-client`: `RequestBuilder::credential` with `Placement` states where a request's credential goes, and `Authorize`, `AuthorizeLayer`, `AccessToken` and `AuthorizeError` apply it inside the transport.
+- `busbar-sf-client`: `SalesforceClient::with_http_client` builds a client over an `SfHttpClient`, and `Response::from_http` builds a response from an `HttpResponse`.
+- `busbar-sf-client`: `ReqwestService::from_builder` takes a `reqwest::ClientBuilder` and sets the same-origin redirect policy of `ReqwestService::new` on it, replacing any policy the caller set, so no `ReqwestService` sends a request body that carries a credential to another origin by a redirect.
+- `busbar-sf-client`: the `reqwest` feature, on by default, gates the reqwest transport.
+- `busbar-sf-client`: a response body cannot grow without bound in memory. `ClientConfig::max_response_bytes` (default `ClientConfig::DEFAULT_MAX_RESPONSE_BYTES`, 256 MiB; set with `ClientConfigBuilder::with_max_response_bytes`) is the most bytes of one body the client holds. `ReqwestService` refuses a body whose `Content-Length` exceeds it before reading and stops reading a body of unknown length once it exceeds it (`ReqwestService::with_max_response_bytes` sets the limit of a service built by `from_builder`), returning a boxed `BodyLimitExceeded`; `SfHttpClient` refuses any longer body a caller-supplied service returns. Both are the new, non-retried `ErrorKind::ResponseTooLarge { limit }`, which holds none of the body. `ClientConfig` gains the public field, so a struct literal of it must set it.
+- `busbar-sf-wasm-types`: `DEFAULT_API_VERSION` names the API version a `MetadataRetrieveRequest` uses when it names none; its value is unchanged.
+- `busbar-sf-auth`, `busbar-sf-rest`, `busbar-sf-bulk`, `busbar-sf-tooling` and `busbar-sf-metadata`: a `reqwest` feature, on by default, forwards to the `reqwest` feature of `busbar-sf-client` and of the member crates each depends on; the root `busbar-sf-api` crate has a `reqwest` feature, on by default, that forwards to every enabled member. With `default-features = false`, none of these crates compiles reqwest and a caller supplies its own transport.
+- `busbar-sf-auth`: `OAuthClient::with_http_client`, `WebFlowAuth::with_http_client` and `JwtAuth::with_http_client` send every request through a caller-supplied client.
+- `busbar-sf-auth`: `OAuthClient::exchange_token` performs the OAuth 2.0 token exchange, with `SubjectToken`, `ClientId`, `HandlerName`, `TokenExchangeResponse`, `ReplyInstanceUrl`, `TokenExchangeRefusal`, `RefusalSource`, `TokenExchangeUnreadable` and `UnreadableBody`.
+- `busbar-sf-auth`: `TokenExchangeRequest` is the RFC 8693 token exchange request, with `TokenTypeIdentifier` for the token type URIs and the redacted secrets `ActorToken` and `ClientSecret`.
+- `busbar-sf-auth`: `ReplyInstanceUrl::as_str` returns the text of an instance URL the reply held.
+- `busbar-sf-auth`: `OAuthClient::revoke_access` revokes the access token held by the client's transport.
+- `busbar-sf-auth`: `IncompleteTokenReply` holds the live access token, the refresh token, and the `instance_url`, `id`, `token_type`, `scope` and `issued_at` members of a successful token reply that a flow cannot return, and `Error::incomplete_token_reply` returns it.
+- `busbar-sf-client`: `AccessToken::expose_secret` returns the token text.
+- `busbar-sf-auth`: `SfdxAuthUrl` parses a `force://` auth URL.
+- `busbar-sf-auth`: `SalesforceCredentials::revoke_session_with_http_client` and `SalesforceCredentials::from_sfdx_auth_url_with_http_client` send their request through a caller-supplied `SfHttpClient` and are available without the `reqwest` feature; `revoke_session` and `from_sfdx_auth_url` run the same code with the default client.
+- `busbar-sf-metadata`: `MetadataClient::from_client` builds a client over a `SalesforceClient`, and `Error::http_status` returns the status of a non-2xx answer.
+- `busbar-sf-metadata`: `MetadataClient::retrieve` starts the retrieve a generated `RetrieveRequest` describes.
+- `busbar-sf-metadata`: `ErrorKind::RequestNotSerialized`, `InvalidApiVersion` and `TooManyComponents`.
+- `busbar-sf-metadata`: `ComponentArchive` builds, without a client, the zip file of typed metadata components and their `package.xml` (`typed` feature). Each component is written by the Metadata API XML writer of `busbar-sf-types` at the path its registry of metadata types gives, and the manifest is the generated `Package`. `MetadataClient::deploy_component`, `deploy_components` and `deploy_component_archive` deploy one component, several of one type, and an archive of several types; they take the generated `DeployOptions`, return the generated `AsyncResult`, and send `singlePackage` true.
+- `busbar-sf-metadata`: `ErrorKind::NoComponents`, `MissingFullName`, `InvalidFullName`, `UnexpectedFullName`, `DuplicateComponent`, `ComponentNotSerialized` and `UnsupportedComponent`, with the reason enum `UnsupportedReason` (`Unregistered`, `ContentFile`, `Child`, `InSubdirectory`, `Folder`, `OtherFileLayout`), are the refusals of a typed deployment. None holds component content.
+- `busbar-sf-metadata`: `ComponentArchive` places a type of org settings. A `SecuritySettings` is written to `settings/Security.settings` and listed in the manifest as the member `Security` of the type `Settings`; its `fullName` is absent or is `Security`, another `fullName` is `ErrorKind::UnexpectedFullName`, as it is for a `CustomLabels` not named `CustomLabels`, and a second component of one settings type is `ErrorKind::DuplicateComponent`. A component is placed by the registry type and the settings member that its `busbar_sf_types::descriptor::TypeDescriptor` states (`registry_type_name`, `settings_member`), not by its type's name, so a type outside `busbar-sf-types` states them with `TypeDescriptor::with_registry_type_name` and `with_settings_member`, and is `UnsupportedReason::Unregistered` without the first.
+- `busbar-sf-metadata`: a component of a type with a legacy suffix, such as `CustomPageWebLink`, is written with the type's suffix (`weblinks/<name>.weblink`). The registry's legacy suffix only recognises existing source files and is never written.
+
+### Breaking: `DeployOptions::default()` no longer rolls back on error
+
+`busbar-sf-metadata`: `DeployOptions` is the type `busbar-sf-types` generates, and its `default()` is every option false and no test level. Code that deploys with `DeployOptions::default()`, or with `..DeployOptions::default()` for the options it does not name, compiles unchanged and now sends three options with other values:
+
+| Option | The hand-written default | `DeployOptions::default()` now | Effect of the new value |
+|---|---|---|---|
+| `rollback_on_error` | `true` | `false` | a deployment in which a component fails keeps the components that succeeded; the Metadata API requires `true` for a production org |
+| `single_package` | `true` | `false` | an archive whose files are at its root is not read as one package |
+| `ignore_warnings` | `true` | `false` | a warning fails the deployment |
+
+Set each of the three explicitly. `deploy_component`, `deploy_components` and `deploy_component_archive` send `singlePackage` true whatever the options hold.
+
+### Breaking: `SOAP_ENVELOPE_OPEN` is removed and a SOAP body is authorized as XML
+
+`busbar-sf-client`: the constant `SOAP_ENVELOPE_OPEN` is removed. `Authorize` no longer requires the body of a request with `Placement::SoapSessionHeader` to start with that text. It reads the body as XML events with `quick-xml`, now a dependency of the crate, and writes it back with the session header added:
+
+| The body | Result |
+|---|---|
+| one XML document whose root is `Envelope` in the namespace `http://schemas.xmlsoap.org/soap/envelope/`, under any prefix or as the default namespace, with or without an XML declaration, white space, comments and processing instructions around it | a `Header` element in that namespace, under the root's prefix, is written immediately after the root's start tag; it holds `SessionHeader` in the namespace of the `SoapApi` with one `sessionId` whose text is the token, escaped. Everything else is written as it was read |
+| the `Envelope` has a `Header` child in the SOAP envelope namespace, at any position | refused with `AuthorizeError::SoapHeaderPresent` |
+| not XML, empty, another root element, an `Envelope` in another namespace or written as an empty-element tag, an unclosed root, text or a second element outside the root, or a document type declaration | refused with `AuthorizeError::NotSoapEnvelope` |
+
+A refused request is not sent. A caller that built a body from `SOAP_ENVELOPE_OPEN` writes its own SOAP 1.1 envelope.
+
+`busbar-sf-metadata`: a request no longer has a line break between the XML declaration and the `soap:Envelope` start tag.
+
+### Changed
+
+- `busbar-sf-metadata`: every request and every reply is a typed value. Requests are serialized, and replies deserialized, by `quick-xml`'s serde support, inside a typed SOAP envelope; no XML is written or searched as text. `busbar-sf-types` is a required dependency with only its API message features (`metadata_api`, `deploy`), and no metadata component type is enabled by this crate. The generated message types are re-exported at the crate root and are what the client takes and returns:
+
+  | Call | Was | Is |
+  |---|---|---|
+  | `deploy` | `(&[u8], DeployOptions) -> String` with the hand-written options | `(&[u8], &DeployOptions) -> AsyncResult` with the generated options |
+  | `check_deploy_status`, `poll_deploy_status`, `deploy_and_wait` | the hand-written `DeployResult` | the generated `DeployResult`, whose component and test results are under `details` |
+  | `cancel_deploy` | the hand-written `CancelDeployResult` | the generated `CancelDeployResult` |
+  | `retrieve_unpackaged`, `retrieve_unpackaged_and_wait` | `&PackageManifest`, returning the id | `&Package`, returning `AsyncResult` |
+  | `retrieve_packaged` | `(&str) -> String` | `(package_name, api_version) -> AsyncResult` |
+  | `check_retrieve_status`, `poll_retrieve_status` | the hand-written `RetrieveResult` | the generated `RetrieveResult` |
+  | `describe_metadata`, `describe_value_type` | hand-written results | the generated `DescribeMetadataResult` and `DescribeValueTypeResult` |
+  | `list_metadata` | `(&str, Option<&str>) -> Vec<MetadataComponent>` | `(&[ListMetadataQuery]) -> Vec<FileProperties>` |
+  | `create_metadata`, `update_metadata`, `upsert_metadata` | `(&str, &[serde_json::Value])` | `(&[T])` for any `T: MetadataType`, returning the generated `SaveResult` or `UpsertResult` |
+  | `read_metadata` | `(&str, &[&str]) -> ReadResult` of JSON values | `(&[&str]) -> Vec<Option<T>>`, `None` for a name the org holds no component for |
+  | `delete_metadata`, `rename_metadata` | hand-written results | the generated `DeleteResult` and `SaveResult` |
+
+- `busbar-sf-metadata`: every member of `DeployOptions` is sent as given, `run_tests` included whatever the test level.
+- `busbar-sf-metadata`: `ErrorKind::RetrieveFailed` holds the `RetrieveResult`, as `DeploymentFailed` holds the `DeployResult`; it held the error message. The message of `DeploymentFailed` also names the test failures.
+- `busbar-sf-metadata`: `ErrorKind::Http` is `Http { status, body, omitted_bytes }`; it was `Http(String)` and held only the status. `body` is the reply's body with anything of the form of a session id replaced, cut to its first 2048 bytes, and the message shows it and says when it is cut. The error has no source.
+- `busbar-sf-metadata`: `ErrorKind::Timeout` is `Timeout { async_process_id, timeout }`; it was a unit variant that named no deployment or retrieve. `poll_deploy_status` and `poll_retrieve_status` read the state again after a read that fails by a connection failure or a request timeout, where they returned that error; when the time runs out after such a read, its error is the source of the `Timeout`. A SOAP fault, a non-2xx reply and a reply that does not parse still end the poll at once.
+- `busbar-sf-metadata`: every error of `deploy_and_wait` and `retrieve_unpackaged_and_wait` after the deployment or retrieve has started names it, and `Error::async_process_id` returns its id. An error that named none, such as a SOAP fault on a read of the status, is now the source of an error of the new kind `ErrorKind::StatusNotRead { async_process_id, cause }`.
+- `busbar-sf-metadata`: `read_metadata` reads a `records` element only when its `xsi:type` attribute states the Metadata API name of the type asked for, compared after any prefix; an element that states another type, or none, is an `ErrorKind::Parse` that names both. More than ten names are refused with `ErrorKind::TooManyComponents` before anything is sent, as `delete_metadata` refuses them.
+- `busbar-sf-metadata`: a reply is read as a SOAP fault only when the first element of its SOAP body is `Fault` in the SOAP envelope namespace, under any prefix; an element named `Fault` in another namespace is not the operation's `Response` and is an `ErrorKind::Parse`. The crate no longer depends on `tracing`.
+- `busbar-sf-metadata`: `ErrorKind::Parse` holds the deserializer's message with anything of the form of a session id replaced, and has no source. A reply whose body holds the `Response` element of another operation is this error.
+- `busbar-sf-metadata`: `SoapFault` derives `Deserialize`, `PartialEq` and `Eq` and no longer `Serialize`.
+- `busbar-sf-bridge`: `sf_metadata_retrieve` asks for the metadata of a packaged retrieve at the request's `api_version`; it was the client's version. `sf_metadata_deploy` accepts the test level `RunRelevantTests`.
+- `busbar-sf-bridge`: `sf_metadata_deploy` refuses, with the code `INVALID_REQUEST` and before anything is sent, a request that names tests in `run_tests` while its `test_level` is not `RunSpecifiedTests`.
+- `busbar-sf-bridge`: the REST host functions are always compiled, and `busbar-sf-rest` and `busbar-sf-client` are required dependencies. The `rest` feature enables nothing and remains so that `features = ["rest"]` resolves; `bulk`, `tooling` and `metadata` each add their own host functions. A build with no feature is the bridge with the REST host functions; it did not compile without warnings, and nothing in it could be constructed.
+- `busbar-sf-metadata`: `ErrorKind` is `#[non_exhaustive]` and gains the variants above, so a match on it outside the crate needs a wildcard arm.
+- `busbar-sf-metadata`: a typed deployment produces Metadata API XML. `TypedMetadataExt::deploy_typed` and `deploy_typed_batch` wrote JSON inside an XML root element, which Salesforce does not accept, placed files with a table of sixteen types and a fallback directory, and reported refusals as `ErrorKind::Other`. They are replaced by `MetadataClient::deploy_component` and `deploy_components` (see Added and Removed). A type that is not one XML file per component (one with content files such as `ApexClass`, a child type such as `CustomField`, a type whose files are in subdirectories of its directory such as `Report`, a folder type, or a type whose descriptor names no type of the registry) is now refused with `ErrorKind::UnsupportedComponent` instead of being written to a guessed path.
+- `busbar-sf-auth`: `SfdxAuthUrl::parse` splits the credentials from the instance at the last `@`, so an email-shaped username no longer leaks into the instance, and it refuses an empty client id, refresh token or instance with `ErrorKind::InvalidInput`.
+- `busbar-sf-auth`: `OAuthClient` and `JwtAuth` build their default client once and reuse it, shared by their clones, instead of building one per request; the token exchange's no-redirect client is built once separately.
+- Constructors that build the default reqwest client exist only with the `reqwest` feature, which is on by default: `OAuthClient::new`, `WebFlowAuth::new`, `JwtAuth::new`, `JwtAuth::from_key_file`, `SalesforceCredentials::revoke_session` and `SalesforceCredentials::from_sfdx_auth_url` in `busbar-sf-auth`; `SalesforceRestClient::new` and `with_config`; `BulkApiClient::new` and `with_config`; `ToolingClient::new` and `with_config`; `MetadataClient::new` and `from_parts`. Without the feature use `with_http_client` (`busbar-sf-auth`) or `from_client` (the other crates).
+- `busbar-sf-bulk`: with the `query-builder` feature off, the query-job internals that only it uses are no longer compiled.
+- `busbar-sf-client`: a request refused by the `Authorize` layer returns `ErrorKind::RequestRefused`, which is not retryable and has the `AuthorizeError` as its `source()`; it was a retried `ErrorKind::Connection`. Any other error from a caller-supplied service is still `ErrorKind::Connection`.
+- `busbar-sf-client`: `ErrorKind` is `#[non_exhaustive]`, and gains the `RequestRefused` variant.
+- `busbar-sf-client`: `Authorize` removes the `Placement` from a request's extensions once it applies the credential, and `AuthorizeError` gains `PlacementNotApplied`.
+- `busbar-sf-client`: `Placement::SoapSessionHeader` is `Placement::SoapSessionHeader(SoapApi)`, and the `SessionHeader` it writes is in the namespace of that `SoapApi` (Metadata, Apex, Partner, Enterprise or Tooling), so a request to any of those SOAP APIs can be authorized; it was always the Metadata API namespace. A body whose `Envelope` already has a `Header` child in the SOAP envelope namespace is refused with the new `AuthorizeError::SoapHeaderPresent` instead of receiving a second header.
+- `busbar-sf-client`: `ReqwestService` refuses, before any network I/O, a request that still carries a `Placement`, with `AuthorizeError::PlacementNotApplied`, which `SfHttpClient` returns as the non-retryable `ErrorKind::RequestRefused`; such a request was sent with no credential. Its `tower::Service::Error` is `BoxError` instead of `reqwest::Error`.
+- `busbar-sf-auth`: `OAuthClient::revoke_access` on a client made with `OAuthClient::new` returns `ErrorKind::Config` and sends nothing; it sent a revocation with an empty body.
+- `busbar-sf-client`: the API version is `68.0`. `DEFAULT_API_VERSION` is renamed `API_VERSION`, since it is the only version a client sends to and no longer a default, and `busbar-sf-metadata::API_VERSION` re-exports it in place of `busbar-sf-metadata::DEFAULT_API_VERSION`.
+- Every client sends to `busbar_sf_client::API_VERSION` and cannot be pointed at another version, because the request and reply types describe that version only (see Removed). `api_version()` on `SalesforceClient`, `SalesforceRestClient`, `BulkApiClient`, `ToolingClient` and `MetadataClient` returns that constant as a `&'static str`.
+- `busbar-sf-auth`: `SalesforceCredentials::new(instance_url, access_token, api_version)` is `SalesforceCredentials::new(instance_url, access_token)`, and `TokenResponse::to_credentials(&self, api_version)` is `TokenResponse::to_credentials(&self)`. `SalesforceCredentials::api_version` is an inherent method that returns `busbar_sf_client::API_VERSION`, and the URLs the credentials build name that version.
+- `busbar-sf-auth`: `SalesforceCredentials::from_env` no longer reads `SF_API_VERSION` or `SALESFORCE_API_VERSION`, and `SalesforceCredentials::from_sfdx_alias` no longer takes the `apiVersion` the `sf` CLI reports.
+- `busbar-sf-client`: `Response::into_inner` returns an `HttpResponse`.
+- `busbar-sf-client`: `RequestMethod` converts to `http::Method` with `From`.
+- `busbar-sf-client`: the reqwest transport follows no redirect to another origin.
+- `busbar-sf-auth`: a token reply that holds an `access_token` is read member by member in the refresh, web server and JWT bearer flows; an optional member of another type is read as absent.
+- `busbar-sf-auth`: an `access_token` or `instance_url` that is empty or only white space is an error in the refresh, web server and JWT bearer flows, and an empty `access_token` is an error in the token exchange.
+- `busbar-sf-auth`: no flow sends a request the caller did not ask for. When a successful token reply holds an access token but no usable `instance_url`, `OAuthClient::refresh_token`, `WebFlowAuth::exchange_code` and `JwtAuth::authenticate` send no revocation and return the `ErrorKind::Json` error with an `IncompleteTokenReply` as its source, which holds that live token for the caller to use or to revoke with `OAuthClient::revoke_token`.
+- `busbar-sf-auth`: `OAuthClient::exchange_token` returns the same `IncompleteTokenReply` error when a successful reply's `instance_url` is present and is not a string or `null`; it returned the token with `ReplyInstanceUrl::NotText`. `TokenExchangeResponse::instance_url` is an `Option<String>`, and `ReplyInstanceUrl` describes `IncompleteTokenReply::instance_url`.
+- `busbar-sf-auth`: `OAuthClient::exchange_token(&SubjectToken, &ClientId, &HandlerName, &str)` is `OAuthClient::exchange_token(&TokenExchangeRequest, &str)`. The subject token type is the caller's (it was always `jwt`), `token_handler` is optional and sent only when set (it was required), and `scope`, `client_secret`, `actor_token` with `actor_token_type`, `requested_token_type`, `audience` and `resource` are sent when set.
+- `busbar-sf-auth`: `TokenExchangeResponse` keeps the reply's `token_type`, `issued_token_type`, `refresh_token`, `scope`, `id`, `issued_at`, `expires_in` and `signature` when present; it kept only `access_token` and `instance_url`. Its `Debug` redacts `refresh_token` and `signature`.
+- `busbar-sf-auth`: the error for a refused token request has no source and holds no part of the reply other than an `error` code of the shape `[a-z0-9_]{1,64}` and the `error_description` text; any other code is `unrecognized_error`.
+- `busbar-sf-auth`: `JwtAuth::with_expiration` takes a `jiff::SignedDuration` instead of a `chrono::Duration`, and the `chrono` dependency, which RUSTSEC-2026-0543 reports unmaintained, is replaced by `jiff`; the token file's `stored_at` text is unchanged.
+- `busbar-sf-bulk`, `busbar-sf-client` and `busbar-sf-rest`: the unused `chrono` dependency is removed; no public item changes.
+- `busbar-sf-metadata`: `MetadataClient::from_parts` returns a `Result`, and the client sends through `busbar-sf-client`.
+- `busbar-sf-metadata`: the `quick-xml` dependency is 0.42.0, which fixes RUSTSEC-2026-0194 and RUSTSEC-2026-0195.
+
+### Removed
+
+- `busbar-sf-client`: `ReqwestService::from_client`, which kept the caller's own redirect policy; `ReqwestService::from_builder` replaces it.
+- `busbar-sf-client`: `SalesforceClient::access_token`, `RequestBuilder::bearer_auth` and `RequestMethod::to_reqwest`.
+- `busbar-sf-metadata`: `MetadataClient::with_http_client` and `From<reqwest::Error>` for `Error`.
+- `with_api_version` on `SalesforceClient`, `SalesforceRestClient`, `BulkApiClient`, `ToolingClient`, `MetadataClient` and `SalesforceCredentials`, and the `api_version` method of the `Credentials` trait. The version written in a package manifest (`Package::version`, `ComponentArchive::new`, `MetadataRetrieveRequest::api_version`) is still the caller's.
+- `busbar-sf-metadata`: the `TypedMetadataExt` trait and its methods `deploy_typed` and `deploy_typed_batch` (`typed` feature). Use the inherent methods `MetadataClient::deploy_component` and `deploy_components`, which take the generated `&DeployOptions` and return the `AsyncResult` in place of its id.
+- `busbar-sf-metadata`: the hand-written types `PackageManifest`, `PackageTypeMembers`, `RetrieveOptions`, `MetadataComponent`, `MetadataType` (the struct), `ComponentFailure`, `ComponentSuccess`, `TestFailure`, `MetadataError` and `ReadResult`, and the hand-written `DeployOptions`, `DeployResult`, `DeployStatus`, `CancelDeployResult`, `RetrieveResult`, `RetrieveStatus`, `RetrieveMessage`, `FileProperties`, `DescribeMetadataResult`, `DescribeValueTypeResult`, `ValueTypeField`, `PicklistEntry`, `SaveResult`, `UpsertResult`, `DeleteResult` and `TestLevel`, whose names are now the generated types of `busbar-sf-types`. `MetadataType` at the crate root is the component trait of `busbar-sf-types`, which the alias `TypedMetadata` named.
+- `busbar-sf-metadata`: `ErrorKind::Deploy`, `Retrieve`, `InvalidResponse` and `Other`, which nothing returns.
+- `busbar-sf-metadata`: the `serde_json` dependency.
+
+### Fixed
+
+- `busbar-sf-metadata`: `describe_value_type` reads a field of a nested type with its own name and type and with its nested fields; the name and type were those of its first nested field, and the nested fields were lost.
+- `busbar-sf-metadata`: `check_deploy_status` with details reads the deployment's own `id` and `success`; they were those of the first component.
+- `busbar-sf-metadata`: text of a reply is unescaped, so `&lt;` in a test failure's message is read as `<`.
+- `busbar-sf-metadata`: `deploy_recent_validation` sends the element `validationID` the API declares; it sent `validationId`.
+- `busbar-sf-metadata`: `read_metadata` returns every component of the reply; it returned one JSON value for the whole reply, with the `fullName` and `label` of the first component and the reply's text.
+
 ## [0.0.3] - 2026-02-01
 
 ### Architecture

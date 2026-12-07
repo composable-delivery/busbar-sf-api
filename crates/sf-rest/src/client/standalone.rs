@@ -120,7 +120,7 @@ impl super::SalesforceRestClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::super::SalesforceRestClient;
 

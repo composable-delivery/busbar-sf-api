@@ -6,7 +6,8 @@ We provide security updates for the following versions:
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.0.x   | :white_check_mark: |
+| 0.0.4 (unreleased) | :white_check_mark: |
+| 0.0.3   | :white_check_mark: |
 | < 0.0.3 | :x:                |
 
 ## Reporting a Vulnerability
@@ -94,11 +95,7 @@ let query = format!("SELECT Id FROM Account WHERE Name = '{}'", name);
 
 **Example:**
 ```rust
-let creds = SalesforceCredentials::new(
-    "https://na1.salesforce.com",
-    "super_secret_token",
-    "62.0"
-);
+let creds = SalesforceCredentials::new("https://na1.salesforce.com", "super_secret_token");
 
 println!("{:?}", creds);
 // Output: SalesforceCredentials { instance_url: "...", access_token: "[REDACTED]", ... }
