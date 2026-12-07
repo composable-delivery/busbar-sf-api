@@ -390,13 +390,14 @@ mod tests {
     use busbar_sf_types::descriptor::{catalog, TypeKind};
     use busbar_sf_types::metadata::apex::{ApexClass, StaticResource};
     use busbar_sf_types::metadata::custommetadata::{CustomLabel, CustomLabels, CustomPageWebLink};
-    use busbar_sf_types::metadata::fleetmanagement::IndustriesManufacturingSettings;
     use busbar_sf_types::metadata::integration::RemoteSiteSetting;
     use busbar_sf_types::metadata::layouts::Layout;
     use busbar_sf_types::metadata::objects::{CustomField, CustomObject};
     use busbar_sf_types::metadata::reports::{Report, ReportFolder};
     use busbar_sf_types::metadata::useraccess::UserAuthCertificate;
-    use busbar_sf_types::settings::org_settings::{PathAssistantSettings, SecuritySettings};
+    use busbar_sf_types::settings::org_settings::{
+        LeadConvertSettings, PathAssistantSettings, SecuritySettings,
+    };
     use serde::{Deserialize, Serialize};
     use zip::ZipArchive;
 
@@ -1122,27 +1123,27 @@ mod tests {
 
     #[test]
     fn a_type_named_settings_with_a_registry_type_of_its_own_is_placed_by_that_type() {
-        let manufacturing = IndustriesManufacturingSettings {
-            full_name: Some("Plant".to_string()),
-            enable_ind_manufacturing: Some(true),
-            ..IndustriesManufacturingSettings::default()
+        let lead_convert = LeadConvertSettings {
+            full_name: Some("LeadConvertSettings".to_string()),
+            allow_owner_change: Some(true),
+            ..LeadConvertSettings::default()
         };
         let mut archive = ComponentArchive::new(API_VERSION);
-        archive.add(&manufacturing).unwrap();
+        archive.add(&lead_convert).unwrap();
         assert_eq!(
             archive.paths().collect::<Vec<_>>(),
-            ["IndustriesManufacturingSettings/Plant.settings"]
+            ["LeadConvertSettings/LeadConvertSettings.LeadConvertSetting"]
         );
         assert_eq!(
             manifest_types(&archive.package()),
-            [("IndustriesManufacturingSettings", vec!["Plant"])]
+            [("LeadConvertSettings", vec!["LeadConvertSettings"])]
         );
-        let unnamed = IndustriesManufacturingSettings::default();
+        let unnamed = LeadConvertSettings::default();
         assert!(
             matches!(
                 refusal(&unnamed),
                 ErrorKind::MissingFullName {
-                    metadata_type: "IndustriesManufacturingSettings"
+                    metadata_type: "LeadConvertSettings"
                 }
             ),
             "a component of a registry type of its own is named by its full name"

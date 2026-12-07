@@ -36,7 +36,7 @@ quick-xml = { workspace = true, features = ["serialize", "overlapped-lists"] }
 
 [dev-dependencies]
 # The component types the tests and doc examples send and read.
-busbar-sf-types = { workspace = true, features = ["common", "apex", "custommetadata", "fleetmanagement", "integration", "layouts", "objects", "reports", "settings", "useraccess"] }
+busbar-sf-types = { workspace = true, features = ["common", "apex", "custommetadata", "integration", "layouts", "objects", "reports", "settings", "useraccess"] }
 wiremock.workspace = true
 tower.workspace = true
 http.workspace = true
