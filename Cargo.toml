@@ -128,9 +128,9 @@ csv = "1.3"
 quick-xml = "0.42.0"
 
 # Salesforce Metadata API types. No feature is enabled here: each crate names the ones it uses.
-# UNRELEASED: `git` and `branch` name the branch of busbar-sf-types that becomes 0.0.2 and are
+# UNRELEASED: `git` and `rev` name the commit of busbar-sf-types main that is 0.0.2 and are
 # removed once 0.0.2 is published.
-busbar-sf-types = { version = "0.0.2", git = "https://github.com/composable-delivery/busbar-sf-types.git", branch = "fix/generated-type-references", default-features = false }
+busbar-sf-types = { version = "0.0.2", git = "https://github.com/composable-delivery/busbar-sf-types.git", rev = "ca50e7d32fe221b4e9b0e95a26f61312428992ac", default-features = false }
 
 # Error handling
 thiserror = "2.0"
