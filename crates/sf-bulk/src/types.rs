@@ -272,20 +272,6 @@ impl CreateQueryJobRequest {
             line_ending: LineEnding::default(),
         }
     }
-
-    /// Use queryAll instead of query (includes deleted records).
-    #[allow(dead_code)]
-    pub(crate) fn with_query_all(mut self) -> Self {
-        self.operation = BulkOperation::QueryAll;
-        self
-    }
-
-    /// Set the column delimiter.
-    #[allow(dead_code)]
-    pub(crate) fn with_column_delimiter(mut self, delimiter: ColumnDelimiter) -> Self {
-        self.column_delimiter = delimiter;
-        self
-    }
 }
 
 // =============================================================================

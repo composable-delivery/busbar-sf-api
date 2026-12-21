@@ -168,13 +168,6 @@ pub fn default_token_dir() -> Result<PathBuf> {
     Ok(home.join(".sf-api").join("tokens"))
 }
 
-/// Get the default token storage path.
-#[allow(dead_code)]
-pub fn default_token_path(key: &str) -> Result<PathBuf> {
-    let dir = default_token_dir()?;
-    Ok(dir.join(format!("{}.json", key)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
