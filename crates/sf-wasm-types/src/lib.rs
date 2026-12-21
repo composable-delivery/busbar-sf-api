@@ -1162,10 +1162,21 @@ pub struct PlatformEventSchemaRequest {
 }
 
 /// Request for set user password.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// [`Debug`] prints `user_id` and redacts `password`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SetUserPasswordRequest {
     pub user_id: String,
     pub password: String,
+}
+
+impl std::fmt::Debug for SetUserPasswordRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetUserPasswordRequest")
+            .field("user_id", &self.user_id)
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Request for read consent.
@@ -1464,6 +1475,18 @@ mod tests {
         let err: BridgeResult<u32> = BridgeResult::err("FAIL", "failed");
         assert!(err.is_err());
         assert!(!err.is_ok());
+    }
+
+    #[test]
+    fn set_user_password_request_debug_redacts_the_password() {
+        let request = SetUserPasswordRequest {
+            user_id: "005xx000001Svf0AAC".to_string(),
+            password: "hunter2-Secret!".to_string(),
+        };
+        let shown = format!("{request:?}");
+        assert!(!shown.contains("hunter2-Secret!"));
+        assert!(shown.contains("005xx000001Svf0AAC"));
+        assert!(shown.contains("[REDACTED]"));
     }
 
     #[test]
