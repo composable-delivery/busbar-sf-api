@@ -158,7 +158,7 @@ pub fn query_accounts(input: String) -> FnResult<Json<Vec<serde_json::Value>>> {
 - `tooling` - Tooling API endpoints
 - `metadata` - Metadata API endpoints
 - `rest` - enables nothing: the REST API endpoints are always compiled, with no feature and with any
-- `busbar` - Implement Busbar's `HostCapability` trait for use with Busbar runtime
+- `busbar` - Implement Busbar's `HostCapability` trait for use with Busbar runtime. The feature is disabled in this crate's manifest, because its `busbar-capability` dependency is in a private repository, so it cannot be enabled from this repository.
 
 ### Busbar Capability Integration
 
