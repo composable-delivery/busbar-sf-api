@@ -30,8 +30,8 @@ base64.workspace = true
 jiff.workspace = true
 dirs.workspace = true
 
-# JWT support
-jsonwebtoken.workspace = true
+# JWT support. `aws_lc_rs` is the backend jsonwebtoken signs with; exactly one must be enabled.
+jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 sha2.workspace = true
 
 [dev-dependencies]
@@ -42,4 +42,4 @@ tower.workspace = true
 http.workspace = true
 bytes.workspace = true
 # Generates the RSA key the JWT flow test signs with, so no key is stored in the repository.
-aws-lc-rs = "1.19"
+aws-lc-rs = "1.20"

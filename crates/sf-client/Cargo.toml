@@ -35,7 +35,7 @@ urlencoding.workspace = true
 quick-xml.workspace = true
 
 # For retry with jitter
-rand = "0.9"
+rand = "0.10"
 
 # For sanitizing error messages (lightweight regex)
 regex-lite = "0.1"
