@@ -32,7 +32,6 @@ dirs.workspace = true
 
 # JWT support. `aws_lc_rs` is the backend jsonwebtoken signs with; exactly one must be enabled.
 jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
-sha2.workspace = true
 
 [dev-dependencies]
 wiremock.workspace = true

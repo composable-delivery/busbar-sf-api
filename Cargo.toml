@@ -152,7 +152,6 @@ dirs = "7.0"
 
 # Crypto (for JWT)
 jsonwebtoken = "12.0"
-sha2 = "0.11"
 
 # Testing
 wiremock = "0.6"

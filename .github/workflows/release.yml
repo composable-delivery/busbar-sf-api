@@ -38,7 +38,7 @@ jobs:
             - uses: actions/checkout@v7
 
             - name: Install Rust
-              uses: dtolnay/rust-toolchain@stable
+              run: rustup toolchain install
 
             # No private-repo access needed: busbar-sf-bridge (the only crate
             # with an optional dependency on the private composable-delivery/
