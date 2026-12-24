@@ -197,7 +197,7 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-busbar-sf-guest-sdk = "0.0.3"
+busbar-sf-guest-sdk = "0.0.4"
 extism-pdk = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

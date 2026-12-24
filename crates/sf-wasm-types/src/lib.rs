@@ -691,17 +691,19 @@ pub struct MetadataDeployResult {
 /// Request to retrieve metadata as a zip package.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MetadataRetrieveRequest {
-    /// If true, retrieve a named managed package.
+    /// If true, retrieve the components of the package the org holds under `package_name`,
+    /// managed or unmanaged.
     /// If false, retrieve unpackaged metadata using the `types` field.
     #[serde(default)]
     pub is_packaged: bool,
-    /// For packaged retrieval: the managed package name.
+    /// For packaged retrieval: the name of the package in the org.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package_name: Option<String>,
     /// For unpackaged retrieval: the metadata types to include.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<MetadataPackageType>,
-    /// API version for the package manifest (default: "62.0").
+    /// The API version the org returns the metadata as, which is also the version of the
+    /// package manifest of an unpackaged retrieval (default: "68.0").
     #[serde(default = "default_api_version")]
     pub api_version: String,
 }
@@ -715,8 +717,11 @@ pub struct MetadataPackageType {
     pub members: Vec<String>,
 }
 
+/// Salesforce API version a [`MetadataRetrieveRequest`] uses when it names none.
+pub const DEFAULT_API_VERSION: &str = "68.0";
+
 fn default_api_version() -> String {
-    "65.0".to_string()
+    DEFAULT_API_VERSION.to_string()
 }
 
 /// Response from a metadata retrieve request (async process ID).
@@ -1116,6 +1121,8 @@ pub struct DescribeNamedLayoutRequest {
 /// Request for knowledge articles.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KnowledgeArticlesRequest {
+    /// Sent as the `Accept-Language` header, for example `en-US`.
+    pub language: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1125,16 +1132,15 @@ pub struct KnowledgeArticlesRequest {
 /// Request for data category groups.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DataCategoryGroupsRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sobject: Option<String>,
+    /// Whether each top category omits its child categories.
+    pub top_categories_only: bool,
 }
 
-/// Request for data categories.
+/// Request for one data category of a group.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DataCategoriesRequest {
+pub struct DataCategoryRequest {
     pub group: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sobject: Option<String>,
+    pub category: String,
 }
 
 /// Request for app menu.
@@ -1156,10 +1162,21 @@ pub struct PlatformEventSchemaRequest {
 }
 
 /// Request for set user password.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// [`Debug`] prints `user_id` and redacts `password`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SetUserPasswordRequest {
     pub user_id: String,
     pub password: String,
+}
+
+impl std::fmt::Debug for SetUserPasswordRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetUserPasswordRequest")
+            .field("user_id", &self.user_id)
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Request for read consent.
@@ -1341,7 +1358,7 @@ pub mod host_fn_names {
     pub const KNOWLEDGE_SETTINGS: &str = "sf_knowledge_settings";
     pub const KNOWLEDGE_ARTICLES: &str = "sf_knowledge_articles";
     pub const DATA_CATEGORY_GROUPS: &str = "sf_data_category_groups";
-    pub const DATA_CATEGORIES: &str = "sf_data_categories";
+    pub const DATA_CATEGORY: &str = "sf_data_category";
 
     // REST API: Standalone
     pub const TABS: &str = "sf_tabs";
@@ -1458,6 +1475,18 @@ mod tests {
         let err: BridgeResult<u32> = BridgeResult::err("FAIL", "failed");
         assert!(err.is_err());
         assert!(!err.is_ok());
+    }
+
+    #[test]
+    fn set_user_password_request_debug_redacts_the_password() {
+        let request = SetUserPasswordRequest {
+            user_id: "005xx000001Svf0AAC".to_string(),
+            password: "hunter2-Secret!".to_string(),
+        };
+        let shown = format!("{request:?}");
+        assert!(!shown.contains("hunter2-Secret!"));
+        assert!(shown.contains("005xx000001Svf0AAC"));
+        assert!(shown.contains("[REDACTED]"));
     }
 
     #[test]
@@ -2317,7 +2346,7 @@ mod tests {
         let req: MetadataRetrieveRequest = serde_json::from_value(json).unwrap();
         assert!(!req.is_packaged);
         assert!(req.types.is_empty());
-        assert_eq!(req.api_version, "65.0");
+        assert_eq!(req.api_version, "68.0");
     }
 
     #[test]
@@ -2505,7 +2534,7 @@ mod tests {
             KNOWLEDGE_SETTINGS,
             KNOWLEDGE_ARTICLES,
             DATA_CATEGORY_GROUPS,
-            DATA_CATEGORIES,
+            DATA_CATEGORY,
             TABS,
             THEME,
             APP_MENU,
@@ -2616,7 +2645,7 @@ mod tests {
             KNOWLEDGE_SETTINGS,
             KNOWLEDGE_ARTICLES,
             DATA_CATEGORY_GROUPS,
-            DATA_CATEGORIES,
+            DATA_CATEGORY,
             TABS,
             THEME,
             APP_MENU,

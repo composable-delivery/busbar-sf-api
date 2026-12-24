@@ -2,7 +2,24 @@
 //!
 //! All credential types implement custom Debug to redact sensitive data.
 
+use busbar_sf_client::{SfHttpClient, API_VERSION};
+
 use crate::error::{Error, ErrorKind, Result};
+use crate::oauth::{OAuthClient, OAuthConfig};
+use crate::sfdx_auth_url::SfdxAuthUrl;
+
+/// The consumer key of the client that only revokes a token; revocation
+/// sends no client identity.
+const REVOKE_CLIENT_ID: &str = "revoke_client";
+
+/// The OAuth configuration an auth URL names: its client id and, when present, secret.
+fn auth_url_config(parsed: &SfdxAuthUrl) -> OAuthConfig {
+    let config = OAuthConfig::new(parsed.client_id());
+    match parsed.client_secret() {
+        Some(secret) => config.with_secret(secret),
+        None => config,
+    }
+}
 
 /// Trait for Salesforce credentials.
 pub trait Credentials: Send + Sync {
@@ -11,9 +28,6 @@ pub trait Credentials: Send + Sync {
 
     /// Get the access token.
     fn access_token(&self) -> &str;
-
-    /// Get the API version (e.g., "62.0").
-    fn api_version(&self) -> &str;
 
     /// Returns true if the credentials appear to be valid (non-empty).
     fn is_valid(&self) -> bool {
@@ -29,7 +43,6 @@ pub trait Credentials: Send + Sync {
 pub struct SalesforceCredentials {
     instance_url: String,
     access_token: String,
-    api_version: String,
     refresh_token: Option<String>,
 }
 
@@ -38,7 +51,7 @@ impl std::fmt::Debug for SalesforceCredentials {
         f.debug_struct("SalesforceCredentials")
             .field("instance_url", &self.instance_url)
             .field("access_token", &"[REDACTED]")
-            .field("api_version", &self.api_version)
+            .field("api_version", &API_VERSION)
             .field(
                 "refresh_token",
                 &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
@@ -49,17 +62,18 @@ impl std::fmt::Debug for SalesforceCredentials {
 
 impl SalesforceCredentials {
     /// Create new credentials with the given values.
-    pub fn new(
-        instance_url: impl Into<String>,
-        access_token: impl Into<String>,
-        api_version: impl Into<String>,
-    ) -> Self {
+    pub fn new(instance_url: impl Into<String>, access_token: impl Into<String>) -> Self {
         Self {
             instance_url: instance_url.into(),
             access_token: access_token.into(),
-            api_version: api_version.into(),
             refresh_token: None,
         }
+    }
+
+    /// The API version of the URLs these credentials build: always
+    /// [`API_VERSION`](busbar_sf_client::API_VERSION).
+    pub fn api_version(&self) -> &'static str {
+        API_VERSION
     }
 
     /// Create credentials with a refresh token.
@@ -112,11 +126,8 @@ impl SalesforceCredentials {
     /// ```no_run
     /// # use busbar_sf_auth::{SalesforceCredentials, PRODUCTION_LOGIN_URL};
     /// # async fn example() -> Result<(), busbar_sf_auth::Error> {
-    /// let creds = SalesforceCredentials::new(
-    ///     "https://na1.salesforce.com",
-    ///     "access_token",
-    ///     "62.0"
-    /// ).with_refresh_token("refresh_token");
+    /// let creds = SalesforceCredentials::new("https://na1.salesforce.com", "access_token")
+    ///     .with_refresh_token("refresh_token");
     ///
     /// // Revoke the entire session (refresh token + all access tokens)
     /// creds.revoke_session(true, PRODUCTION_LOGIN_URL).await?;
@@ -126,10 +137,47 @@ impl SalesforceCredentials {
     /// # Ok(())
     /// # }
     /// ```
+    #[cfg(feature = "reqwest")]
     pub async fn revoke_session(&self, revoke_refresh: bool, login_url: &str) -> Result<()> {
-        use crate::oauth::{OAuthClient, OAuthConfig};
+        let client = OAuthClient::new(OAuthConfig::new(REVOKE_CLIENT_ID));
+        self.revoke_session_through(&client, revoke_refresh, login_url)
+            .await
+    }
 
-        // Determine which token to revoke
+    /// Revoke the current session, sending the request through `http_client`.
+    ///
+    /// Behaves as [`revoke_session`](Self::revoke_session) and is available
+    /// without the `reqwest` feature. The token to revoke is read from these
+    /// credentials and sent in the request body to
+    /// `{login_url}/services/oauth2/revoke`, so the supplied client's
+    /// transport needs no service that applies a credential, such as
+    /// [`Authorize`](busbar_sf_client::Authorize). Exactly one request is
+    /// sent, and none when an error is returned for a missing refresh token.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::InvalidInput`] without sending anything when
+    /// `revoke_refresh` is true and no refresh token is held. Otherwise
+    /// returns the errors of [`OAuthClient::revoke_token`].
+    pub async fn revoke_session_with_http_client(
+        &self,
+        http_client: &SfHttpClient,
+        revoke_refresh: bool,
+        login_url: &str,
+    ) -> Result<()> {
+        let client =
+            OAuthClient::with_http_client(OAuthConfig::new(REVOKE_CLIENT_ID), http_client.clone());
+        self.revoke_session_through(&client, revoke_refresh, login_url)
+            .await
+    }
+
+    /// Revokes the access token or the refresh token through `client`.
+    async fn revoke_session_through(
+        &self,
+        client: &OAuthClient,
+        revoke_refresh: bool,
+        login_url: &str,
+    ) -> Result<()> {
         let token = if revoke_refresh {
             self.refresh_token.as_ref().ok_or_else(|| {
                 Error::new(ErrorKind::InvalidInput(
@@ -139,10 +187,6 @@ impl SalesforceCredentials {
         } else {
             &self.access_token
         };
-
-        // Create a minimal OAuth client just for revocation
-        let config = OAuthConfig::new("revoke_client");
-        let client = OAuthClient::new(config);
 
         client.revoke_token(token, login_url).await
     }
@@ -154,7 +198,6 @@ impl SalesforceCredentials {
     /// - `SF_ACCESS_TOKEN` or `SALESFORCE_ACCESS_TOKEN`
     ///
     /// Optional:
-    /// - `SF_API_VERSION` or `SALESFORCE_API_VERSION` (default: "62.0")
     /// - `SF_REFRESH_TOKEN` or `SALESFORCE_REFRESH_TOKEN`
     pub fn from_env() -> Result<Self> {
         let instance_url = std::env::var("SF_INSTANCE_URL")
@@ -165,15 +208,11 @@ impl SalesforceCredentials {
             .or_else(|_| std::env::var("SALESFORCE_ACCESS_TOKEN"))
             .map_err(|_| Error::new(ErrorKind::EnvVar("SF_ACCESS_TOKEN".to_string())))?;
 
-        let api_version = std::env::var("SF_API_VERSION")
-            .or_else(|_| std::env::var("SALESFORCE_API_VERSION"))
-            .unwrap_or_else(|_| busbar_sf_client::DEFAULT_API_VERSION.to_string());
-
         let refresh_token = std::env::var("SF_REFRESH_TOKEN")
             .or_else(|_| std::env::var("SALESFORCE_REFRESH_TOKEN"))
             .ok();
 
-        let mut creds = Self::new(instance_url, access_token, api_version);
+        let mut creds = Self::new(instance_url, access_token);
         if let Some(rt) = refresh_token {
             creds = creds.with_refresh_token(rt);
         }
@@ -223,12 +262,7 @@ impl SalesforceCredentials {
             .and_then(|v| v.as_str())
             .ok_or_else(|| Error::new(ErrorKind::SfdxCli("Missing accessToken".to_string())))?;
 
-        let api_version = result
-            .get("apiVersion")
-            .and_then(|v| v.as_str())
-            .unwrap_or(busbar_sf_client::DEFAULT_API_VERSION);
-
-        Ok(Self::new(instance_url, access_token, api_version))
+        Ok(Self::new(instance_url, access_token))
     }
 
     /// Load credentials from an SFDX auth URL.
@@ -253,58 +287,42 @@ impl SalesforceCredentials {
     /// # Ok(())
     /// # }
     /// ```
+    #[cfg(feature = "reqwest")]
     pub async fn from_sfdx_auth_url(auth_url: &str) -> Result<Self> {
-        use crate::oauth::{OAuthClient, OAuthConfig};
+        let parsed = SfdxAuthUrl::parse(auth_url)?;
+        let oauth_client = OAuthClient::new(auth_url_config(&parsed));
+        Self::from_parsed_auth_url(&parsed, &oauth_client).await
+    }
 
-        // Parse the auth URL
-        // Format: force://<client_id>:<client_secret>:<refresh_token>@<instance_url>
-        // Or with username: force://<client_id>:<client_secret>:<refresh_token>:<username>@<instance_url>
-        if !auth_url.starts_with("force://") {
-            return Err(Error::new(ErrorKind::InvalidInput(
-                "Auth URL must start with force://".to_string(),
-            )));
-        }
+    /// Load credentials from an SFDX auth URL, sending the request through
+    /// `http_client`.
+    ///
+    /// Behaves as [`from_sfdx_auth_url`](Self::from_sfdx_auth_url) and is
+    /// available without the `reqwest` feature. Sends one refresh-token
+    /// request to the token endpoint the auth URL's instance selects, through
+    /// a transport that needs no service applying a credential.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`SfdxAuthUrl::parse`], without sending anything,
+    /// and otherwise those of [`OAuthClient::refresh_token`].
+    pub async fn from_sfdx_auth_url_with_http_client(
+        auth_url: &str,
+        http_client: &SfHttpClient,
+    ) -> Result<Self> {
+        let parsed = SfdxAuthUrl::parse(auth_url)?;
+        let oauth_client =
+            OAuthClient::with_http_client(auth_url_config(&parsed), http_client.clone());
+        Self::from_parsed_auth_url(&parsed, &oauth_client).await
+    }
 
-        let url = auth_url.strip_prefix("force://").unwrap();
-
-        // Split at @ to separate credentials from instance URL
-        let parts: Vec<&str> = url.splitn(2, '@').collect();
-        if parts.len() != 2 {
-            return Err(Error::new(ErrorKind::InvalidInput(
-                "Invalid auth URL format: missing @".to_string(),
-            )));
-        }
-
-        let credentials_part = parts[0];
-        let instance_url = parts[1];
-
-        // Split credentials into client_id:client_secret:refresh_token[:username]
-        // Username is optional, so we accept 3 or 4 parts
-        let cred_parts: Vec<&str> = credentials_part.splitn(4, ':').collect();
-        if cred_parts.len() < 3 {
-            return Err(Error::new(ErrorKind::InvalidInput(
-                "Invalid auth URL format: expected client_id:client_secret:refresh_token[:username]"
-                    .to_string(),
-            )));
-        }
-
-        let client_id = cred_parts[0];
-        let client_secret = if cred_parts[1].is_empty() {
-            None
-        } else {
-            Some(cred_parts[1].to_string())
-        };
-        // The refresh token is in the third position
-        let refresh_token = cred_parts[2];
-        // Username is optional (4th position if present, not used currently)
-
-        // Create OAuth client
-        let mut config = OAuthConfig::new(client_id);
-        if let Some(secret) = client_secret {
-            config = config.with_secret(secret);
-        }
-
-        let oauth_client = OAuthClient::new(config);
+    /// Exchanges the refresh token of a parsed auth URL through `oauth_client`.
+    async fn from_parsed_auth_url(
+        parsed: &SfdxAuthUrl,
+        oauth_client: &OAuthClient,
+    ) -> Result<Self> {
+        let instance_url = parsed.instance();
+        let refresh_token = parsed.refresh_token();
 
         // Build token endpoint URL from instance URL
         // For localhost/test servers, use the instance_url directly
@@ -343,21 +361,10 @@ impl SalesforceCredentials {
             })?;
 
         // Create credentials from token response
-        let api_version = busbar_sf_client::DEFAULT_API_VERSION.to_string();
-        let mut creds = Self::new(
-            token_response.instance_url,
-            token_response.access_token,
-            api_version,
-        );
+        let mut creds = Self::new(token_response.instance_url, token_response.access_token);
         creds = creds.with_refresh_token(refresh_token);
 
         Ok(creds)
-    }
-
-    /// Change the API version.
-    pub fn with_api_version(mut self, version: impl Into<String>) -> Self {
-        self.api_version = version.into();
-        self
     }
 
     /// Get the base REST API URL for this org.
@@ -365,7 +372,7 @@ impl SalesforceCredentials {
         format!(
             "{}/services/data/v{}",
             self.instance_url.trim_end_matches('/'),
-            self.api_version
+            API_VERSION
         )
     }
 
@@ -374,7 +381,7 @@ impl SalesforceCredentials {
         format!(
             "{}/services/data/v{}/tooling",
             self.instance_url.trim_end_matches('/'),
-            self.api_version
+            API_VERSION
         )
     }
 
@@ -383,7 +390,7 @@ impl SalesforceCredentials {
         format!(
             "{}/services/Soap/m/{}",
             self.instance_url.trim_end_matches('/'),
-            self.api_version
+            API_VERSION
         )
     }
 
@@ -392,7 +399,7 @@ impl SalesforceCredentials {
         format!(
             "{}/services/data/v{}/jobs",
             self.instance_url.trim_end_matches('/'),
-            self.api_version
+            API_VERSION
         )
     }
 }
@@ -405,10 +412,6 @@ impl Credentials for SalesforceCredentials {
     fn access_token(&self) -> &str {
         &self.access_token
     }
-
-    fn api_version(&self) -> &str {
-        &self.api_version
-    }
 }
 
 #[cfg(test)]
@@ -417,45 +420,47 @@ mod tests {
 
     #[test]
     fn test_credentials_new() {
-        let creds =
-            SalesforceCredentials::new("https://test.salesforce.com", "access_token_123", "62.0");
+        let creds = SalesforceCredentials::new("https://test.salesforce.com", "access_token_123");
 
         assert_eq!(creds.instance_url(), "https://test.salesforce.com");
         assert_eq!(creds.access_token(), "access_token_123");
-        assert_eq!(creds.api_version(), "62.0");
+        assert_eq!(creds.api_version(), API_VERSION);
         assert!(creds.is_valid());
     }
 
     #[test]
     fn test_credentials_with_refresh_token() {
-        let creds =
-            SalesforceCredentials::new("https://test.salesforce.com", "access_token", "62.0")
-                .with_refresh_token("refresh_token_123");
+        let creds = SalesforceCredentials::new("https://test.salesforce.com", "access_token")
+            .with_refresh_token("refresh_token_123");
 
         assert_eq!(creds.refresh_token(), Some("refresh_token_123"));
     }
 
     #[test]
-    fn test_api_urls() {
-        let creds = SalesforceCredentials::new("https://na1.salesforce.com", "token", "62.0");
+    fn test_api_urls_name_the_constant_api_version() {
+        let creds = SalesforceCredentials::new("https://na1.salesforce.com", "token");
 
         assert_eq!(
             creds.rest_api_url(),
-            "https://na1.salesforce.com/services/data/v62.0"
+            format!("https://na1.salesforce.com/services/data/v{API_VERSION}")
         );
         assert_eq!(
             creds.tooling_api_url(),
-            "https://na1.salesforce.com/services/data/v62.0/tooling"
+            format!("https://na1.salesforce.com/services/data/v{API_VERSION}/tooling")
+        );
+        assert_eq!(
+            creds.metadata_api_url(),
+            format!("https://na1.salesforce.com/services/Soap/m/{API_VERSION}")
         );
         assert_eq!(
             creds.bulk_api_url(),
-            "https://na1.salesforce.com/services/data/v62.0/jobs"
+            format!("https://na1.salesforce.com/services/data/v{API_VERSION}/jobs")
         );
     }
 
     #[test]
     fn test_invalid_credentials() {
-        let creds = SalesforceCredentials::new("", "", "62.0");
+        let creds = SalesforceCredentials::new("", "");
         assert!(!creds.is_valid());
     }
 
@@ -464,7 +469,6 @@ mod tests {
         let creds = SalesforceCredentials::new(
             "https://test.salesforce.com",
             "super_secret_access_token_12345",
-            "62.0",
         )
         .with_refresh_token("super_secret_refresh_token_67890");
 
@@ -479,7 +483,7 @@ mod tests {
 
         // Should still contain non-sensitive data
         assert!(debug_output.contains("test.salesforce.com"));
-        assert!(debug_output.contains("62.0"));
+        assert!(debug_output.contains(API_VERSION));
     }
 
     #[test]
@@ -556,6 +560,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_from_sfdx_auth_url_with_client_secret() {
         use wiremock::matchers::{method, path};
@@ -590,6 +595,7 @@ mod tests {
         assert_eq!(creds.refresh_token(), Some("refresh789"));
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_from_sfdx_auth_url_without_client_secret() {
         use wiremock::matchers::{method, path};
@@ -635,6 +641,7 @@ mod tests {
         assert_eq!(creds.refresh_token(), Some("refresh789"));
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_from_sfdx_auth_url_sandbox() {
         use wiremock::matchers::{method, path};
@@ -671,6 +678,7 @@ mod tests {
         assert_eq!(creds.access_token(), "test_access_token_sandbox");
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_from_sfdx_auth_url_with_username() {
         use wiremock::matchers::{method, path};
@@ -705,6 +713,7 @@ mod tests {
         assert_eq!(creds.access_token(), "test_access_token_with_user");
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_from_sfdx_auth_url_invalid_too_few_parts() {
         // Auth URL with only 2 parts (missing refresh token)
@@ -718,6 +727,7 @@ mod tests {
             .contains("expected client_id:client_secret:refresh_token"));
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_revoke_session_access_token() {
         use wiremock::matchers::{body_string_contains, method, path};
@@ -733,13 +743,13 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let creds =
-            SalesforceCredentials::new("https://na1.salesforce.com", "test_access_token", "62.0");
+        let creds = SalesforceCredentials::new("https://na1.salesforce.com", "test_access_token");
 
         let result = creds.revoke_session(false, &mock_server.uri()).await;
         assert!(result.is_ok(), "Revoking access token should succeed");
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_revoke_session_refresh_token() {
         use wiremock::matchers::{body_string_contains, method, path};
@@ -755,9 +765,8 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let creds =
-            SalesforceCredentials::new("https://na1.salesforce.com", "test_access_token", "62.0")
-                .with_refresh_token("test_refresh_token");
+        let creds = SalesforceCredentials::new("https://na1.salesforce.com", "test_access_token")
+            .with_refresh_token("test_refresh_token");
 
         let result = creds.revoke_session(true, &mock_server.uri()).await;
         assert!(
@@ -767,10 +776,10 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test]
     async fn test_revoke_session_no_refresh_token() {
-        let creds =
-            SalesforceCredentials::new("https://na1.salesforce.com", "test_access_token", "62.0");
+        let creds = SalesforceCredentials::new("https://na1.salesforce.com", "test_access_token");
 
         // Try to revoke refresh token when none exists
         let result = creds
@@ -783,5 +792,113 @@ mod tests {
             matches!(err.kind, ErrorKind::InvalidInput(_)),
             "Should return InvalidInput error"
         );
+    }
+}
+
+#[cfg(test)]
+mod supplied_client_tests {
+    use super::*;
+    use crate::test_transport::{client_over, form_fields, recording};
+
+    const TOKEN_JSON: &str = r#"{"access_token":"A1","refresh_token":"R1","instance_url":"https://example.my.salesforce.com"}"#;
+    const LOGIN: &str = "https://login.example.com";
+
+    fn field<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn credentials() -> SalesforceCredentials {
+        SalesforceCredentials::new("https://na1.salesforce.com", "access-1")
+            .with_refresh_token("refresh-1")
+    }
+
+    #[tokio::test]
+    async fn revoke_session_sends_the_access_token_once_through_the_supplied_client() {
+        let (service, seen) = recording(200, "");
+
+        credentials()
+            .revoke_session_with_http_client(&client_over(service), false, LOGIN)
+            .await
+            .unwrap();
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].uri().to_string(),
+            "https://login.example.com/services/oauth2/revoke"
+        );
+        assert_eq!(field(&form_fields(&seen[0]), "token"), Some("access-1"));
+    }
+
+    #[tokio::test]
+    async fn revoke_session_sends_the_refresh_token_once_through_the_supplied_client() {
+        let (service, seen) = recording(200, "");
+
+        credentials()
+            .revoke_session_with_http_client(&client_over(service), true, LOGIN)
+            .await
+            .unwrap();
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(field(&form_fields(&seen[0]), "token"), Some("refresh-1"));
+    }
+
+    #[tokio::test]
+    async fn revoke_session_without_a_refresh_token_sends_nothing() {
+        let (service, seen) = recording(200, "");
+        let creds = SalesforceCredentials::new("https://na1.salesforce.com", "access-1");
+
+        let err = creds
+            .revoke_session_with_http_client(&client_over(service), true, LOGIN)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err.kind, ErrorKind::InvalidInput(_)), "{err:?}");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn from_sfdx_auth_url_sends_one_refresh_request_through_the_supplied_client() {
+        let (service, seen) = recording(200, TOKEN_JSON);
+
+        let creds = SalesforceCredentials::from_sfdx_auth_url_with_http_client(
+            "force://client-1:secret-1:refresh-1@https://na1.my.salesforce.com",
+            &client_over(service),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(creds.access_token(), "A1");
+        assert_eq!(creds.refresh_token(), Some("refresh-1"));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].uri().to_string(),
+            "https://login.salesforce.com/services/oauth2/token"
+        );
+        let fields = form_fields(&seen[0]);
+        assert_eq!(field(&fields, "grant_type"), Some("refresh_token"));
+        assert_eq!(field(&fields, "client_id"), Some("client-1"));
+        assert_eq!(field(&fields, "client_secret"), Some("secret-1"));
+        assert_eq!(field(&fields, "refresh_token"), Some("refresh-1"));
+    }
+
+    #[tokio::test]
+    async fn from_sfdx_auth_url_that_does_not_parse_sends_nothing() {
+        let (service, seen) = recording(200, TOKEN_JSON);
+
+        let err = SalesforceCredentials::from_sfdx_auth_url_with_http_client(
+            "force://client-1:secret-1@https://na1.my.salesforce.com",
+            &client_over(service),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err.to_string().contains("expected client_id"), "{err}");
+        assert!(seen.lock().unwrap().is_empty());
     }
 }

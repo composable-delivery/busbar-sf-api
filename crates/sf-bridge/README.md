@@ -153,12 +153,12 @@ pub fn query_accounts(input: String) -> FnResult<Json<Vec<serde_json::Value>>> {
 ## Features
 
 - `default = ["full"]` - All API surfaces
-- `full = ["rest", "bulk", "tooling", "metadata"]` - All APIs
-- `rest` - REST API endpoints only
-- `bulk` - Bulk API endpoints (requires `rest`)
-- `tooling` - Tooling API endpoints (requires `rest`)
-- `metadata` - Metadata API endpoints (requires `rest`)
-- `busbar` - Implement Busbar's `HostCapability` trait for use with Busbar runtime
+- `full = ["bulk", "tooling", "metadata"]` - All APIs
+- `bulk` - Bulk API endpoints
+- `tooling` - Tooling API endpoints
+- `metadata` - Metadata API endpoints
+- `rest` - enables nothing: the REST API endpoints are always compiled, with no feature and with any
+- `busbar` - Implement Busbar's `HostCapability` trait for use with Busbar runtime. The feature is disabled in this crate's manifest, because its `busbar-capability` dependency is in a private repository, so it cannot be enabled from this repository.
 
 ### Busbar Capability Integration
 

@@ -4,7 +4,9 @@ use bytes::Bytes;
 use serde::Serialize;
 use std::collections::HashMap;
 
-use crate::error::Result;
+use crate::authorize::Placement;
+use crate::error::{Error, ErrorKind, Result};
+use crate::transport::HttpRequest;
 
 /// HTTP request method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,16 +19,15 @@ pub enum RequestMethod {
     Head,
 }
 
-impl RequestMethod {
-    /// Convert to reqwest::Method.
-    pub fn to_reqwest(&self) -> reqwest::Method {
-        match self {
-            RequestMethod::Get => reqwest::Method::GET,
-            RequestMethod::Post => reqwest::Method::POST,
-            RequestMethod::Patch => reqwest::Method::PATCH,
-            RequestMethod::Put => reqwest::Method::PUT,
-            RequestMethod::Delete => reqwest::Method::DELETE,
-            RequestMethod::Head => reqwest::Method::HEAD,
+impl From<RequestMethod> for http::Method {
+    fn from(method: RequestMethod) -> Self {
+        match method {
+            RequestMethod::Get => http::Method::GET,
+            RequestMethod::Post => http::Method::POST,
+            RequestMethod::Patch => http::Method::PATCH,
+            RequestMethod::Put => http::Method::PUT,
+            RequestMethod::Delete => http::Method::DELETE,
+            RequestMethod::Head => http::Method::HEAD,
         }
     }
 }
@@ -39,7 +40,7 @@ pub struct RequestBuilder {
     pub(crate) headers: HashMap<String, String>,
     pub(crate) query_params: Vec<(String, String)>,
     pub(crate) body: Option<RequestBody>,
-    pub(crate) bearer_token: Option<String>,
+    pub(crate) placement: Option<Placement>,
     /// ETag for If-Match header (optimistic concurrency).
     pub(crate) if_match: Option<String>,
     /// ETag for If-None-Match header (conditional GET).
@@ -51,12 +52,32 @@ pub struct RequestBuilder {
 }
 
 /// Request body content.
-#[derive(Debug)]
+///
+/// [`Debug`](std::fmt::Debug) prints the variant and the size of the body,
+/// never its content.
 pub enum RequestBody {
     Json(serde_json::Value),
     Text(String),
     Bytes(Bytes),
     Form(HashMap<String, String>),
+}
+
+impl std::fmt::Debug for RequestBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Json(value) => {
+                let size = match value {
+                    serde_json::Value::Object(map) => format!("{} fields", map.len()),
+                    serde_json::Value::Array(items) => format!("{} items", items.len()),
+                    _ => "1 value".to_string(),
+                };
+                write!(f, "Json({size})")
+            }
+            Self::Text(text) => write!(f, "Text({} bytes)", text.len()),
+            Self::Bytes(bytes) => write!(f, "Bytes({} bytes)", bytes.len()),
+            Self::Form(fields) => write!(f, "Form({} fields)", fields.len()),
+        }
+    }
 }
 
 impl RequestBuilder {
@@ -68,7 +89,7 @@ impl RequestBuilder {
             headers: HashMap::new(),
             query_params: Vec::new(),
             body: None,
-            bearer_token: None,
+            placement: None,
             if_match: None,
             if_none_match: None,
             if_modified_since: None,
@@ -76,9 +97,12 @@ impl RequestBuilder {
         }
     }
 
-    /// Set the bearer token for authentication.
-    pub fn bearer_auth(mut self, token: impl Into<String>) -> Self {
-        self.bearer_token = Some(token.into());
+    /// Set where the request carries its credential.
+    ///
+    /// The request holds no credential; a service such as
+    /// [`Authorize`](crate::Authorize) applies it before the request is sent.
+    pub fn credential(mut self, placement: Placement) -> Self {
+        self.placement = Some(placement);
         self
     }
 
@@ -203,6 +227,96 @@ impl RequestBuilder {
         );
         self
     }
+
+    /// Convert this builder to an [`HttpRequest`].
+    ///
+    /// The URI carries the query parameters. The request carries the headers,
+    /// the conditional headers, the encoded body and, when set, the
+    /// [`Placement`] in its extensions. It carries no credential. A
+    /// `Content-Type` header is added for JSON and form bodies when none is
+    /// set. No `Accept-Encoding` header is added. Performs no I/O.
+    pub fn to_http(&self) -> Result<HttpRequest> {
+        let uri = if self.query_params.is_empty() {
+            self.url.clone()
+        } else {
+            let mut url = url::Url::parse(&self.url)
+                .map_err(|e| Error::with_source(ErrorKind::InvalidUrl(self.url.clone()), e))?;
+            for (key, value) in &self.query_params {
+                url.query_pairs_mut().append_pair(key, value);
+            }
+            url.to_string()
+        };
+
+        let mut headers = http::HeaderMap::new();
+
+        for (name, value) in &self.headers {
+            append_header(&mut headers, name, value)?;
+        }
+
+        let conditionals = [
+            ("If-Match", &self.if_match),
+            ("If-None-Match", &self.if_none_match),
+            ("If-Modified-Since", &self.if_modified_since),
+            ("If-Unmodified-Since", &self.if_unmodified_since),
+        ];
+        for (name, value) in conditionals {
+            if let Some(value) = value {
+                append_header(&mut headers, name, value)?;
+            }
+        }
+
+        let body = match &self.body {
+            None => Bytes::new(),
+            Some(RequestBody::Json(value)) => {
+                default_content_type(&mut headers, "application/json");
+                Bytes::from(serde_json::to_vec(value)?)
+            }
+            Some(RequestBody::Text(text)) => Bytes::from(text.clone()),
+            Some(RequestBody::Bytes(bytes)) => bytes.clone(),
+            Some(RequestBody::Form(data)) => {
+                let encoded = serde_urlencoded::to_string(data).map_err(|e| {
+                    Error::with_source(
+                        ErrorKind::Serialization("Failed to encode form data".to_string()),
+                        e,
+                    )
+                })?;
+                default_content_type(&mut headers, "application/x-www-form-urlencoded");
+                Bytes::from(encoded)
+            }
+        };
+
+        let mut request = http::Request::builder()
+            .method(http::Method::from(self.method))
+            .uri(uri.as_str())
+            .body(body)
+            .map_err(|e| Error::with_source(ErrorKind::InvalidUrl(uri.clone()), e))?;
+        *request.headers_mut() = headers;
+        if let Some(placement) = self.placement {
+            request.extensions_mut().insert(placement);
+        }
+        Ok(request)
+    }
+}
+
+fn invalid_header(name: &str, source: impl std::error::Error + Send + Sync + 'static) -> Error {
+    Error::with_source(ErrorKind::Other(format!("Invalid header: {name}")), source)
+}
+
+fn append_header(headers: &mut http::HeaderMap, name: &str, value: &str) -> Result<()> {
+    let header_name =
+        http::HeaderName::from_bytes(name.as_bytes()).map_err(|e| invalid_header(name, e))?;
+    let header_value = http::HeaderValue::from_str(value).map_err(|e| invalid_header(name, e))?;
+    headers.append(header_name, header_value);
+    Ok(())
+}
+
+fn default_content_type(headers: &mut http::HeaderMap, value: &'static str) {
+    if !headers.contains_key(http::header::CONTENT_TYPE) {
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static(value),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -212,13 +326,13 @@ mod tests {
     #[test]
     fn test_request_builder() {
         let req = RequestBuilder::new(RequestMethod::Get, "https://example.com/api")
-            .bearer_auth("token123")
+            .credential(Placement::BearerHeader)
             .header("X-Custom", "value")
             .query("q", "SELECT Id FROM Account");
 
         assert_eq!(req.method, RequestMethod::Get);
         assert_eq!(req.url, "https://example.com/api");
-        assert_eq!(req.bearer_token, Some("token123".to_string()));
+        assert_eq!(req.placement, Some(Placement::BearerHeader));
         assert_eq!(req.headers.get("X-Custom"), Some(&"value".to_string()));
         assert_eq!(req.query_params.len(), 1);
     }
@@ -248,6 +362,65 @@ mod tests {
             req.headers.get("Content-Type"),
             Some(&"application/json".to_string())
         );
+    }
+
+    #[test]
+    fn test_to_http_form_body() {
+        let mut data = HashMap::new();
+        data.insert("grant_type".to_string(), "refresh_token".to_string());
+        let req = RequestBuilder::new(RequestMethod::Post, "https://example.com/token")
+            .query("v", "1")
+            .form(data)
+            .to_http()
+            .unwrap();
+
+        assert_eq!(req.method(), http::Method::POST);
+        assert_eq!(req.uri().to_string(), "https://example.com/token?v=1");
+        let content_types: Vec<_> = req
+            .headers()
+            .get_all(http::header::CONTENT_TYPE)
+            .iter()
+            .collect();
+        assert_eq!(content_types, ["application/x-www-form-urlencoded"]);
+        assert_eq!(req.body().as_ref(), b"grant_type=refresh_token");
+    }
+
+    #[test]
+    fn debug_of_a_form_body_shows_no_value() {
+        let mut data = HashMap::new();
+        data.insert("refresh_token".to_string(), "SECRET-VALUE".to_string());
+        let req = RequestBuilder::new(RequestMethod::Post, "https://example.com/token").form(data);
+
+        let text = format!("{req:?}");
+        assert!(!text.contains("SECRET-VALUE"));
+        assert!(!text.contains("refresh_token=") && !text.contains("\"refresh_token\""));
+        assert!(text.contains("Form(1 fields)"));
+    }
+
+    #[test]
+    fn debug_of_a_json_body_shows_no_content() {
+        let req = RequestBuilder::new(RequestMethod::Post, "https://example.com")
+            .json_value(serde_json::json!({"Name": "JSON-SECRET"}));
+
+        let text = format!("{req:?}");
+        assert!(!text.contains("JSON-SECRET"));
+        assert!(!text.contains("Name"));
+        assert!(text.contains("Json(1 fields)"));
+    }
+
+    #[test]
+    fn debug_of_a_text_or_bytes_body_shows_no_content() {
+        let text_req =
+            RequestBuilder::new(RequestMethod::Post, "https://example.com").text("TEXT-SECRET");
+        let bytes_req = RequestBuilder::new(RequestMethod::Post, "https://example.com")
+            .bytes(Bytes::from_static(b"BYTES-SECRET"));
+
+        let text = format!("{text_req:?}");
+        assert!(!text.contains("TEXT-SECRET"));
+        assert!(text.contains("Text(11 bytes)"));
+        let text = format!("{bytes_req:?}");
+        assert!(!text.contains("BYTES-SECRET"));
+        assert!(text.contains("Bytes(12 bytes)"));
     }
 
     #[test]

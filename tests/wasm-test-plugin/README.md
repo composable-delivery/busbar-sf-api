@@ -21,7 +21,7 @@ Temporarily modify the guest SDK's `Cargo.toml` to use explicit values instead o
 ```bash
 # In crates/sf-guest-sdk/Cargo.toml, replace workspace = true with explicit values
 edition = "2021"
-version = "0.0.3"
+version = "0.0.4"
 # ... etc
 
 cargo build --manifest-path tests/wasm-test-plugin/Cargo.toml --target wasm32-unknown-unknown --release

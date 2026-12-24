@@ -4,17 +4,18 @@ use serde::de::DeserializeOwned;
 use std::time::Duration;
 
 use crate::error::{Error, ErrorKind, Result};
+use crate::transport::HttpResponse;
 
-/// Wrapper around reqwest::Response with additional functionality.
+/// A buffered HTTP response with Salesforce-specific accessors.
 #[derive(Debug)]
 pub struct Response {
-    inner: reqwest::Response,
+    inner: HttpResponse,
 }
 
 impl Response {
-    /// Create a new Response from a reqwest::Response.
-    pub(crate) fn new(inner: reqwest::Response) -> Self {
-        Self { inner }
+    /// Create a Response from an [`HttpResponse`].
+    pub fn from_http(response: HttpResponse) -> Self {
+        Self { inner: response }
     }
 
     /// Get the HTTP status code.
@@ -73,21 +74,21 @@ impl Response {
 
     /// Get the response body as text.
     pub async fn text(self) -> Result<String> {
-        self.inner.text().await.map_err(Into::into)
+        Ok(String::from_utf8_lossy(self.inner.body()).into_owned())
     }
 
     /// Get the response body as bytes.
     pub async fn bytes(self) -> Result<bytes::Bytes> {
-        self.inner.bytes().await.map_err(Into::into)
+        Ok(self.inner.into_body())
     }
 
     /// Deserialize the response body as JSON.
     pub async fn json<T: DeserializeOwned>(self) -> Result<T> {
-        self.inner.json().await.map_err(Into::into)
+        serde_json::from_slice(self.inner.body()).map_err(Into::into)
     }
 
-    /// Get access to the inner reqwest::Response.
-    pub fn into_inner(self) -> reqwest::Response {
+    /// Get the inner [`HttpResponse`].
+    pub fn into_inner(self) -> HttpResponse {
         self.inner
     }
 

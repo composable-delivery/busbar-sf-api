@@ -1,0 +1,10 @@
+# The one Rust version of this repository: a developer's machine and every CI job install it
+# from this file (`rustup toolchain install`), so a lint or a compiler change reaches both at
+# once, in the pull request that changes this line. The MSRV job alone names another version.
+[toolchain]
+channel = "1.100.1"
+# `llvm-tools` is what `cargo llvm-cov` measures coverage with.
+components = ["rustfmt", "clippy", "llvm-tools"]
+# The WASM test plugin the bridge's integration tests load.
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

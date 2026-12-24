@@ -46,7 +46,7 @@ async fn test_rest_composite_api() {
                 body: Some(serde_json::json!({
                     "Name": format!(
                         "Composite Test Account {}",
-                        chrono::Utc::now().timestamp_millis()
+                        jiff::Timestamp::now().as_millisecond()
                     )
                 })),
             },
@@ -96,13 +96,13 @@ async fn test_rest_batch_operations() {
 
     let test_accounts = vec![
         serde_json::json!({
-            "Name": format!("Batch Test 1 {}", chrono::Utc::now().timestamp_millis())
+            "Name": format!("Batch Test 1 {}", jiff::Timestamp::now().as_millisecond())
         }),
         serde_json::json!({
-            "Name": format!("Batch Test 2 {}", chrono::Utc::now().timestamp_millis())
+            "Name": format!("Batch Test 2 {}", jiff::Timestamp::now().as_millisecond())
         }),
         serde_json::json!({
-            "Name": format!("Batch Test 3 {}", chrono::Utc::now().timestamp_millis())
+            "Name": format!("Batch Test 3 {}", jiff::Timestamp::now().as_millisecond())
         }),
     ];
 
@@ -181,7 +181,7 @@ async fn test_rest_upsert_operation() {
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    let unique_id = format!("TEST-{}", chrono::Utc::now().timestamp_millis());
+    let unique_id = format!("TEST-{}", jiff::Timestamp::now().as_millisecond());
 
     // The external ID field value goes in the URL path, NOT in the body.
     // Including it in the body causes INVALID_FIELD error.
@@ -509,7 +509,7 @@ async fn test_type_safe_crud() {
 
     let account = TestAccount {
         id: None,
-        name: format!("Type Safe Test {}", chrono::Utc::now().timestamp_millis()),
+        name: format!("Type Safe Test {}", jiff::Timestamp::now().as_millisecond()),
         industry: Some("Technology".to_string()),
     };
 
@@ -754,7 +754,7 @@ async fn test_rest_composite_graph_api() {
                 url: format!("/services/data/v{}/sobjects/Account", creds.api_version()),
                 reference_id: "NewAccount".to_string(),
                 body: Some(serde_json::json!({
-                    "Name": format!("Graph Test Account {}", chrono::Utc::now().timestamp_millis())
+                    "Name": format!("Graph Test Account {}", jiff::Timestamp::now().as_millisecond())
                 })),
             }],
         }],
@@ -927,7 +927,7 @@ async fn test_quick_actions_invoke() {
     let account_id = client
         .create(
             "Account",
-            &serde_json::json!({"Name": format!("QA Test {}", chrono::Utc::now().timestamp_millis())}),
+            &serde_json::json!({"Name": format!("QA Test {}", jiff::Timestamp::now().as_millisecond())}),
         )
         .await
         .expect("Account creation should succeed");
@@ -1146,7 +1146,7 @@ async fn test_process_rules_trigger() {
     // Name must start with "BusbarIntTest_ProcessRule" to match the deployed workflow rule
     let test_name = format!(
         "BusbarIntTest_ProcessRule_{}",
-        chrono::Utc::now().timestamp_millis()
+        jiff::Timestamp::now().as_millisecond()
     );
     let account_id = client
         .create("Account", &serde_json::json!({"Name": test_name}))
@@ -1207,7 +1207,7 @@ async fn test_approvals_submit() {
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    let test_name = format!("Approval Test {}", chrono::Utc::now().timestamp_millis());
+    let test_name = format!("Approval Test {}", jiff::Timestamp::now().as_millisecond());
     let account_id = client
         .create("Account", &serde_json::json!({"Name": test_name}))
         .await
@@ -1367,8 +1367,11 @@ async fn test_invocable_actions_list_custom_types() {
         .list_custom_action_types()
         .await
         .expect("list_custom_action_types should succeed");
-    // Custom action types may be empty on a fresh scratch org — that's valid
-    println!("Custom action type categories: {}", types.len());
+    assert!(
+        types.contains_key("apex"),
+        "The org should list the custom action type apex, got: {:?}",
+        types.keys().collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test]
@@ -1377,27 +1380,20 @@ async fn test_invocable_actions_describe_custom() {
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    let types = client
-        .list_custom_action_types()
+    let describe = client
+        .describe_custom_action("apex", "BusbarIntTestEcho")
         .await
-        .expect("list_custom_action_types should succeed");
-
-    for action_type_name in types.keys() {
-        let collection = client
-            .list_custom_actions(action_type_name)
-            .await
-            .expect("list_custom_actions should succeed");
-        if let Some(action) = collection.actions.first() {
-            let describe = client
-                .describe_custom_action(action_type_name, &action.name)
-                .await
-                .expect("describe_custom_action should succeed");
-            assert_eq!(describe.name, action.name);
-            return;
-        }
-    }
-    // No custom actions is valid on a fresh scratch org
-    println!("No custom actions found — scratch org has no custom actions deployed");
+        .expect(
+            "describe_custom_action should describe the apex action BusbarIntTestEcho. \
+             Run: cargo run --bin setup-scratch-org",
+        );
+    assert_eq!(describe.name, "BusbarIntTestEcho");
+    assert!(
+        describe.inputs.iter().any(|p| p.name == "values"),
+        "BusbarIntTestEcho should have the input parameter values, got: {:?}. \
+         Run: cargo run --bin setup-scratch-org",
+        describe.inputs.iter().map(|p| &p.name).collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test]
@@ -1406,92 +1402,30 @@ async fn test_invocable_actions_invoke_custom() {
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    let types = client
-        .list_custom_action_types()
+    let request = busbar_sf_rest::InvocableActionRequest {
+        inputs: vec![serde_json::json!({"values": "busbar"})],
+    };
+    let results = client
+        .invoke_custom_action("apex", "BusbarIntTestEcho", &request)
         .await
-        .expect("list_custom_action_types should succeed");
-
-    for action_type_name in types.keys() {
-        let collection = client
-            .list_custom_actions(action_type_name)
-            .await
-            .expect("list_custom_actions should succeed");
-        for action in &collection.actions {
-            // Describe the action to learn its required inputs
-            let describe = client
-                .describe_custom_action(action_type_name, &action.name)
-                .await
-                .expect("describe_custom_action should succeed");
-
-            // Build inputs from required parameters using type-appropriate defaults
-            let mut input = serde_json::Map::new();
-            let mut has_unsatisfiable_input = false;
-            for param in &describe.inputs {
-                if !param.required {
-                    continue;
-                }
-                match param.param_type.as_str() {
-                    "STRING" | "TEXTAREA" => {
-                        input.insert(param.name.clone(), serde_json::json!("test"));
-                    }
-                    "BOOLEAN" => {
-                        input.insert(param.name.clone(), serde_json::json!(false));
-                    }
-                    "NUMBER" | "INTEGER" | "DOUBLE" | "DECIMAL" | "CURRENCY" => {
-                        input.insert(param.name.clone(), serde_json::json!(0));
-                    }
-                    _ => {
-                        // REFERENCE, PICKLIST, etc. require org-specific values
-                        has_unsatisfiable_input = true;
-                        break;
-                    }
-                }
-            }
-            if has_unsatisfiable_input {
-                continue; // Try next action
-            }
-
-            let request = busbar_sf_rest::InvocableActionRequest {
-                inputs: vec![serde_json::Value::Object(input)],
-            };
-
-            // Invoke the action — some custom actions (e.g., Flow-based) may return
-            // HTTP 400 even with valid inputs if they require specific org state.
-            // Both success and Salesforce-level errors prove our client works.
-            match client
-                .invoke_custom_action(action_type_name, &action.name, &request)
-                .await
-            {
-                Ok(results) => {
-                    assert!(!results.is_empty(), "Should have at least one result");
-                    return;
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    // These are valid Salesforce responses (our serialization worked)
-                    if msg.contains("UNKNOWN_EXCEPTION")
-                        || msg.contains("INVALID_INPUT")
-                        || msg.contains("flow interview")
-                        || msg.contains("400")
-                    {
-                        // Action invoked but failed server-side — still a valid test
-                        return;
-                    }
-                    // Try next action for unexpected errors
-                    continue;
-                }
-            }
-        }
-    }
-    // No custom actions with simple inputs is valid — all CRUD/list/describe calls above
-    // already exercised the API. Only panic if there were NO custom actions at all.
-    let total_actions: usize = types.len();
-    if total_actions == 0 {
-        // No custom action types at all — that's fine for a scratch org
-        return;
-    }
-    // Had custom actions but all require REFERENCE-type inputs we can't satisfy
-    // The list/describe calls above already tested the API, so this is acceptable
+        .expect(
+            "invoke_custom_action should invoke the apex action BusbarIntTestEcho. \
+             Run: cargo run --bin setup-scratch-org",
+        );
+    assert_eq!(results.len(), 1, "One input should give one result");
+    assert!(
+        results[0].is_success,
+        "BusbarIntTestEcho should succeed: {:?}",
+        results[0].errors
+    );
+    let output = results[0]
+        .output_values
+        .as_ref()
+        .expect("BusbarIntTestEcho should return output values");
+    assert_eq!(
+        output["output"], "busbar",
+        "BusbarIntTestEcho should echo its input"
+    );
 }
 
 #[tokio::test]
@@ -1548,11 +1482,15 @@ async fn test_knowledge_settings() {
         .knowledge_settings()
         .await
         .expect("knowledge_settings should succeed");
-    // Just verify deserialization works; knowledge_enabled may be false in some orgs
-    if settings.knowledge_enabled {
-        // If Knowledge is enabled, languages might be populated
-        assert!(settings.default_language.is_some() || settings.languages.is_empty());
-    }
+    assert!(
+        settings.knowledge_enabled,
+        "Knowledge should be enabled in the org. Run: cargo run --bin setup-scratch-org"
+    );
+    assert_eq!(
+        settings.default_language.as_deref(),
+        Some("en_US"),
+        "The Knowledge default language should be en_US. Run: cargo run --bin setup-scratch-org"
+    );
 }
 
 #[tokio::test]
@@ -1561,26 +1499,62 @@ async fn test_data_category_groups() {
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    // The support/dataCategoryGroups endpoint requires Knowledge to be fully
-    // configured with data category user visibility. In scratch orgs without
-    // this config, the endpoint returns NOT_FOUND.
-    let result = client.data_category_groups(None).await;
-    match result {
-        Ok(groups) => {
-            // If the endpoint works, verify response is valid
-            assert!(
-                !groups.category_groups.is_empty(),
-                "Should have data category groups when endpoint is available"
-            );
-        }
-        Err(e) => {
-            let err_str = e.to_string();
-            assert!(
-                err_str.contains("NOT_FOUND"),
-                "Expected NOT_FOUND when Knowledge data categories not configured, got: {err_str}"
-            );
-        }
-    }
+    let groups = client
+        .data_category_groups(true)
+        .await
+        .expect("data_category_groups should succeed");
+    let group = groups
+        .category_groups
+        .iter()
+        .find(|g| g.name == "BusbarIntTest_Categories")
+        .expect(
+            "The org should have the data category group BusbarIntTest_Categories. \
+             Run: cargo run --bin setup-scratch-org",
+        );
+    assert!(
+        group
+            .top_categories
+            .iter()
+            .any(|c| c.name == "TestCategory"),
+        "The group BusbarIntTest_Categories should have the top category TestCategory. \
+         Run: cargo run --bin setup-scratch-org"
+    );
+}
+
+#[tokio::test]
+async fn test_data_category() {
+    let creds = get_credentials().await;
+    let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create REST client");
+
+    let category = client
+        .data_category("BusbarIntTest_Categories", "TestCategory")
+        .await
+        .expect(
+            "data_category should read TestCategory of BusbarIntTest_Categories. \
+             Run: cargo run --bin setup-scratch-org",
+        );
+    assert_eq!(category.name, "TestCategory");
+    assert_eq!(category.label, "Test Category");
+}
+
+#[tokio::test]
+async fn test_knowledge_articles() {
+    let creds = get_credentials().await;
+    let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create REST client");
+
+    let page = client
+        .knowledge_articles("en-US", None, None)
+        .await
+        .expect("knowledge_articles should succeed");
+    assert!(
+        page.articles
+            .iter()
+            .any(|a| a.url_name == "busbar-integration-test-article"),
+        "The published article busbar-integration-test-article should be listed. \
+         Run: cargo run --bin setup-scratch-org"
+    );
 }
 
 // ============================================================================
@@ -1705,7 +1679,7 @@ async fn test_get_deleted_records() {
         .expect("Failed to create REST client");
 
     // Create and delete a test account
-    let test_name = format!("Delete Test {}", chrono::Utc::now().timestamp_millis());
+    let test_name = format!("Delete Test {}", jiff::Timestamp::now().as_millisecond());
     let account_id = client
         .create("Account", &serde_json::json!({"Name": test_name}))
         .await
@@ -1720,9 +1694,9 @@ async fn test_get_deleted_records() {
 
     // Use a short window (5 minutes) — on new scratch orgs, the replication
     // date starts at org creation time, so "now - 1 day" is before the org existed.
-    let now = chrono::Utc::now();
-    let start = (now - chrono::Duration::minutes(5)).to_rfc3339();
-    let end = now.to_rfc3339();
+    let now = jiff::Timestamp::now();
+    let start = (now - jiff::SignedDuration::from_mins(5)).to_string();
+    let end = now.to_string();
 
     let result = client
         .get_deleted("Account", &start, &end)
@@ -1739,7 +1713,7 @@ async fn test_get_updated_records() {
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    let test_name = format!("Update Test {}", chrono::Utc::now().timestamp_millis());
+    let test_name = format!("Update Test {}", jiff::Timestamp::now().as_millisecond());
     let account_id = client
         .create("Account", &serde_json::json!({"Name": test_name}))
         .await
@@ -1758,9 +1732,9 @@ async fn test_get_updated_records() {
 
     // Use a short window (5 minutes) — on new scratch orgs, the replication
     // date starts at org creation time, so "now - 1 day" is before the org existed.
-    let now = chrono::Utc::now();
-    let start = (now - chrono::Duration::minutes(5)).to_rfc3339();
-    let end = now.to_rfc3339();
+    let now = jiff::Timestamp::now();
+    let start = (now - jiff::SignedDuration::from_mins(5)).to_string();
+    let end = now.to_string();
 
     let result = client
         .get_updated("Account", &start, &end)
@@ -1790,7 +1764,7 @@ async fn test_get_blob_content() {
         .create(
             "ContentVersion",
             &serde_json::json!({
-                "Title": format!("Test Blob {}", chrono::Utc::now().timestamp_millis()),
+                "Title": format!("Test Blob {}", jiff::Timestamp::now().as_millisecond()),
                 "PathOnClient": "test.txt",
                 "VersionData": base64_content,
             }),
@@ -1839,7 +1813,7 @@ async fn test_get_relationship_child() {
 
     let test_name = format!(
         "Relationship Test {}",
-        chrono::Utc::now().timestamp_millis()
+        jiff::Timestamp::now().as_millisecond()
     );
     let account_id = client
         .create("Account", &serde_json::json!({"Name": test_name}))
@@ -1874,7 +1848,7 @@ async fn test_get_relationship_parent() {
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    let test_name = format!("Parent Test {}", chrono::Utc::now().timestamp_millis());
+    let test_name = format!("Parent Test {}", jiff::Timestamp::now().as_millisecond());
     let account_id = client
         .create("Account", &serde_json::json!({"Name": test_name}))
         .await

@@ -38,7 +38,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-busbar-sf-api = "0.0.2"
+busbar-sf-api = "0.0.4"
 tokio = { version = "1.40", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -48,9 +48,27 @@ Or install individual crates as needed:
 
 ```toml
 [dependencies]
-busbar-sf-auth = "0.0.2"
-busbar-sf-rest = "0.0.2"
+busbar-sf-auth = "0.0.4"
+busbar-sf-rest = "0.0.4"
 ```
+
+### Transport and the `reqwest` feature
+
+Every request the clients send goes through a [`tower`](https://docs.rs/tower) service over `http` request and response types with fully buffered bodies (`busbar_sf_client::HttpService`). By default that service is `ReqwestService`, built by the `reqwest` feature, which is on by default in `busbar-sf-api` and in each member crate and forwards to the member crates it enables.
+
+To send through your own transport, turn the default features off and build the client over a service:
+
+```toml
+[dependencies]
+busbar-sf-api = { version = "0.0.4", default-features = false, features = ["full"] }
+```
+
+- `SfHttpClient::with_service` and `SalesforceClient::with_http_client` build a client over a caller-supplied service. `OAuthClient::with_http_client`, `WebFlowAuth::with_http_client` and `JwtAuth::with_http_client` do the same for authentication.
+- A request states where its credential goes (`RequestBuilder::credential` with `Placement`). The credential is written by `Authorize`, a layer that must sit between the client and the service that sends the request, as in `SfHttpClient::with_service(Authorize::new(inner, token, instance_url)?, config)`. A service that reaches the network must refuse a request that still carries a `Placement`; `ReqwestService` does.
+- A response body longer than `ClientConfig::max_response_bytes` (256 MiB by default) is refused with `ErrorKind::ResponseTooLarge`.
+- `ReqwestService` follows no redirect to another origin.
+
+Without the `reqwest` feature, reqwest is not compiled and the caller supplies the service. See the [`busbar-sf-client` documentation](https://docs.rs/busbar-sf-client) for the types.
 
 ## Quick Start
 
@@ -204,25 +222,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### Metadata API
 
 ```rust
-use busbar_sf_metadata::MetadataClient;
+use busbar_sf_metadata::{MetadataClient, Package, PackageTypeMembers, API_VERSION};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let creds = SalesforceCredentials::from_sfdx_alias("my-org").await?;
-    let client = MetadataClient::new(
-        creds.instance_url(),
-        creds.access_token(),
-    ).await?;
+    let client = MetadataClient::new(&creds)?;
 
-    // Retrieve metadata
-    let metadata_types = vec!["ApexClass", "ApexTrigger"];
-    let retrieve_id = client.retrieve(&metadata_types).await?;
-    
+    // Retrieve every Apex class and trigger
+    let manifest = Package {
+        types: ["ApexClass", "ApexTrigger"]
+            .into_iter()
+            .map(|name| PackageTypeMembers {
+                members: vec!["*".to_string()],
+                name: name.to_string(),
+            })
+            .collect(),
+        version: API_VERSION.to_string(),
+        ..Package::default()
+    };
+    let started = client.retrieve_unpackaged(&manifest).await?;
+
     // Check retrieve status
-    let status = client.check_retrieve_status(&retrieve_id).await?;
-    
+    let status = client.check_retrieve_status(&started.id, true).await?;
+
     if status.done {
-        println!("Retrieve complete!");
+        println!("Retrieve complete: {:?}", status.status);
     }
 
     Ok(())
@@ -285,15 +310,13 @@ For security vulnerabilities, see our [Security Policy](SECURITY.md)
 
 ## Requirements
 
-- Rust 1.88 or later
+- Rust 1.94 or later
 - Tokio runtime for async operations
 
 ## Documentation
 
 - 📖 [API Documentation](https://docs.rs/busbar-sf-api) - Complete API reference
 - 🔒 [Security Policy](SECURITY.md) - Security best practices and vulnerability reporting
-- 🧪 [Integration Testing Guide](INTEGRATION_TESTING.md) - How to run integration tests
-- 📋 [Code Review](CODE_REVIEW.md) - Comprehensive code review for v0.0.2 release
 - 📝 [Changelog](CHANGELOG.md) - Version history and release notes
 - 🤝 [Contributing Guidelines](CONTRIBUTING.md) - How to contribute
 
@@ -315,9 +338,8 @@ cargo build --workspace
 cargo test --workspace
 
 # Run integration tests (requires SF_AUTH_URL or authenticated SF CLI)
-# See INTEGRATION_TESTING.md for details
-SF_AUTH_URL="force://..." cargo test --test integration_sf_auth_url -- --ignored
-SF_AUTH_URL="force://..." cargo test --test integration_examples -- --ignored
+# See CONTRIBUTING.md for details
+SF_AUTH_URL="force://..." cargo test --test integration -- --nocapture
 
 # Run linter
 cargo clippy --workspace -- -D warnings

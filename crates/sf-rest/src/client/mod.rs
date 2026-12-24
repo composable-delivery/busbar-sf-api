@@ -4,8 +4,11 @@
 //! typed methods for REST API operations including CRUD, Query, Describe,
 //! Composite, and Collections.
 
-use busbar_sf_client::{ClientConfig, SalesforceClient};
+#[cfg(feature = "reqwest")]
+use busbar_sf_client::ClientConfig;
+use busbar_sf_client::SalesforceClient;
 
+#[cfg(feature = "reqwest")]
 use crate::error::Result;
 
 mod binary;
@@ -68,12 +71,18 @@ pub struct SalesforceRestClient {
 
 impl SalesforceRestClient {
     /// Create a new REST client with the given instance URL and access token.
+    ///
+    /// Present with the `reqwest` feature; without it use [`from_client`](Self::from_client).
+    #[cfg(feature = "reqwest")]
     pub fn new(instance_url: impl Into<String>, access_token: impl Into<String>) -> Result<Self> {
         let client = SalesforceClient::new(instance_url, access_token)?;
         Ok(Self { client })
     }
 
     /// Create a new REST client with custom HTTP configuration.
+    ///
+    /// Present with the `reqwest` feature.
+    #[cfg(feature = "reqwest")]
     pub fn with_config(
         instance_url: impl Into<String>,
         access_token: impl Into<String>,
@@ -98,15 +107,10 @@ impl SalesforceRestClient {
         self.client.instance_url()
     }
 
-    /// Get the API version.
-    pub fn api_version(&self) -> &str {
+    /// The API version of the endpoints this client calls: always
+    /// [`API_VERSION`](busbar_sf_client::API_VERSION).
+    pub fn api_version(&self) -> &'static str {
         self.client.api_version()
-    }
-
-    /// Set the API version.
-    pub fn with_api_version(mut self, version: impl Into<String>) -> Self {
-        self.client = self.client.with_api_version(version);
-        self
     }
 }
 
@@ -177,7 +181,7 @@ pub struct SObjectInfoDescribe {
     pub searchable: bool,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::*;
 
@@ -186,16 +190,27 @@ mod tests {
         let client = SalesforceRestClient::new("https://na1.salesforce.com", "token123").unwrap();
 
         assert_eq!(client.instance_url(), "https://na1.salesforce.com");
-        assert_eq!(client.api_version(), "62.0");
+        assert_eq!(client.api_version(), busbar_sf_client::API_VERSION);
     }
 
-    #[test]
-    fn test_api_version_override() {
-        let client = SalesforceRestClient::new("https://na1.salesforce.com", "token")
-            .unwrap()
-            .with_api_version("60.0");
+    #[tokio::test]
+    async fn test_requests_go_to_the_constant_api_version() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        assert_eq!(client.api_version(), "60.0");
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/services/data/v{}/limits",
+                busbar_sf_client::API_VERSION
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = SalesforceRestClient::new(server.uri(), "token").unwrap();
+
+        client.limits().await.unwrap();
     }
 
     #[test]
@@ -232,8 +247,8 @@ mod tests {
                 "label": "Account",
                 "keyPrefix": "001",
                 "urls": {
-                    "sobject": "/services/data/v62.0/sobjects/Account",
-                    "describe": "/services/data/v62.0/sobjects/Account/describe"
+                    "sobject": "/services/data/v68.0/sobjects/Account",
+                    "describe": "/services/data/v68.0/sobjects/Account/describe"
                 },
                 "custom": false,
                 "createable": true,

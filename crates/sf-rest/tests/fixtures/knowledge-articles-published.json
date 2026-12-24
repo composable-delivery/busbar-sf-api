@@ -1,0 +1,22 @@
+{
+  "articles": [
+    {
+      "articleNumber": "000001000",
+      "categoryGroups": [],
+      "downVoteCount": 0,
+      "id": "kA0dh000000Xr2LCAS",
+      "lastPublishedDate": "2026-12-03T15:28:26Z",
+      "nextReviewDate": null,
+      "summary": null,
+      "title": "Busbar Integration Test Article",
+      "upVoteCount": 0,
+      "url": "/services/data/v68.0/support/knowledgeArticles/kA0dh000000Xr2LCAS",
+      "urlName": "busbar-integration-test-article",
+      "viewCount": 0,
+      "viewScore": 0
+    }
+  ],
+  "currentPageUrl": "/services/data/v68.0/support/knowledgeArticles",
+  "nextPageUrl": null,
+  "pageNumber": 1
+}

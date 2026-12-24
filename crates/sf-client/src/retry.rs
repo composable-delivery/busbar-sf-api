@@ -1,6 +1,6 @@
 //! Retry policy with exponential backoff and jitter.
 
-use rand::Rng;
+use rand::RngExt;
 use std::time::Duration;
 
 /// Configuration for retry behavior.

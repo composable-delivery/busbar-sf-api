@@ -17,8 +17,8 @@ async fn test_bulk_insert_lifecycle() {
 
     let csv_data = format!(
         "Name,Industry\nBulk Test 1 {},Technology\nBulk Test 2 {},Manufacturing",
-        chrono::Utc::now().timestamp_millis(),
-        chrono::Utc::now().timestamp_millis()
+        jiff::Timestamp::now().as_millisecond(),
+        jiff::Timestamp::now().as_millisecond()
     );
 
     let result = client
@@ -96,7 +96,10 @@ async fn test_bulk_update_operation() {
     let rest_client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    let test_name = format!("Bulk Update Test {}", chrono::Utc::now().timestamp_millis());
+    let test_name = format!(
+        "Bulk Update Test {}",
+        jiff::Timestamp::now().as_millisecond()
+    );
     let account_data = serde_json::json!({
         "Name": test_name
     });

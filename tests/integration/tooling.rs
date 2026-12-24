@@ -285,7 +285,7 @@ async fn test_tooling_delete_record() {
 
     // Create a DebugLevel, then delete it via single-record delete
     let debug_level = serde_json::json!({
-        "DeveloperName": format!("IntTest_{}", chrono::Utc::now().timestamp_millis()),
+        "DeveloperName": format!("IntTest_{}", jiff::Timestamp::now().as_millisecond()),
         "MasterLabel": "Integration Test Delete",
         "Database": "NONE",
         "System": "NONE",
@@ -357,14 +357,14 @@ async fn test_tooling_create_trace_flag() {
         .and_then(|v| v.as_str())
         .expect("Should have User Id");
 
-    let now = chrono::Utc::now();
-    let expiration = now + chrono::Duration::hours(1);
+    let now = jiff::Timestamp::now();
+    let expiration = now + jiff::SignedDuration::from_hours(1);
 
     let trace_flag = serde_json::json!({
         "TracedEntityId": user_id,
         "DebugLevelId": debug_level_id,
-        "StartDate": now.to_rfc3339(),
-        "ExpirationDate": expiration.to_rfc3339(),
+        "StartDate": now.to_string(),
+        "ExpirationDate": expiration.to_string(),
         "LogType": "USER_DEBUG"
     });
 
@@ -585,7 +585,10 @@ async fn test_tooling_run_tests_async() {
     let _lock = APEX_CLASS_LOCK.lock().await;
 
     // Create a test class to run
-    let test_class_name = format!("BusbarAsyncTest_{}", chrono::Utc::now().timestamp_millis());
+    let test_class_name = format!(
+        "BusbarAsyncTest_{}",
+        jiff::Timestamp::now().as_millisecond()
+    );
     let test_body = format!(
         "@IsTest\npublic class {} {{\n    @IsTest\n    static void testPass() {{\n        System.assert(true);\n    }}\n}}",
         test_class_name
@@ -618,7 +621,7 @@ async fn test_tooling_run_tests_sync() {
     let _lock = APEX_CLASS_LOCK.lock().await;
 
     // Create a test class to run
-    let test_class_name = format!("BusbarSyncTest_{}", chrono::Utc::now().timestamp_millis());
+    let test_class_name = format!("BusbarSyncTest_{}", jiff::Timestamp::now().as_millisecond());
     let test_body = format!(
         "@IsTest\npublic class {} {{\n    @IsTest\n    static void testPass() {{\n        System.assert(true);\n    }}\n}}",
         test_class_name

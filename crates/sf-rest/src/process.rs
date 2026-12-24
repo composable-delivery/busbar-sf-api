@@ -132,7 +132,7 @@ mod tests {
             "id": "01Qxx0000000001",
             "name": "My Rule",
             "sobjectType": "Account",
-            "url": "/services/data/v62.0/process/rules/Account/01Qxx0000000001"
+            "url": "/services/data/v68.0/process/rules/Account/01Qxx0000000001"
         });
         let rule: ProcessRule = serde_json::from_value(json).unwrap();
         assert_eq!(rule.id, "01Qxx0000000001");

@@ -192,7 +192,7 @@ mod tests {
         let json = json!({
             "searchRecords": [
                 {
-                    "attributes": {"type": "Account", "url": "/services/data/v62.0/sobjects/Account/001xx"},
+                    "attributes": {"type": "Account", "url": "/services/data/v68.0/sobjects/Account/001xx"},
                     "Id": "001xx000003Dgb2AAC",
                     "Name": "Acme Corp"
                 }
@@ -228,7 +228,7 @@ mod tests {
         let json = json!({
             "autoSuggestResults": [
                 {
-                    "attributes": {"type": "Account", "url": "/services/data/v62.0/sobjects/Account/001xx"},
+                    "attributes": {"type": "Account", "url": "/services/data/v68.0/sobjects/Account/001xx"},
                     "Id": "001xx000003Dgb2AAC",
                     "Name": "Acme Corp"
                 }

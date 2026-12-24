@@ -22,6 +22,14 @@ pub struct ClientConfig {
     pub user_agent: String,
     /// Whether to enable request/response tracing.
     pub enable_tracing: bool,
+    /// The most bytes of one response body the client holds in memory.
+    ///
+    /// The limit counts the body as delivered to the client, after any
+    /// `Content-Encoding` is decoded. A response whose body is longer is
+    /// refused with [`ErrorKind::ResponseTooLarge`](crate::ErrorKind::ResponseTooLarge),
+    /// which is not retried. The default is
+    /// [`DEFAULT_MAX_RESPONSE_BYTES`](Self::DEFAULT_MAX_RESPONSE_BYTES).
+    pub max_response_bytes: usize,
 }
 
 impl Default for ClientConfig {
@@ -35,11 +43,24 @@ impl Default for ClientConfig {
             pool_max_idle_per_host: 10,
             user_agent: crate::USER_AGENT.to_string(),
             enable_tracing: true,
+            max_response_bytes: Self::DEFAULT_MAX_RESPONSE_BYTES,
         }
     }
 }
 
 impl ClientConfig {
+    /// The default [`max_response_bytes`](Self::max_response_bytes): 256 MiB.
+    ///
+    /// Every response is buffered whole, so this is the memory one response
+    /// may take. It holds a Metadata API `retrieve` result, whose zip file
+    /// arrives base64-encoded, and therefore about a third larger than the
+    /// zip, inside a SOAP envelope, and a page of REST, Tooling or Bulk API
+    /// results. A Bulk API 2.0 results page grows with the `maxRecords` the
+    /// caller requests, and a file or attachment body grows with the file: a
+    /// caller that reads larger bodies raises the limit with
+    /// [`ClientConfigBuilder::with_max_response_bytes`].
+    pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
+
     /// Create a new client config builder.
     pub fn builder() -> ClientConfigBuilder {
         ClientConfigBuilder::default()
@@ -113,6 +134,14 @@ impl ClientConfigBuilder {
         self
     }
 
+    /// Set the most bytes of one response body the client holds in memory.
+    ///
+    /// See [`ClientConfig::max_response_bytes`].
+    pub fn with_max_response_bytes(mut self, limit: usize) -> Self {
+        self.config.max_response_bytes = limit;
+        self
+    }
+
     /// Build the client configuration.
     pub fn build(self) -> ClientConfig {
         self.config
@@ -176,6 +205,7 @@ mod tests {
         assert!(config.compression.enabled);
         assert_eq!(config.timeout, Duration::from_secs(30));
         assert!(config.user_agent.contains("busbar-sf-api"));
+        assert_eq!(config.max_response_bytes, 256 * 1024 * 1024);
     }
 
     #[test]
@@ -185,8 +215,10 @@ mod tests {
             .without_retry()
             .with_compression(false)
             .with_user_agent("custom-agent/1.0")
+            .with_max_response_bytes(1 << 30)
             .build();
 
+        assert_eq!(config.max_response_bytes, 1 << 30);
         assert!(config.retry.is_none());
         assert!(!config.compression.enabled);
         assert_eq!(config.timeout, Duration::from_secs(60));

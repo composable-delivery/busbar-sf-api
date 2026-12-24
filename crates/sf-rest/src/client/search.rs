@@ -120,7 +120,7 @@ impl super::SalesforceRestClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::super::SalesforceRestClient;
     use crate::search::ParameterizedSearchRequest;
@@ -167,7 +167,7 @@ mod tests {
         let body = serde_json::json!({
             "searchRecords": [
                 {
-                    "attributes": {"type": "Account", "url": "/services/data/v62.0/sobjects/Account/001xx"},
+                    "attributes": {"type": "Account", "url": "/services/data/v68.0/sobjects/Account/001xx"},
                     "Id": "001xx000003Dgb2AAC",
                     "Name": "Acme"
                 }
@@ -203,7 +203,7 @@ mod tests {
         let body = serde_json::json!({
             "autoSuggestResults": [
                 {
-                    "attributes": {"type": "Account", "url": "/services/data/v62.0/sobjects/Account/001xx"},
+                    "attributes": {"type": "Account", "url": "/services/data/v68.0/sobjects/Account/001xx"},
                     "Id": "001xx000003Dgb2AAC",
                     "Name": "Acme Corp"
                 }

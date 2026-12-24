@@ -56,21 +56,6 @@ pub async fn ensure_test_accounts(client: &busbar_sf_rest::SalesforceRestClient)
     ids
 }
 
-/// Clean up test Account records created by `ensure_test_accounts`.
-#[allow(dead_code)]
-pub async fn cleanup_test_accounts(client: &busbar_sf_rest::SalesforceRestClient) {
-    let accounts: Vec<serde_json::Value> = client
-        .query_all("SELECT Id FROM Account WHERE Name LIKE 'BusbarIntTest_%' LIMIT 100")
-        .await
-        .unwrap_or_default();
-
-    for account in accounts {
-        if let Some(id) = account.get("Id").and_then(|v| v.as_str()) {
-            let _ = client.delete("Account", id).await;
-        }
-    }
-}
-
 /// Cached auth URL — parsed once from the environment, shared across all tests.
 fn get_auth_url() -> &'static str {
     static AUTH_URL: OnceLock<String> = OnceLock::new();
@@ -78,14 +63,7 @@ fn get_auth_url() -> &'static str {
         match std::env::var("SF_AUTH_URL") {
             Ok(url) if !url.is_empty() => {
                 if !url.starts_with("force://") {
-                    let preview = if url.len() > 50 {
-                        format!("{}...", &url[..50])
-                    } else {
-                        url.clone()
-                    };
-                    panic!(
-                        "Invalid SF_AUTH_URL format! Expected 'force://...' but got: {preview}"
-                    );
+                    panic!("Invalid SF_AUTH_URL format! Expected 'force://...'");
                 }
                 url
             }
@@ -197,6 +175,5 @@ pub async fn get_revocable_credentials() -> SalesforceCredentials {
     SalesforceCredentials::new(
         shared.instance_url(),
         "00D_FABRICATED_ACCESS_TOKEN_FOR_REVOCATION_TEST",
-        shared.api_version(),
     )
 }

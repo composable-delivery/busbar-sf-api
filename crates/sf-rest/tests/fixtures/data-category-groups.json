@@ -1,0 +1,19 @@
+{
+  "categoryGroups": [
+    {
+      "id": "0D1dh000008NxCT",
+      "label": "BusbarIntTest Categories",
+      "name": "BusbarIntTest_Categories",
+      "objectUsage": "KnowledgeArticleVersion",
+      "topCategories": [
+        {
+          "childCategories": null,
+          "id": "02ndh000002waA1",
+          "label": "Test Category",
+          "name": "TestCategory",
+          "url": "/services/data/v68.0/support/dataCategoryGroups/BusbarIntTest_Categories/dataCategories/TestCategory?sObjectName=KnowledgeArticleVersion"
+        }
+      ]
+    }
+  ]
+}

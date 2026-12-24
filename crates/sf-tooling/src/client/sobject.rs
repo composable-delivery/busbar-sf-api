@@ -15,9 +15,6 @@ pub(super) struct CreateResponse {
 #[derive(Debug, Clone, serde::Deserialize)]
 pub(super) struct CreateError {
     pub(super) message: String,
-    #[serde(rename = "statusCode")]
-    #[allow(dead_code)]
-    pub(super) status_code: String,
 }
 
 impl super::ToolingClient {
@@ -138,7 +135,7 @@ impl super::ToolingClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::super::ToolingClient;
 

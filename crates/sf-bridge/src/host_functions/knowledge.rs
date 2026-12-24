@@ -19,7 +19,7 @@ pub async fn handle_knowledge_articles(
     req: KnowledgeArticlesRequest,
 ) -> BridgeResult<serde_json::Value> {
     match rest
-        .knowledge_articles(req.query.as_deref(), req.channel.as_deref())
+        .knowledge_articles(&req.language, req.query.as_deref(), req.channel.as_deref())
         .await
     {
         Ok(result) => BridgeResult::ok(serde_json::to_value(result).unwrap()),
@@ -34,7 +34,7 @@ pub async fn handle_data_category_groups(
     rest: &busbar_sf_rest::SalesforceRestClient,
     req: DataCategoryGroupsRequest,
 ) -> BridgeResult<serde_json::Value> {
-    match rest.data_category_groups(req.sobject.as_deref()).await {
+    match rest.data_category_groups(req.top_categories_only).await {
         Ok(result) => BridgeResult::ok(serde_json::to_value(result).unwrap()),
         Err(e) => {
             let (code, msg) = sanitize_rest_error(&e);
@@ -43,14 +43,11 @@ pub async fn handle_data_category_groups(
     }
 }
 
-pub async fn handle_data_categories(
+pub async fn handle_data_category(
     rest: &busbar_sf_rest::SalesforceRestClient,
-    req: DataCategoriesRequest,
+    req: DataCategoryRequest,
 ) -> BridgeResult<serde_json::Value> {
-    match rest
-        .data_categories(&req.group, req.sobject.as_deref())
-        .await
-    {
+    match rest.data_category(&req.group, &req.category).await {
         Ok(result) => BridgeResult::ok(serde_json::to_value(result).unwrap()),
         Err(e) => {
             let (code, msg) = sanitize_rest_error(&e);

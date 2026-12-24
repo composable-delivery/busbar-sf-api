@@ -65,7 +65,7 @@ For questions, ideas, or general discussion:
 
 ### Prerequisites
 
-- Rust 1.88 or later (MSRV)
+- Rust 1.94 or later (MSRV)
 - Cargo (comes with Rust)
 - Git
 

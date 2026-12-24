@@ -35,7 +35,7 @@ cp "$GUEST_SDK_TOML" "$GUEST_SDK_BACKUP"
 cat > "$GUEST_SDK_TOML" << 'TOML_EOF'
 [package]
 name = "busbar-sf-guest-sdk"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/composable-delivery/busbar-sf-api"
@@ -46,7 +46,7 @@ description = "Guest SDK for building WASM plugins that interact with Salesforce
 [workspace]
 
 [dependencies]
-busbar-sf-wasm-types = { version = "0.0.3", path = "../sf-wasm-types" }
+busbar-sf-wasm-types = { version = "0.0.4", path = "../sf-wasm-types" }
 extism-pdk = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

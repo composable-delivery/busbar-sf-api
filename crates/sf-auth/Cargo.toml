@@ -12,9 +12,12 @@ rust-version.workspace = true
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+[features]
+default = ["reqwest"]
+reqwest = ["busbar-sf-client/reqwest"]
+
 [dependencies]
 busbar-sf-client.workspace = true
-reqwest.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -24,14 +27,18 @@ tracing.workspace = true
 url.workspace = true
 urlencoding.workspace = true
 base64.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 dirs.workspace = true
 
-# JWT support
-jsonwebtoken.workspace = true
-sha2.workspace = true
+# JWT support. `aws_lc_rs` is the backend jsonwebtoken signs with; exactly one must be enabled.
+jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 
 [dev-dependencies]
 wiremock.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 tempfile.workspace = true
+tower.workspace = true
+http.workspace = true
+bytes.workspace = true
+# Generates the RSA key the JWT flow test signs with, so no key is stored in the repository.
+aws-lc-rs = "1.20"

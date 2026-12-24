@@ -53,13 +53,14 @@
 //!
 //!     // POST with body
 //!     let result: CreateResult = client
-//!         .post_json("/services/data/v62.0/sobjects/Account", &new_account)
+//!         .post_json("/services/data/v68.0/sobjects/Account", &new_account)
 //!         .await?;
 //!
 //!     Ok(())
 //! }
 //! ```
 
+mod authorize;
 mod client;
 mod config;
 mod error;
@@ -68,8 +69,10 @@ mod response;
 mod retry;
 mod salesforce_client;
 pub mod security;
+mod transport;
 pub mod types;
 
+pub use authorize::{AccessToken, Authorize, AuthorizeError, AuthorizeLayer, Placement, SoapApi};
 pub use client::SfHttpClient;
 pub use config::{ClientConfig, ClientConfigBuilder, CompressionConfig};
 pub use error::{Error, ErrorKind, Result};
@@ -77,12 +80,19 @@ pub use request::{RequestBuilder, RequestMethod};
 pub use response::{ApiUsage, Response, ResponseExt};
 pub use retry::{BackoffStrategy, RetryConfig, RetryPolicy};
 pub use salesforce_client::{QueryResult, SalesforceClient};
+pub use transport::{BodyLimitExceeded, BoxError, HttpRequest, HttpResponse, HttpService};
+
+#[cfg(feature = "reqwest")]
+pub use transport::ReqwestService;
 
 #[cfg(feature = "dependencies")]
 pub use types::MetadataComponentDependency;
 
-/// Default Salesforce API version
-pub const DEFAULT_API_VERSION: &str = "62.0";
+/// The Salesforce API version every client of this workspace sends its requests to.
+///
+/// The request and reply types describe this version of each endpoint, so no
+/// client can be pointed at another.
+pub const API_VERSION: &str = "68.0";
 
 /// User-Agent string for the client
 pub const USER_AGENT: &str = concat!("busbar-sf-api/", env!("CARGO_PKG_VERSION"));

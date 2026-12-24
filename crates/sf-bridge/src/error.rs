@@ -12,7 +12,6 @@ pub enum Error {
     Serialization(#[from] serde_json::Error),
 
     /// Error from the Salesforce REST client.
-    #[cfg(feature = "rest")]
     #[error("salesforce REST error: {0}")]
     SalesforceRest(#[from] busbar_sf_rest::Error),
 
@@ -32,7 +31,6 @@ pub enum Error {
     SalesforceMetadata(#[from] busbar_sf_metadata::Error),
 
     /// Error from the Salesforce client.
-    #[cfg(feature = "rest")]
     #[error("salesforce client error: {0}")]
     SalesforceClient(#[from] busbar_sf_client::Error),
 

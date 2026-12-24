@@ -75,71 +75,63 @@ impl super::ToolingClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
+    use busbar_sf_client::API_VERSION;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
     use super::super::ToolingClient;
+    use crate::types::{RunTestsAsyncRequest, RunTestsRequest};
 
-    #[test]
-    fn test_run_tests_async_url() {
-        let client = ToolingClient::new("https://na1.salesforce.com", "token")
-            .unwrap()
-            .with_api_version("65.0");
+    #[tokio::test]
+    async fn test_run_tests_async_goes_to_the_constant_api_version() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/services/data/v{API_VERSION}/tooling/runTestsAsynchronous/"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json("707xx0000000001"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = ToolingClient::new(server.uri(), "token").unwrap();
 
-        let expected =
-            "https://na1.salesforce.com/services/data/v65.0/tooling/runTestsAsynchronous/";
-        let actual = format!(
-            "{}/services/data/v{}/tooling/runTestsAsynchronous/",
-            client.instance_url(),
-            client.api_version()
-        );
-        assert_eq!(actual, expected);
+        let job_id = client
+            .run_tests_async(&RunTestsAsyncRequest::default())
+            .await
+            .unwrap();
+
+        assert_eq!(job_id, "707xx0000000001");
     }
 
-    #[test]
-    fn test_run_tests_sync_url() {
-        let client = ToolingClient::new("https://na1.salesforce.com", "token")
-            .unwrap()
-            .with_api_version("62.0");
+    #[tokio::test]
+    async fn test_test_runner_goes_to_the_constant_api_version() {
+        let server = MockServer::start().await;
+        let tests_path = format!("/services/data/v{API_VERSION}/tooling/tests/");
+        Mock::given(method("GET"))
+            .and(path(tests_path.clone()))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "tests": [] })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(tests_path))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "testRunId": "707xx0000000002" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = ToolingClient::new(server.uri(), "token").unwrap();
 
-        let expected =
-            "https://na1.salesforce.com/services/data/v62.0/tooling/runTestsSynchronous/";
-        let actual = format!(
-            "{}/services/data/v{}/tooling/runTestsSynchronous/",
-            client.instance_url(),
-            client.api_version()
-        );
-        assert_eq!(actual, expected);
-    }
+        let discovered = client.discover_tests(None).await.unwrap();
+        let run_id = client.run_tests(&RunTestsRequest::default()).await.unwrap();
 
-    #[test]
-    fn test_discover_tests_url() {
-        let client = ToolingClient::new("https://na1.salesforce.com", "token")
-            .unwrap()
-            .with_api_version("65.0");
-
-        let url_no_cat = format!(
-            "{}/services/data/v{}/tooling/tests/",
-            client.instance_url(),
-            client.api_version()
-        );
-        assert_eq!(
-            url_no_cat,
-            "https://na1.salesforce.com/services/data/v65.0/tooling/tests/"
-        );
-    }
-
-    #[test]
-    fn test_run_tests_url() {
-        let client = ToolingClient::new("https://na1.salesforce.com", "token")
-            .unwrap()
-            .with_api_version("65.0");
-
-        let expected = "https://na1.salesforce.com/services/data/v65.0/tooling/tests/";
-        let actual = format!(
-            "{}/services/data/v{}/tooling/tests/",
-            client.instance_url(),
-            client.api_version()
-        );
-        assert_eq!(actual, expected);
+        assert!(discovered.tests.is_empty());
+        assert_eq!(run_id, "707xx0000000002");
     }
 }

@@ -10,8 +10,8 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-busbar-sf-guest-sdk = { version = "0.0.3", path = "../../crates/sf-guest-sdk" }
-busbar-sf-wasm-types = { version = "0.0.3", path = "../../crates/sf-wasm-types" }
+busbar-sf-guest-sdk = { version = "0.0.4", path = "../../crates/sf-guest-sdk" }
+busbar-sf-wasm-types = { version = "0.0.4", path = "../../crates/sf-wasm-types" }
 extism-pdk = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

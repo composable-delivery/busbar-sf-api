@@ -23,7 +23,8 @@
 //!
 //! ## Building the Test WASM Plugin
 //!
-//! Before running these tests, build the test WASM plugin:
+//! The tests that call the plugin fail when it is not built. Build it from the repository
+//! root:
 //!
 //! ```sh
 //! rustup target add wasm32-unknown-unknown
@@ -31,8 +32,8 @@
 //!     --target wasm32-unknown-unknown --release
 //! ```
 //!
-//! The compiled plugin will be at:
-//! `target/wasm32-unknown-unknown/release/wasm_test_plugin.wasm`
+//! The compiled plugin is at
+//! `tests/wasm-test-plugin/target/wasm32-unknown-unknown/release/wasm_test_plugin.wasm`.
 //!
 //! ## Running the Tests
 //!
@@ -52,9 +53,13 @@ use busbar_sf_bridge::SfBridge;
 use busbar_sf_rest::SalesforceRestClient;
 use support::get_credentials;
 
-/// Load the test WASM plugin from disk at runtime.
-/// If the plugin isn't built yet, returns None and prints a warning.
-fn load_test_wasm_bytes() -> Option<Vec<u8>> {
+/// Loads the test WASM plugin from disk.
+///
+/// # Panics
+///
+/// Panics when the plugin is not built or cannot be read: a test that needs the plugin
+/// fails without it.
+fn load_test_wasm_bytes() -> Vec<u8> {
     // sf-bridge is excluded from the main busbar-sf-api workspace (see
     // crates/sf-bridge/Cargo.toml), but the test WASM plugin fixture still
     // lives at the repo root's tests/wasm-test-plugin/ — go up two levels
@@ -63,33 +68,24 @@ fn load_test_wasm_bytes() -> Option<Vec<u8>> {
         "../../tests/wasm-test-plugin/target/wasm32-unknown-unknown/release/wasm_test_plugin.wasm",
     );
 
-    if !wasm_path.exists() {
-        eprintln!(
-            "⚠️  Test WASM plugin not found at: {}\n\
-             Build it with: cargo build --manifest-path tests/wasm-test-plugin/Cargo.toml \
-             --target wasm32-unknown-unknown --release",
+    std::fs::read(&wasm_path).unwrap_or_else(|error| {
+        panic!(
+            "the test WASM plugin could not be read at {}: {error}\n\
+             Build it from the repository root with: cargo build --manifest-path \
+             tests/wasm-test-plugin/Cargo.toml --target wasm32-unknown-unknown --release",
             wasm_path.display()
-        );
-        return None;
-    }
-
-    match std::fs::read(&wasm_path) {
-        Ok(bytes) => Some(bytes),
-        Err(e) => {
-            eprintln!("⚠️  Failed to read test WASM plugin: {}", e);
-            None
-        }
-    }
+        )
+    })
 }
 
 /// Helper to create a bridge with the test WASM plugin.
-async fn create_test_bridge() -> Option<SfBridge> {
-    let wasm_bytes = load_test_wasm_bytes()?;
+async fn create_test_bridge() -> SfBridge {
+    let wasm_bytes = load_test_wasm_bytes();
     let creds = get_credentials().await;
     let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create REST client");
 
-    Some(SfBridge::new(wasm_bytes, client).expect("Failed to create bridge"))
+    SfBridge::new(wasm_bytes, client).expect("Failed to create bridge")
 }
 
 /// Helper to call a test function and parse the JSON result.
@@ -161,9 +157,7 @@ async fn test_bridge_rejects_invalid_wasm() {
 
 #[tokio::test]
 async fn test_bridge_query_operation() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({
         "soql": "SELECT Id, Name FROM Account LIMIT 5"
@@ -191,9 +185,7 @@ async fn test_bridge_query_operation() {
 
 #[tokio::test]
 async fn test_bridge_query_all_operation() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({
         "soql": "SELECT Id FROM Account LIMIT 1"
@@ -213,11 +205,9 @@ async fn test_bridge_query_all_operation() {
 
 #[tokio::test]
 async fn test_bridge_crud_operations() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = jiff::Timestamp::now().as_millisecond();
     let input = serde_json::json!({
         "name": format!("Bridge Test Account {}", timestamp)
     });
@@ -248,13 +238,11 @@ async fn test_bridge_crud_operations() {
 
 #[tokio::test]
 async fn test_bridge_upsert_operation() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     // Note: This test may fail if the org doesn't have an ExternalId__c field on Account
     // For a robust test, we'd need to set up the custom field first
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = jiff::Timestamp::now().as_millisecond();
     let input = serde_json::json!({
         "external_field": "ExternalId__c",
         "external_value": format!("test-{}", timestamp),
@@ -287,11 +275,9 @@ async fn test_bridge_upsert_operation() {
 
 #[tokio::test]
 async fn test_bridge_composite_operation() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = jiff::Timestamp::now().as_millisecond();
     let input = serde_json::json!({
         "account_name": format!("Composite Test {}", timestamp)
     });
@@ -311,11 +297,9 @@ async fn test_bridge_composite_operation() {
 
 #[tokio::test]
 async fn test_bridge_composite_batch_operation() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = jiff::Timestamp::now().as_millisecond();
     let input = serde_json::json!({
         "account_names": [
             format!("Batch Test 1 {}", timestamp),
@@ -338,11 +322,9 @@ async fn test_bridge_composite_batch_operation() {
 
 #[tokio::test]
 async fn test_bridge_composite_tree_operation() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = jiff::Timestamp::now().as_millisecond();
     let input = serde_json::json!({
         "account_name": format!("Tree Parent {}", timestamp),
         "contact_last_name": format!("TreeContact{}", timestamp)
@@ -367,11 +349,9 @@ async fn test_bridge_composite_tree_operation() {
 
 #[tokio::test]
 async fn test_bridge_batch_operations() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = jiff::Timestamp::now().as_millisecond();
     let input = serde_json::json!({
         "account_names": [
             format!("Batch 1 {}", timestamp),
@@ -411,9 +391,7 @@ async fn test_bridge_batch_operations() {
 
 #[tokio::test]
 async fn test_bridge_describe_global() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({});
     let result = call_test_function(&bridge, "test_describe_global", &input).await;
@@ -431,9 +409,7 @@ async fn test_bridge_describe_global() {
 
 #[tokio::test]
 async fn test_bridge_describe_sobject() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({
         "sobject": "Account"
@@ -459,9 +435,7 @@ async fn test_bridge_describe_sobject() {
 
 #[tokio::test]
 async fn test_bridge_process_rules() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({});
     let result = call_test_function(&bridge, "test_process_rules", &input).await;
@@ -480,9 +454,7 @@ async fn test_bridge_process_rules() {
 
 #[tokio::test]
 async fn test_bridge_process_rules_for_sobject() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({
         "sobject": "Account"
@@ -503,9 +475,7 @@ async fn test_bridge_process_rules_for_sobject() {
 
 #[tokio::test]
 async fn test_bridge_list_pending_approvals() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({});
     let result = call_test_function(&bridge, "test_list_pending_approvals", &input).await;
@@ -527,9 +497,7 @@ async fn test_bridge_list_pending_approvals() {
 
 #[tokio::test]
 async fn test_bridge_list_views() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({
         "sobject": "Account"
@@ -554,9 +522,7 @@ async fn test_bridge_list_views() {
 
 #[tokio::test]
 async fn test_bridge_list_global_quick_actions() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({});
     let result = call_test_function(&bridge, "test_list_global_quick_actions", &input).await;
@@ -574,9 +540,7 @@ async fn test_bridge_list_global_quick_actions() {
 
 #[tokio::test]
 async fn test_bridge_list_quick_actions() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({
         "sobject": "Account"
@@ -601,9 +565,7 @@ async fn test_bridge_list_quick_actions() {
 
 #[tokio::test]
 async fn test_bridge_search() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({
         "sosl": "FIND {test*} IN NAME FIELDS RETURNING Account(Id, Name)"
@@ -624,9 +586,7 @@ async fn test_bridge_search() {
 
 #[tokio::test]
 async fn test_bridge_parameterized_search() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({
         "q": "test",
@@ -653,20 +613,18 @@ async fn test_bridge_parameterized_search() {
 
 #[tokio::test]
 async fn test_bridge_get_deleted() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     // Use a short window (5 minutes) — on new scratch orgs, the replication
     // date starts at org creation time, so "now - 1 day" is before the org
     // existed and Salesforce rejects it. Matches tests/integration/rest.rs.
-    let now = chrono::Utc::now();
-    let start = now - chrono::Duration::minutes(5);
+    let now = jiff::Timestamp::now();
+    let start = now - jiff::SignedDuration::from_mins(5);
 
     let input = serde_json::json!({
         "sobject": "Account",
-        "start": start.to_rfc3339(),
-        "end": now.to_rfc3339()
+        "start": start.to_string(),
+        "end": now.to_string()
     });
 
     let result = call_test_function(&bridge, "test_get_deleted", &input).await;
@@ -684,20 +642,18 @@ async fn test_bridge_get_deleted() {
 
 #[tokio::test]
 async fn test_bridge_get_updated() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     // Use a short window (5 minutes) — on new scratch orgs, the replication
     // date starts at org creation time, so "now - 1 day" is before the org
     // existed and Salesforce rejects it. Matches tests/integration/rest.rs.
-    let now = chrono::Utc::now();
-    let start = now - chrono::Duration::minutes(5);
+    let now = jiff::Timestamp::now();
+    let start = now - jiff::SignedDuration::from_mins(5);
 
     let input = serde_json::json!({
         "sobject": "Account",
-        "start": start.to_rfc3339(),
-        "end": now.to_rfc3339()
+        "start": start.to_string(),
+        "end": now.to_string()
     });
 
     let result = call_test_function(&bridge, "test_get_updated", &input).await;
@@ -719,9 +675,7 @@ async fn test_bridge_get_updated() {
 
 #[tokio::test]
 async fn test_bridge_limits() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({});
     let result = call_test_function(&bridge, "test_limits", &input).await;
@@ -736,9 +690,7 @@ async fn test_bridge_limits() {
 
 #[tokio::test]
 async fn test_bridge_versions() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({});
     let result = call_test_function(&bridge, "test_versions", &input).await;
@@ -760,11 +712,9 @@ async fn test_bridge_versions() {
 
 #[tokio::test]
 async fn test_bridge_bulk_ingest() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = jiff::Timestamp::now().as_millisecond();
     let input = serde_json::json!({
         "sobject": "Account",
         "operation": "insert",
@@ -783,9 +733,7 @@ async fn test_bridge_bulk_ingest() {
 
 #[tokio::test]
 async fn test_bridge_bulk_query() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({
         "soql": "SELECT Id, Name FROM Account LIMIT 5"
@@ -807,9 +755,7 @@ async fn test_bridge_bulk_query() {
 
 #[tokio::test]
 async fn test_bridge_tooling_query() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({
         "soql": "SELECT Id, Name FROM ApexClass LIMIT 5"
@@ -830,9 +776,7 @@ async fn test_bridge_tooling_query() {
 
 #[tokio::test]
 async fn test_bridge_execute_anonymous_apex() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({
         "apex_code": "System.debug('Hello from WASM bridge');"
@@ -861,9 +805,7 @@ async fn test_bridge_execute_anonymous_apex() {
 
 #[tokio::test]
 async fn test_bridge_metadata_list() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({
         "metadata_type": "ApexClass"
@@ -884,9 +826,7 @@ async fn test_bridge_metadata_list() {
 
 #[tokio::test]
 async fn test_bridge_metadata_describe() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({});
     let result = call_test_function(&bridge, "test_metadata_describe", &input).await;
@@ -911,9 +851,7 @@ async fn test_bridge_metadata_describe() {
 
 #[tokio::test]
 async fn test_bridge_get_sobject_layouts() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({
         "sobject": "Account"
@@ -934,9 +872,7 @@ async fn test_bridge_get_sobject_layouts() {
 
 #[tokio::test]
 async fn test_bridge_get_compact_layouts() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({
         "sobject": "Account"
@@ -961,9 +897,7 @@ async fn test_bridge_get_compact_layouts() {
 
 #[tokio::test]
 async fn test_bridge_list_named_credentials() {
-    let Some(bridge) = create_test_bridge().await else {
-        return;
-    };
+    let bridge = create_test_bridge().await;
 
     let input = serde_json::json!({});
     let result = call_test_function(&bridge, "test_list_named_credentials", &input).await;

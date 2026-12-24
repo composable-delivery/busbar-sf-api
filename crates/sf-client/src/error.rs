@@ -59,6 +59,7 @@ impl Error {
 
 /// The kind of error that occurred.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ErrorKind {
     /// HTTP request failed.
     #[error("HTTP error: {status} {message}")]
@@ -91,6 +92,28 @@ pub enum ErrorKind {
     /// Connection error.
     #[error("Connection error: {0}")]
     Connection(String),
+
+    /// The request was refused before it was sent, so nothing reached the
+    /// network. Not retryable.
+    ///
+    /// The error's `source()` is the refusal, an
+    /// [`AuthorizeError`](crate::AuthorizeError) when the transport's
+    /// [`Authorize`](crate::Authorize) layer refused the request, or
+    /// [`AuthorizeError::PlacementNotApplied`](crate::AuthorizeError::PlacementNotApplied)
+    /// when the request asked for a credential that no service applied.
+    #[error("Request refused: {0}")]
+    RequestRefused(String),
+
+    /// The response body is longer than
+    /// [`ClientConfig::max_response_bytes`](crate::ClientConfig::max_response_bytes),
+    /// so it was not returned. Not retryable.
+    ///
+    /// `limit` is the limit in bytes. The error holds none of the body.
+    #[error("Response too large: the body exceeds {limit} bytes")]
+    ResponseTooLarge {
+        /// The limit the body exceeded, in bytes.
+        limit: usize,
+    },
 
     /// JSON serialization/deserialization error.
     #[error("JSON error: {0}")]
@@ -143,6 +166,7 @@ fn is_retryable_status(status: u16) -> bool {
     matches!(status, 429 | 500 | 502 | 503 | 504)
 }
 
+#[cfg(feature = "reqwest")]
 impl From<reqwest::Error> for Error {
     fn from(err: reqwest::Error) -> Self {
         let kind = if err.is_timeout() {
@@ -196,6 +220,9 @@ mod tests {
         assert!(!err.is_retryable());
 
         let err = Error::new(ErrorKind::Authentication("invalid".to_string()));
+        assert!(!err.is_retryable());
+
+        let err = Error::new(ErrorKind::ResponseTooLarge { limit: 1 });
         assert!(!err.is_retryable());
     }
 
@@ -271,6 +298,10 @@ mod tests {
             (
                 ErrorKind::Connection("refused".into()),
                 "Connection error: refused",
+            ),
+            (
+                ErrorKind::ResponseTooLarge { limit: 1024 },
+                "Response too large: the body exceeds 1024 bytes",
             ),
             (
                 ErrorKind::Json("unexpected EOF".into()),

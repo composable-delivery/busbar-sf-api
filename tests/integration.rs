@@ -11,6 +11,9 @@ mod bulk;
 mod common;
 #[path = "integration/metadata.rs"]
 mod metadata;
+#[cfg(feature = "typed-metadata")]
+#[path = "integration/metadata_typed.rs"]
+mod metadata_typed;
 #[path = "integration/rest.rs"]
 mod rest;
 #[path = "integration/tooling.rs"]

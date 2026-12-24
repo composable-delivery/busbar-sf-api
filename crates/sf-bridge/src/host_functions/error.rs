@@ -3,9 +3,7 @@
 //! These functions map internal error types to stable, non-leaking error codes
 //! that are safe to return to WASM guests.
 
-#[cfg(feature = "rest")]
 use busbar_sf_client::ErrorKind as ClientErrorKind;
-#[cfg(feature = "rest")]
 use busbar_sf_rest::ErrorKind as RestErrorKind;
 
 /// Sanitize an error for safe return to WASM guests.
@@ -13,7 +11,6 @@ use busbar_sf_rest::ErrorKind as RestErrorKind;
 /// Maps internal error types to stable, non-leaking error codes.
 /// The message is preserved as it typically contains user-actionable info,
 /// but the code is sanitized to avoid exposing internal type names.
-#[cfg(feature = "rest")]
 pub(crate) fn sanitize_rest_error(err: &busbar_sf_rest::Error) -> (String, String) {
     let code = match &err.kind {
         RestErrorKind::Client(_msg) => {
@@ -29,6 +26,10 @@ pub(crate) fn sanitize_rest_error(err: &busbar_sf_rest::Error) -> (String, Strin
                         ClientErrorKind::PreconditionFailed(_) => "PRECONDITION_FAILED".to_string(),
                         ClientErrorKind::Timeout => "TIMEOUT".to_string(),
                         ClientErrorKind::Connection(_) => "CONNECTION_ERROR".to_string(),
+                        ClientErrorKind::RequestRefused(_) => "REQUEST_REFUSED".to_string(),
+                        ClientErrorKind::ResponseTooLarge { .. } => {
+                            "RESPONSE_TOO_LARGE".to_string()
+                        }
                         ClientErrorKind::Json(_) => "JSON_ERROR".to_string(),
                         ClientErrorKind::InvalidUrl(_) => "INVALID_URL".to_string(),
                         ClientErrorKind::Serialization(_) => "SERIALIZATION_ERROR".to_string(),
@@ -36,6 +37,7 @@ pub(crate) fn sanitize_rest_error(err: &busbar_sf_rest::Error) -> (String, Strin
                         ClientErrorKind::SalesforceApi { error_code, .. } => error_code.clone(),
                         ClientErrorKind::RetriesExhausted { .. } => "RETRIES_EXHAUSTED".to_string(),
                         ClientErrorKind::Other(_) => "CLIENT_ERROR".to_string(),
+                        _ => "CLIENT_ERROR".to_string(),
                     }
                 } else {
                     "CLIENT_ERROR".to_string()

@@ -76,7 +76,7 @@ impl super::ToolingClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::super::ToolingClient;
 
@@ -123,7 +123,7 @@ mod tests {
                     "Id": "01p000000000001AAA",
                     "attributes": {
                         "type": "ApexClass",
-                        "url": "/services/data/v62.0/tooling/sobjects/ApexClass/01p000000000001AAA"
+                        "url": "/services/data/v68.0/tooling/sobjects/ApexClass/01p000000000001AAA"
                     }
                 }
             ]
