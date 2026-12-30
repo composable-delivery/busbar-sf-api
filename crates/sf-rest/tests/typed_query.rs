@@ -1,6 +1,7 @@
 //! Typed queries of records, against an org whose answers have the structure real orgs gave.
 
 use std::collections::VecDeque;
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
 use busbar_sf_client::{
@@ -579,7 +580,7 @@ async fn a_page_size_and_deleted_records_are_asked_for() -> TestResult {
         .answering(200, &page_before_another(2, &[assignment(FIRST)]))
         .answering(200, &last_page(2, &[assignment(SECOND)]));
     let query = Query::<Assignment>::new()
-        .page_size(200)
+        .page_size(NonZeroU32::new(200).ok_or("not zero")?)
         .including_deleted();
 
     let pages: Vec<_> = org.client().query_pages(query).try_collect().await?;

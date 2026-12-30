@@ -1,7 +1,9 @@
 //! [`Query`].
 
+use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
+use std::num::NonZeroU32;
 
 use busbar_sf_client::{RequestBuilder, SalesforceClient};
 use busbar_sf_types::sobjects::SObjectApi;
@@ -12,7 +14,9 @@ use super::selected_record::sealed::Parents;
 use super::semi_join::Conjunct;
 use super::semi_join_count::sealed::Plus;
 use super::subquery::Where;
-use super::{BuildQueryError, NoSemiJoin, Order, QueryCondition, SelectedRecord};
+use super::{BuildQueryError, CountQuery, NoSemiJoin, Order, Page, QueryCondition, SelectedRecord};
+use crate::batch::{BatchPart, BatchResource};
+use crate::error::{Error, Result};
 
 /// A query of the records of one object, read as `R`.
 ///
@@ -247,7 +251,7 @@ impl<R: SelectedRecord, N> Query<R, N> {
     pub fn matching<C>(
         mut self,
         condition: C,
-    ) -> Result<Query<R, <C::SemiJoins as Plus<N>>::Sum>, BuildQueryError>
+    ) -> std::result::Result<Query<R, <C::SemiJoins as Plus<N>>::Sum>, BuildQueryError>
     where
         C: QueryCondition<R::Field>,
         C::SemiJoins: Plus<N>,
@@ -273,7 +277,10 @@ impl<R: SelectedRecord, N> Query<R, N> {
     /// # Errors
     ///
     /// Returns [`BuildQueryError::NotSortable`] when the field is not sortable.
-    pub fn ordered_by(mut self, order: Order<R::Field>) -> Result<Self, BuildQueryError> {
+    pub fn ordered_by(
+        mut self,
+        order: Order<R::Field>,
+    ) -> std::result::Result<Self, BuildQueryError> {
         order.check()?;
         self.orders.push(order);
         Ok(self)
@@ -287,10 +294,30 @@ impl<R: SelectedRecord, N> Query<R, N> {
 
     /// Asks for pages of `records` records.
     ///
-    /// It is sent as the `Sforce-Query-Options` header. The org decides the size of each page,
-    /// and may give another. For a query job of `busbar-sf-bulk` it is the most records of one
-    /// page of the results (`maxRecords`).
-    pub fn page_size(mut self, records: u32) -> Self {
+    /// The org decides the size of each page, and may give another. The size goes to:
+    ///
+    /// | The read | The size is |
+    /// |---|---|
+    /// | [`query_pages`](crate::SalesforceRestClient::query_pages) | the `Sforce-Query-Options` header of each request |
+    /// | [`composite_pages`](crate::SalesforceRestClient::composite_pages) | that header of the first request and of each part after it |
+    /// | the first page as a part of a composite batch | not sent, as a part of a batch has no headers; the pages after it ask for the size |
+    /// | `BulkApiClient::query_records` of `busbar-sf-bulk` | the most records of one page of the results (`maxRecords`) |
+    /// | `BulkApiClient::read_by_count` of `busbar-sf-bulk` | that of its pages, and never of the results of its job |
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::num::NonZeroU32;
+    ///
+    /// use busbar_sf_rest::Query;
+    /// use busbar_sf_types::sobjects::user::User;
+    ///
+    /// const PAGE: NonZeroU32 = NonZeroU32::new(500).unwrap();
+    ///
+    /// let query = Query::<User>::new().page_size(PAGE);
+    /// assert_eq!(query.asked_page_size(), Some(PAGE));
+    /// ```
+    pub fn page_size(mut self, records: NonZeroU32) -> Self {
         self.page_size = Some(PageSize(records));
         self
     }
@@ -320,6 +347,28 @@ impl<R: SelectedRecord, N> Query<R, N> {
         self
     }
 
+    /// Returns the request of the number of records this query asks for, `SELECT COUNT()` with the
+    /// same conditions, limit and choice of deleted records.
+    ///
+    /// The orders are left out, as they change no number.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use busbar_sf_rest::{Query, QueryField};
+    /// use busbar_sf_types::sobjects::user::{User, UserField};
+    ///
+    /// # fn main() -> Result<(), busbar_sf_rest::BuildQueryError> {
+    /// let active = Query::<User>::new()
+    ///     .matching(UserField::IsActive.equals(true))?
+    ///     .count();
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn count(&self) -> CountQuery<R, N> {
+        CountQuery::new(self.clone())
+    }
+
     /// Returns each selected field as SOQL writes it, in the order selected.
     fn paths() -> Vec<String> {
         R::fields().iter().map(ToString::to_string).collect()
@@ -328,8 +377,13 @@ impl<R: SelectedRecord, N> Query<R, N> {
     /// Returns the records of a page, as [`page_size`](Self::page_size) asks for them, or `None`
     /// when the query leaves the size to the org.
     #[must_use]
-    pub fn asked_page_size(&self) -> Option<u32> {
+    pub fn asked_page_size(&self) -> Option<NonZeroU32> {
         self.page_size.map(|PageSize(records)| records)
+    }
+
+    /// Returns the page size asked for.
+    pub(super) fn asked_page(&self) -> Option<PageSize> {
+        self.page_size
     }
 
     /// Returns whether the query reads deleted and archived records too, as
@@ -345,34 +399,90 @@ impl<R: SelectedRecord, N> Query<R, N> {
     /// [`including_deleted`](Self::including_deleted) are not part of it.
     #[must_use]
     pub fn soql(&self) -> String {
-        let mut soql = format!(
-            "SELECT {} FROM {}{}",
-            Self::paths().join(", "),
-            R::OBJECT.api_name,
-            Where(&self.conjuncts)
-        );
+        let mut soql = self.selecting(&Self::paths().join(", "));
         if !self.orders.is_empty() {
             let orders: Vec<String> = self.orders.iter().map(Order::soql).collect();
             soql.push_str(" ORDER BY ");
             soql.push_str(&orders.join(", "));
         }
-        if let Some(limit) = self.limit {
-            soql.push_str(&format!(" LIMIT {limit}"));
+        self.limited(soql)
+    }
+
+    /// Returns the SOQL that selects `selected` from the records the conditions hold for.
+    fn selecting(&self, selected: &str) -> String {
+        let object = R::OBJECT.api_name;
+        format!("SELECT {selected} FROM {object}{}", Where(&self.conjuncts))
+    }
+
+    /// Returns `soql` with the limit of the query.
+    fn limited(&self, soql: String) -> String {
+        match self.limit {
+            Some(limit) => format!("{soql} LIMIT {limit}"),
+            None => soql,
         }
-        soql
+    }
+
+    /// Returns the address that answers with the number of records.
+    pub(super) fn counted_resource(&self) -> QueryResource {
+        self.resource_of(self.limited(self.selecting("COUNT()")))
+    }
+
+    /// Returns the address of the query resource for `soql`.
+    fn resource_of(&self, soql: String) -> QueryResource {
+        QueryResource {
+            path: match (R::OBJECT.api, self.deleted) {
+                (SObjectApi::Tooling, _) => &["tooling", "query"],
+                (_, Deleted::Excluded) => &["query"],
+                (_, Deleted::Included) => &["queryAll"],
+            },
+            soql,
+        }
     }
 }
 
 impl<R: SelectedRecord, N> Operation for Query<R, N> {
     type Reply = Body<R>;
 
-    fn request(&self, client: &SalesforceClient) -> RequestBuilder {
-        let url = match (R::OBJECT.api, self.deleted) {
-            (SObjectApi::Tooling, _) => client.tooling_url("query"),
-            (_, Deleted::Excluded) => client.rest_url("query"),
-            (_, Deleted::Included) => client.rest_url("queryAll"),
-        };
-        PageSize::ask(self.page_size, client.get(&url).query("q", self.soql()))
+    fn request(&self, client: &SalesforceClient) -> busbar_sf_client::Result<RequestBuilder> {
+        let QueryResource { path, soql } = self.resource_of(self.soql());
+        let request = client.get(&client.rest_url(&path.join("/")));
+        Ok(PageSize::ask(self.page_size, request.query("q", soql)))
+    }
+}
+
+/// The address of a query resource with the text of a query.
+#[derive(Debug)]
+pub struct QueryResource {
+    /// The names of the path.
+    path: &'static [&'static str],
+    /// The query.
+    soql: String,
+}
+
+impl BatchResource for QueryResource {
+    fn segments(&self) -> impl IntoIterator<Item = Cow<'_, str>> {
+        self.path.iter().copied().map(Cow::Borrowed)
+    }
+
+    fn parameters(&self) -> impl IntoIterator<Item = (Cow<'_, str>, Cow<'_, str>)> {
+        [(Cow::Borrowed("q"), Cow::Borrowed(self.soql.as_str()))]
+    }
+}
+
+/// The first page of the query. A page that is not the last holds the page after it in
+/// [`Page::next`].
+impl<R: SelectedRecord, N> BatchPart for Query<R, N> {
+    type Resource = QueryResource;
+    type Answer = Body<R>;
+    type Reply = Page<R>;
+    type Error = Error;
+
+    fn resource(&self) -> Self::Resource {
+        self.resource_of(self.soql())
+    }
+
+    fn read(&self, answer: Self::Answer) -> Result<Self::Reply> {
+        answer.into_first_page(self.asked_page(), None)
     }
 }
 

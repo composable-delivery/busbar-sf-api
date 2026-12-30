@@ -11,6 +11,7 @@ use busbar_sf_client::SalesforceClient;
 #[cfg(feature = "reqwest")]
 use crate::error::Result;
 
+mod batch;
 mod binary;
 mod collections;
 mod composite;

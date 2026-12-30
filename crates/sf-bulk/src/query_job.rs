@@ -11,7 +11,7 @@ use crate::types::JobState;
 
 /// The ID of a query job.
 ///
-/// [`JobRecords::status`](crate::JobRecords::status) gives that of a job this crate created. One
+/// [`JobRecords::job`](crate::JobRecords::job) gives that of a job this crate created. One
 /// kept elsewhere is made from its [`RecordId`], which must have the key prefix `750`. The ID of
 /// an ingest job has the same prefix, so this type cannot tell the two apart; the org refuses
 /// the ID of an ingest job as that of a query job.

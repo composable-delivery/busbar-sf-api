@@ -2,6 +2,8 @@
 
 use busbar_sf_client::ApiErrors;
 
+use crate::batch::PartError;
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, thiserror::Error)]
@@ -19,6 +21,8 @@ impl Error {
 
     /// Returns the errors the org answered with and the answer's HTTP status, when the org
     /// answered the request with a non-2xx status and a body of errors.
+    ///
+    /// For a refused part of a composite request or a composite batch the status and the errors are those of the part.
     ///
     /// It holds every error of the body, each with its typed code. It is `None` when no answer
     /// came and for an answer with any other body.
@@ -40,10 +44,11 @@ impl Error {
     /// ```
     #[must_use]
     pub fn api_errors(&self) -> Option<&ApiErrors> {
-        self.source
-            .as_deref()?
-            .downcast_ref::<busbar_sf_client::Error>()?
-            .api_errors()
+        let source = self.source.as_deref()?;
+        match source.downcast_ref::<busbar_sf_client::Error>() {
+            Some(error) => error.api_errors(),
+            None => source.downcast_ref::<PartError>()?.api_errors(),
+        }
     }
 }
 
@@ -60,6 +65,26 @@ pub enum ErrorKind {
     /// after it cannot be read.
     #[error("the org says another page follows and gives no address for it")]
     MissingNextPage,
+    /// An answer to a composite request or a composite batch with another number of parts than
+    /// were sent, so no part can be told to be the reply of another.
+    #[error("the org answered {answered} parts of the {sent} sent")]
+    UnexpectedPartCount {
+        /// The parts sent.
+        sent: usize,
+        /// The parts answered.
+        answered: usize,
+    },
+    /// A part of a composite request or a composite batch that has no reply: the org refused it,
+    /// its batch failed, or its answer cannot be read. A page [`composite_pages`] asked for is
+    /// such a part.
+    ///
+    /// The error's `source()` is the [`PartError`], with its default type parameter, or for
+    /// [`PartError::NotAReply`] the error that one holds. [`Error::api_errors`] holds the org's
+    /// errors of the part.
+    ///
+    /// [`composite_pages`]: crate::SalesforceRestClient::composite_pages
+    #[error("a part of a composite request or a composite batch has no reply")]
+    Part,
     #[error("{0}")]
     Other(String),
 }
@@ -69,6 +94,34 @@ impl From<busbar_sf_client::Error> for Error {
         Error {
             kind: ErrorKind::Client(err.to_string()),
             source: Some(Box::new(err)),
+        }
+    }
+}
+
+impl<E> From<PartError<E>> for Error
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    /// Returns the error of the kind [`ErrorKind::Part`].
+    fn from(err: PartError<E>) -> Self {
+        // One type for every `E`, so that `api_errors` finds it in the source.
+        let part: PartError = match err {
+            PartError::NotAReply(error) => {
+                return Error {
+                    kind: ErrorKind::Part,
+                    source: Some(Box::new(error)),
+                }
+            }
+            PartError::Refused(errors) => PartError::Refused(errors),
+            PartError::RefusedWithoutErrors { status } => {
+                PartError::RefusedWithoutErrors { status }
+            }
+            PartError::UnreadableBody(error) => PartError::UnreadableBody(error),
+            PartError::BatchFailed(error) => PartError::BatchFailed(error),
+        };
+        Error {
+            kind: ErrorKind::Part,
+            source: Some(Box::new(part)),
         }
     }
 }

@@ -1,6 +1,7 @@
 //! Client configuration.
 
 use crate::retry::RetryConfig;
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 /// Configuration for the HTTP client.
@@ -50,6 +51,15 @@ pub struct ClientConfig {
     /// [`ErrorKind::BodyIdle`](crate::ErrorKind::BodyIdle). The default is
     /// [`DEFAULT_BODY_IDLE_TIMEOUT`](Self::DEFAULT_BODY_IDLE_TIMEOUT).
     pub body_idle_timeout: Duration,
+    /// The most requests one call that sends several has in flight at the same time.
+    ///
+    /// It holds for each such call alone, such as `SalesforceRestClient::batch_each` of
+    /// `busbar-sf-rest`, and not for the requests of several calls together: a
+    /// `tower::limit::ConcurrencyLimit` in the service given to
+    /// [`SfHttpClient::with_service`](crate::SfHttpClient::with_service) limits those. The
+    /// default is
+    /// [`DEFAULT_MAX_REQUESTS_IN_FLIGHT`](Self::DEFAULT_MAX_REQUESTS_IN_FLIGHT).
+    pub max_requests_in_flight: NonZeroUsize,
 }
 
 impl Default for ClientConfig {
@@ -65,6 +75,7 @@ impl Default for ClientConfig {
             enable_tracing: true,
             max_response_bytes: Self::DEFAULT_MAX_RESPONSE_BYTES,
             body_idle_timeout: Self::DEFAULT_BODY_IDLE_TIMEOUT,
+            max_requests_in_flight: Self::DEFAULT_MAX_REQUESTS_IN_FLIGHT,
         }
     }
 }
@@ -85,6 +96,9 @@ impl ClientConfig {
 
     /// The default [`body_idle_timeout`](Self::body_idle_timeout): one minute.
     pub const DEFAULT_BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+    /// The default [`max_requests_in_flight`](Self::max_requests_in_flight): four requests.
+    pub const DEFAULT_MAX_REQUESTS_IN_FLIGHT: NonZeroUsize = NonZeroUsize::new(4).unwrap();
 
     /// Create a new client config builder.
     pub fn builder() -> ClientConfigBuilder {
@@ -172,6 +186,14 @@ impl ClientConfigBuilder {
     /// See [`ClientConfig::body_idle_timeout`].
     pub fn with_body_idle_timeout(mut self, timeout: Duration) -> Self {
         self.config.body_idle_timeout = timeout;
+        self
+    }
+
+    /// Set the most requests one call that sends several has in flight at the same time.
+    ///
+    /// See [`ClientConfig::max_requests_in_flight`].
+    pub fn with_max_requests_in_flight(mut self, requests: NonZeroUsize) -> Self {
+        self.config.max_requests_in_flight = requests;
         self
     }
 

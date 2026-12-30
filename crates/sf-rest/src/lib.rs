@@ -51,6 +51,7 @@
 #[doc = include_str!("../README.md")]
 struct Readme;
 
+mod batch;
 mod client;
 mod collections;
 mod composite;
@@ -62,6 +63,7 @@ mod invocable_actions;
 mod knowledge;
 mod layout;
 mod list_views;
+mod part;
 mod process;
 mod query;
 mod query_builder;
@@ -69,6 +71,7 @@ mod quick_actions;
 mod records;
 mod scheduler;
 mod search;
+mod sent_request;
 mod sobject;
 mod types;
 mod user_password;
@@ -128,10 +131,19 @@ pub use query_builder::QueryBuilder;
 
 // Typed queries of records
 pub use records::{
-    BuildQueryError, Condition, FiniteNumber, Literal, NoSemiJoin, OneSemiJoin, Order,
-    OrderedValue, Page, Pages, Query, QueryCondition, QueryField, RecordWithParent, SelectedField,
-    SelectedRecord, SemiJoin, SemiJoinCount, Subquery, TwoSemiJoins,
+    BuildQueryError, Condition, CountQuery, FiniteNumber, Literal, NextPage, NoSemiJoin,
+    OneSemiJoin, Order, OrderedValue, Page, Pages, PagesPerRequest, Query, QueryCondition,
+    QueryField, RecordWithParent, SelectedField, SelectedRecord, SemiJoin, SemiJoinCount, Subquery,
+    TwoSemiJoins,
 };
+
+// Typed requests as parts of composite batches
+pub use batch::{
+    BatchPart, BatchParts, BatchReplies, BatchResource, Batched, PartError, PartReply,
+};
+
+// The way each request travelled
+pub use sent_request::{RequestWay, SentRequest};
 
 // The traits a record type implements, and those of its fields and references
 pub use busbar_sf_types::sobjects::{Record, RecordField, Reference};

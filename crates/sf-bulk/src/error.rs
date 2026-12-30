@@ -27,6 +27,8 @@ impl Error {
     /// Returns the errors the org answered with and the answer's HTTP status, when the org
     /// answered the request with a non-2xx status and a body of errors.
     ///
+    /// For a page that was a part of a composite request they are those of the part.
+    ///
     /// It holds every error of the body, each with its typed code. It is `None` when no answer
     /// came and for an answer with any other body.
     ///
@@ -47,10 +49,11 @@ impl Error {
     /// ```
     #[must_use]
     pub fn api_errors(&self) -> Option<&ApiErrors> {
-        self.source
-            .as_deref()?
-            .downcast_ref::<busbar_sf_client::Error>()?
-            .api_errors()
+        let source = self.source.as_deref()?;
+        match source.downcast_ref::<busbar_sf_client::Error>() {
+            Some(error) => error.api_errors(),
+            None => source.downcast_ref::<busbar_sf_rest::Error>()?.api_errors(),
+        }
     }
 
     /// Returns the error of the creation of a query job that ended with `error`:
@@ -94,6 +97,10 @@ pub enum ErrorKind {
     Client(String),
     #[error("Auth error: {0}")]
     Auth(String),
+    /// A request of the pages of a query failed. The error's `source()` is the
+    /// [`busbar_sf_rest::Error`], and [`Error::api_errors`] holds the org's errors.
+    #[error("REST error: {0}")]
+    Rest(String),
     #[error("Job error: {0}")]
     Job(String),
     #[error("CSV error: {0}")]
@@ -185,6 +192,15 @@ impl From<busbar_sf_client::Error> for Error {
     fn from(err: busbar_sf_client::Error) -> Self {
         Error {
             kind: ErrorKind::Client(err.to_string()),
+            source: Some(Box::new(err)),
+        }
+    }
+}
+
+impl From<busbar_sf_rest::Error> for Error {
+    fn from(err: busbar_sf_rest::Error) -> Self {
+        Error {
+            kind: ErrorKind::Rest(err.to_string()),
             source: Some(Box::new(err)),
         }
     }

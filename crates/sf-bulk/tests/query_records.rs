@@ -425,7 +425,7 @@ async fn the_page_size_of_a_query_goes_before_that_of_the_client() -> TestResult
         .client()
         .with_page_size(NonZeroU32::new(50_000).ok_or("not zero")?);
 
-    let query = Query::<Assignment>::new().page_size(200);
+    let query = Query::<Assignment>::new().page_size(NonZeroU32::new(200).ok_or("not zero")?);
     let _: Vec<Assignment> = client.query_records(query).try_collect().await?;
 
     let size = ("maxRecords".to_owned(), "200".to_owned());
@@ -615,7 +615,7 @@ async fn a_creation_without_a_clear_answer_is_sent_once() -> TestResult {
     let kind = kind_of(records.try_next().await)?;
 
     assert!(matches!(kind, ErrorKind::JobCreationUnknown), "{kind:?}");
-    assert!(records.status().is_none());
+    assert!(records.job().is_none());
     assert_eq!(org.requests(), ["POST "]);
     Ok(())
 }
@@ -660,7 +660,7 @@ async fn a_job_is_deleted_by_its_id() -> TestResult {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_api_usage_of_every_answer_is_given() -> TestResult {
+async fn the_api_usage_of_every_request_of_a_job_is_given() -> TestResult {
     let mut answers = [
         created(),
         job("JobComplete", 2),
@@ -678,9 +678,9 @@ async fn the_api_usage_of_every_answer_is_given() -> TestResult {
     while records.try_next().await?.is_some() {}
 
     let used: Vec<Option<u64>> = records
-        .api_usage()
+        .requests()
         .iter()
-        .map(|usage| usage.map(|usage| usage.used))
+        .map(|request| request.api_usage.map(|usage| usage.used))
         .collect();
     assert_eq!(used, [Some(25), Some(26), Some(27), None]);
     Ok(())

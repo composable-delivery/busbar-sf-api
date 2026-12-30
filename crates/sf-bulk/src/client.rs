@@ -14,10 +14,14 @@ use busbar_sf_client::SalesforceClient;
 use busbar_sf_rest::{Query, SelectedRecord, SemiJoinCount};
 use busbar_sf_types::sobjects::{Record, RecordField, SObjectApi};
 
+use crate::counted_read::CountedRead;
 use crate::error::{Error, ErrorKind, Result};
 use crate::job_read::{JobRead, ReadSettings};
 use crate::job_records::JobRecords;
 use crate::query_job::QueryJobId;
+use crate::read_by_count::ReadByCount;
+use crate::read_steps::ReadSteps;
+use crate::records_by_count::RecordsByCount;
 use crate::types::*;
 
 /// Default polling interval for job status checks.
@@ -132,7 +136,8 @@ impl BulkApiClient {
 
     /// Set the most records of one page of the results
     /// [`query_records`](Self::query_records) reads, for a query that has no
-    /// [`page_size`](Query::page_size) of its own.
+    /// [`page_size`](Query::page_size) of its own, and of every one
+    /// [`read_by_count`](Self::read_by_count) reads.
     ///
     /// It is sent as `maxRecords`. It is no limit on the read, which gives every record of the
     /// query; [`Query::limit`] is that. By default none is sent and the org decides; it has given
@@ -369,13 +374,13 @@ impl BulkApiClient {
     ///
     /// The job is never aborted or deleted by the read, also when the stream is dropped. The org
     /// lists it in Setup, under Bulk Data Load Jobs. Delete it with
-    /// [`delete_query`](Self::delete_query) and the ID in [`JobRecords::status`]. A read that will
+    /// [`delete_query`](Self::delete_query) and the ID in [`JobRecords::job`]. A read that will
     /// delete its job collects through a borrow, as in the second example, since collecting the
     /// stream itself drops the ID with it. A stream dropped while the creation is under way may
     /// leave a job whose ID is not known.
     ///
     /// The [`page_size`](Query::page_size) of the query is the most records of a page of the
-    /// results. A query without one, or with 0, has the
+    /// results. A query without one has the
     /// [page size of the client](Self::with_page_size).
     ///
     /// # Values
@@ -449,7 +454,7 @@ impl BulkApiClient {
     /// # async fn example(client: BulkApiClient) -> busbar_sf_bulk::Result<()> {
     /// let mut records = client.query_records(Query::<PermissionSetAssignment>::new());
     /// let read: busbar_sf_bulk::Result<Vec<_>> = (&mut records).try_collect().await;
-    /// if let Some(job) = records.status() {
+    /// if let Some(job) = records.job() {
     ///     client.delete_query(job.id).await?;
     /// }
     /// let assignments = read?;
@@ -481,18 +486,126 @@ impl BulkApiClient {
                     <<R::Field as RecordField>::Record as Record>::DESCRIPTOR.api,
                     SObjectApi::Rest
                 ),
-                "a query job reads no object whose descriptor names the Tooling API"
+                "the descriptor of the object names the Tooling API, and does not say that a query \
+                 job can read it"
             );
         }
         let settings = ReadSettings {
             poll_interval: self.poll_interval,
             max_wait: self.max_wait,
-            page_size: query
-                .asked_page_size()
-                .and_then(NonZeroU32::new)
-                .or(self.page_size),
+            page_size: query.asked_page_size().or(self.page_size),
         };
         JobRecords::new(JobRead::new(self.client.clone(), settings, &query))
+    }
+
+    /// Returns the records of a query, as a stream, read in the way that suits their number.
+    ///
+    /// The first page is read alone. When the org says that more follow, the number of records it
+    /// states decides between composite requests of the further pages and one query job for the
+    /// whole query, as [`ReadByCount`] describes. No record is given twice and none is left out.
+    ///
+    /// The query's own [`page_size`](Query::page_size) is that of its pages. A page of the results
+    /// of the job has the size [`with_page_size`](Self::with_page_size) sets, or the org's own: a
+    /// size chosen for pages, such as 200, would take many requests for the results of a job.
+    ///
+    /// A job that gives no record is not the end of the read. When the org refuses to create it,
+    /// when it is not known whether the org created it, when it fails, is aborted, cannot be read
+    /// or outlasts [`with_max_wait`](Self::with_max_wait), the read goes on with pages from the
+    /// first one, and [`RecordsByCount::job_failure`] says why. The read never aborts or deletes a
+    /// job, so one that was made stays in the org: [`RecordsByCount::job`] has its ID.
+    ///
+    /// [`read_steps`](Self::read_steps) gives each request and the news of the job among the
+    /// records.
+    ///
+    /// # Values
+    ///
+    /// Records read by a job have the values [`query_records`](Self::query_records) describes, so
+    /// the parent of a [`RecordWithParent`](busbar_sf_rest::RecordWithParent) can depend on the
+    /// way: one that has no value in any field of its record type is `None` when a job reads it,
+    /// and present when pages do. Give the parent's record type its `Id` to read the same either
+    /// way.
+    ///
+    /// # Errors
+    ///
+    /// The stream ends with an [`Error`] when a page cannot be read, of the kind
+    /// [`ErrorKind::Rest`], and when the results of a job fail after a record of them was given, as
+    /// [`query_records`](Self::query_records) says.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use busbar_sf_bulk::{BulkApiClient, ReadByCount, UncountedWay};
+    /// use busbar_sf_rest::Query;
+    /// use busbar_sf_types::sobjects::permission_set_assignment::PermissionSetAssignment;
+    /// use futures::TryStreamExt;
+    ///
+    /// # async fn example(client: BulkApiClient) -> busbar_sf_bulk::Result<()> {
+    /// let query = Query::<PermissionSetAssignment>::new();
+    /// let mut assignments = client.read_by_count(ReadByCount::new(query, UncountedWay::Job));
+    /// while let Some(assignment) = assignments.try_next().await? {
+    ///     println!("{:?}", assignment.assignee_id);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn read_by_count<R, N>(&self, read: ReadByCount<R, N>) -> RecordsByCount<R>
+    where
+        R: SelectedRecord + Send + 'static,
+        N: SemiJoinCount,
+    {
+        RecordsByCount::new(self.read_steps(read))
+    }
+
+    /// Returns every step of a read by count, as a stream: each request with the way it
+    /// travelled, the news of the query job, and the records.
+    ///
+    /// It is the read [`read_by_count`](Self::read_by_count) describes, with the same records,
+    /// values and errors.
+    ///
+    /// # Examples
+    ///
+    /// The requests of a read by the way they travelled, and the job that is left in the org:
+    ///
+    /// ```no_run
+    /// use std::collections::BTreeMap;
+    ///
+    /// use busbar_sf_bulk::{BulkApiClient, ReadByCount, ReadStep, UncountedWay};
+    /// use busbar_sf_rest::Query;
+    /// use busbar_sf_types::sobjects::permission_set_assignment::PermissionSetAssignment;
+    /// use futures::TryStreamExt;
+    ///
+    /// # async fn example(client: BulkApiClient) -> busbar_sf_bulk::Result<()> {
+    /// let query = Query::<PermissionSetAssignment>::new();
+    /// let mut steps = client.read_steps(ReadByCount::new(query, UncountedWay::Pages));
+    /// let mut requests = BTreeMap::new();
+    /// let mut job = None;
+    /// while let Some(step) = steps.try_next().await? {
+    ///     match step {
+    ///         ReadStep::Request(request) => *requests.entry(request.way).or_insert(0) += 1,
+    ///         ReadStep::Job(status) => job = Some(status.id),
+    ///         ReadStep::ReturnToPages(failure) => println!("read by pages: {failure}"),
+    ///         ReadStep::Record(assignment) => println!("{:?}", assignment.assignee_id),
+    ///         _ => {}
+    ///     }
+    /// }
+    /// if let Some(job) = job {
+    ///     client.delete_query(job).await?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn read_steps<R, N>(&self, read: ReadByCount<R, N>) -> ReadSteps<R>
+    where
+        R: SelectedRecord + Send + 'static,
+        N: SemiJoinCount,
+    {
+        let settings = ReadSettings {
+            poll_interval: self.poll_interval,
+            max_wait: self.max_wait,
+            page_size: self.page_size,
+        };
+        let read = CountedRead::new(self.client.clone(), settings, read);
+        ReadSteps::new(read.into_steps())
     }
 
     /// Aborts the query job `job`.

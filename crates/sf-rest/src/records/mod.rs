@@ -5,11 +5,16 @@
 //! | [`Query`] | the request: the records of one record type, narrowed, ordered and limited |
 //! | [`Page`] | the reply: one page of those records |
 //! | [`Pages`] | the replies of one query, as a stream |
+//! | [`NextPage`] | the page after a [`Page`] |
+//! | [`PagesPerRequest`] | the most pages of one composite request |
+//! | [`CountQuery`] | the request of the number of records of a query |
 //! | [`QueryField`] | the conditions and orders a field takes |
 //! | [`RecordWithParent`] | a record type with the parent of a reference |
 
+mod composite_pages;
 mod condition;
 mod constant_text;
+mod count_query;
 mod error;
 mod field;
 mod finite_number;
@@ -17,6 +22,8 @@ mod literal;
 mod operation;
 mod order;
 mod page;
+mod pages_per_request;
+mod pages_read;
 mod query;
 mod record_with_parent;
 mod selected_field;
@@ -26,13 +33,17 @@ mod semi_join_count;
 mod subquery;
 
 pub use condition::Condition;
+pub use count_query::CountQuery;
 pub use error::BuildQueryError;
 pub use field::QueryField;
 pub use finite_number::FiniteNumber;
 pub use literal::{Literal, OrderedValue};
+pub use operation::NextPage;
 pub(crate) use operation::Operation;
 pub use order::Order;
 pub use page::{Page, Pages};
+pub use pages_per_request::PagesPerRequest;
+pub(crate) use pages_read::PagesRead;
 pub use query::Query;
 pub use record_with_parent::RecordWithParent;
 pub use selected_field::SelectedField;

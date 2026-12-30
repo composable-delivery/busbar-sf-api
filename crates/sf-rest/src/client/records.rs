@@ -1,7 +1,9 @@
-use busbar_sf_client::ApiUsage;
-
-use crate::error::Result;
-use crate::records::{Operation, Pages, Query, SelectedRecord, SemiJoinCount};
+use crate::error::{Error, Result};
+use crate::records::{
+    NextPage, NoSemiJoin, Operation, Pages, PagesPerRequest, PagesRead, Query, SelectedRecord,
+    SemiJoinCount,
+};
+use crate::{RequestWay, SentRequest};
 
 impl super::SalesforceRestClient {
     /// Returns the pages of the records `query` asks for, as a stream.
@@ -39,16 +41,105 @@ impl super::SalesforceRestClient {
         R: SelectedRecord + Send + 'static,
         N: SemiJoinCount,
     {
-        Pages::new(self.clone(), query)
+        Pages::new(PagesRead::of_query(self.clone(), query, None))
     }
 
-    /// Sends `operation` and returns its reply, with the API usage the answer's header states.
+    /// Returns the pages after one already read, as a stream, with one request for each.
+    ///
+    /// `next` is the [`Page::next`](crate::Page::next) of the page before them, which may have come
+    /// from any read of the first page, a composite batch among them.
+    ///
+    /// # Errors
+    ///
+    /// The stream ends with an error as that of [`query_pages`](Self::query_pages) does.
+    pub fn pages_after<R>(&self, next: NextPage<R>) -> Pages<R>
+    where
+        R: SelectedRecord + Send + 'static,
+    {
+        let read = PagesRead::<R, NoSemiJoin>::after(self.clone(), next, None);
+        Pages::new(read)
+    }
+
+    /// Returns the pages of the records `query` asks for, as [`query_pages`](Self::query_pages)
+    /// does, with fewer requests: the first page alone, then up to `most` pages in each composite
+    /// request.
+    ///
+    /// The pages are the same and arrive in the same order. A composite request asks for no more
+    /// pages than the records left fill, when the org states their number, and for `most` when it
+    /// does not. One page that is left alone is asked for alone. The answer to a composite request
+    /// is held whole until its pages are given.
+    ///
+    /// The figures and the answers this is built on are those of objects of the REST API. No org
+    /// has been asked for the further pages of an object of the Tooling API as parts. Should one
+    /// refuse them, the stream ends with that error, and [`query_pages`](Self::query_pages) reads
+    /// the pages one by one.
+    ///
+    /// # Errors
+    ///
+    /// The stream ends with an [`Error`](crate::Error) as that of
+    /// [`query_pages`](Self::query_pages) does. When the org refuses a part, the pages before it
+    /// are given first, and [`Error::api_errors`](crate::Error::api_errors) holds the errors and
+    /// the HTTP status of the part. A part that asks for a page after the last is no error.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use busbar_sf_rest::{PagesPerRequest, Query, SalesforceRestClient};
+    /// use busbar_sf_types::sobjects::permission_set_assignment::PermissionSetAssignment;
+    /// use futures::TryStreamExt;
+    ///
+    /// # async fn example(client: SalesforceRestClient) -> busbar_sf_rest::Result<()> {
+    /// let query = Query::<PermissionSetAssignment>::new();
+    /// let mut pages = client.composite_pages(query, PagesPerRequest::Five);
+    /// while let Some(page) = pages.try_next().await? {
+    ///     for assignment in &page.records {
+    ///         println!("{:?}", assignment.assignee_id);
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn composite_pages<R, N>(&self, query: Query<R, N>, most: PagesPerRequest) -> Pages<R>
+    where
+        R: SelectedRecord + Send + 'static,
+        N: SemiJoinCount,
+    {
+        Pages::new(PagesRead::of_query(self.clone(), query, Some(most)))
+    }
+
+    /// Returns the pages after one already read, as [`composite_pages`](Self::composite_pages)
+    /// reads those after the first, its first request included: `next` holds the number of records
+    /// left, when the org states it.
+    ///
+    /// `next` is the [`Page::next`](crate::Page::next) of the page before them.
+    ///
+    /// # Errors
+    ///
+    /// The stream ends with an error as that of [`composite_pages`](Self::composite_pages) does.
+    pub fn composite_pages_after<R>(&self, next: NextPage<R>, most: PagesPerRequest) -> Pages<R>
+    where
+        R: SelectedRecord + Send + 'static,
+    {
+        let read = PagesRead::<R, NoSemiJoin>::after(self.clone(), next, Some(most));
+        Pages::new(read)
+    }
+
+    /// Sends `operation` as `way` says, and returns the request with its reply.
     pub(crate) async fn send<O: Operation>(
         &self,
+        way: RequestWay,
         operation: &O,
-    ) -> Result<(O::Reply, Option<ApiUsage>)> {
-        let response = self.client.execute(operation.request(&self.client)).await?;
-        let api_usage = response.api_usage();
-        Ok((response.json().await?, api_usage))
+    ) -> (SentRequest, Result<O::Reply>) {
+        let mut request = SentRequest::new(way, None);
+        let answered = async {
+            let response = self
+                .client
+                .execute(operation.request(&self.client)?)
+                .await?;
+            request.api_usage = response.api_usage();
+            response.json().await
+        };
+        let reply = answered.await.map_err(Error::from);
+        (request, reply)
     }
 }

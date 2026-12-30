@@ -66,3 +66,60 @@ async fn print_active_users(
 - `RecordWithParent` reads a record with the parent of one of its references, and `parent_of` returns the parent by that reference. `Subquery` narrows records by those of another object, at most twice in one query.
 - When the org answers with errors, `Error::api_errors` holds the HTTP status and each error with its typed code.
 - The Tooling API answers a query of `FullName` or `Metadata` only when it has one record. Read many records of an object with either, such as `ApexClass`, into a record type without them.
+
+## Fewer requests for the same records
+
+| You want | Call | Requests |
+|---|---|---|
+| the pages of one query, each when you ask for it | `query_pages` | one a page |
+| every page of one query, up to some ten thousand records | `composite_pages` | one for the first page, then one for five pages |
+| the first pages or the counts of several queries | `batch`, `batch_each` | one for 25 queries |
+| every record of a query of any size | `BulkApiClient::read_by_count` of `busbar-sf-bulk` | chosen from the number of records |
+
+`composite_pages` gives the same stream of pages as `query_pages`:
+
+```rust,no_run
+use busbar_sf_rest::{PagesPerRequest, Query, SalesforceRestClient};
+use busbar_sf_types::sobjects::permission_set_assignment::PermissionSetAssignment;
+use futures::TryStreamExt;
+
+async fn count_records(client: &SalesforceRestClient) -> busbar_sf_rest::Result<usize> {
+    let query = Query::<PermissionSetAssignment>::new();
+    let mut pages = client.composite_pages(query, PagesPerRequest::Five);
+    let mut records = 0;
+    while let Some(page) = pages.try_next().await? {
+        records += page.records.len();
+    }
+    println!("{records} records in {} requests", pages.requests().len());
+    Ok(records)
+}
+```
+
+`batch` answers each of its parts in its own type:
+
+```rust,no_run
+use busbar_sf_rest::{Query, SalesforceRestClient};
+use busbar_sf_types::sobjects::permission_set::PermissionSet;
+use busbar_sf_types::sobjects::user::User;
+
+async fn print_sizes(client: &SalesforceRestClient) {
+    let parts = (Query::<PermissionSet>::new(), Query::<User>::new().count());
+    let (permission_sets, users) = client.batch(parts).await.replies;
+    match permission_sets {
+        Ok(page) => println!("{:?} permission sets", page.total_size),
+        Err(refused) => println!("no permission sets: {refused}"),
+    }
+    if let Ok(users) = users {
+        println!("{users} users");
+    }
+}
+```
+
+- **Time.** Five pages of 2,000 records took two to three seconds in one composite request, and 4.4 seconds one by one.
+- **From 50,000 records on, use a query job.** One took three or four requests and 2.9 to 5.5 seconds for 12 to 48,543 records, where 50,000 records are about five composite requests. `read_by_count` changes to a job at that number, which you can set.
+- **Memory.** The answer to a composite request or a batch is held whole, up to `ClientConfig::max_response_bytes`. Ask for fewer pages in a request, or smaller ones with `page_size`, for records with long text.
+- **Errors.** A refused page ends the stream after the pages before it. A refused part of a batch is a `PartError` in the place of its reply, and the other parts are answered. `?` makes either an `Error` of the kind `ErrorKind::Part`.
+- **More than 25 parts** are sent in several batches, up to `ClientConfig::max_requests_in_flight` (four) at the same time. The replies keep the order of the requests.
+- **Requests.** `requests()` of the pages or replies has one `SentRequest` for each request, with the way it travelled.
+- **A resource of your own** is a part when its type implements `BatchPart`.
+- **The Tooling API.** A first page of its objects can be a part of a batch. `composite_pages` takes them too, but no org has been asked for their further pages as parts yet; `query_pages` reads them one by one.

@@ -119,8 +119,22 @@ impl From<SalesforceErrorResponse> for ApiError {
 }
 
 impl ApiErrors {
-    /// Returns the errors of `body`, or `None` when it is not a body of at least one error.
-    pub(crate) fn from_body(status: u16, body: &str) -> Option<Self> {
+    /// Returns the errors of `body`, the JSON body of an answer with the HTTP status `status`,
+    /// or `None` when it is not a body of at least one error.
+    ///
+    /// A part of a composite request has a status and such a body of its own.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use busbar_sf_client::ApiErrors;
+    ///
+    /// let body = r#"[{"errorCode": "NOT_FOUND", "message": "example"}]"#;
+    /// let answer = ApiErrors::from_body(404, body);
+    /// assert_eq!(answer.map(|answer| answer.errors.len()), Some(1));
+    /// ```
+    #[must_use]
+    pub fn from_body(status: u16, body: &str) -> Option<Self> {
         let errors: Vec<ApiError> = match serde_json::from_str(body).ok()? {
             ErrorBody::List(errors) => errors.into_iter().map(ApiError::from).collect(),
             ErrorBody::One(error) => vec![error.into()],

@@ -44,6 +44,9 @@ pub(crate) enum ReadEvent<R> {
         /// The API requests the answer states.
         api_usage: Option<ApiUsage>,
     },
+    /// A request failed: the org refused it, did not answer it, or gave an answer that is not a
+    /// job. The error follows.
+    RequestFailed,
     /// A record.
     Record(R),
 }
@@ -79,8 +82,8 @@ enum Step {
     BeginPage(ResultsPage, Box<Response<ResponseBody>>),
     /// Reads the next record of a page.
     ReadPage(Box<ArrivingPage>),
-    /// Fails, as the job ended without results.
-    Fail(ErrorKind),
+    /// Fails, as a request failed or the job ended without results.
+    Fail(Error),
     /// Nothing: the read is over.
     End,
 }
@@ -112,7 +115,7 @@ impl<R: SelectedRecord + Send + 'static> JobRead<R> {
     }
 
     /// Takes the steps to the next thing the read gives; `None` when it is over.
-    async fn next(&mut self) -> Option<Result<ReadEvent<R>>> {
+    pub(crate) async fn next(&mut self) -> Option<Result<ReadEvent<R>>> {
         loop {
             // A step that fails leaves the read over.
             let taken = match mem::replace(&mut self.step, Step::End) {
@@ -121,7 +124,7 @@ impl<R: SelectedRecord + Send + 'static> JobRead<R> {
                 Step::AskPage(page) => self.ask_page(page).await,
                 Step::BeginPage(page, response) => self.begin_page(page, *response).await,
                 Step::ReadPage(page) => self.read_page(page).await,
-                Step::Fail(kind) => Err(Error::new(kind)),
+                Step::Fail(error) => Err(error),
                 Step::End => return None,
             };
             if let Some(event) = taken.transpose() {
@@ -138,12 +141,18 @@ impl<R: SelectedRecord + Send + 'static> JobRead<R> {
             .header("Accept", "application/json")
             .json(request)?
             .retry(RetryCondition::RateLimited);
-        let (job, api_usage) = self
-            .job_answered(creation)
-            .await
-            .map_err(Error::of_creation)?;
+        let (job, api_usage) = match self.job_answered(creation).await {
+            Ok(answer) => answer,
+            Err(error) => return Ok(Some(self.request_failed(Error::of_creation(error)))),
+        };
         let wait = JobWait::begin(self.settings.poll_interval, self.settings.max_wait);
         Ok(Some(self.job_stated(job, wait, api_usage)))
+    }
+
+    /// Sets the step after a request failed with `error`, and returns the failure.
+    fn request_failed(&mut self, error: Error) -> ReadEvent<R> {
+        self.step = Step::Fail(error);
+        ReadEvent::RequestFailed
     }
 
     /// Waits, then reads the state of the job.
@@ -161,7 +170,10 @@ impl<R: SelectedRecord + Send + 'static> JobRead<R> {
         }
         let url = self.client.bulk_url(&format!("query/{}", job.id));
         let request = self.client.get(&url).header("Accept", "application/json");
-        let (job, api_usage) = self.job_answered(request).await?;
+        let (job, api_usage) = match self.job_answered(request).await {
+            Ok(answer) => answer,
+            Err(error) => return Ok(Some(self.request_failed(error.into()))),
+        };
         Ok(Some(self.job_stated(job, wait, api_usage)))
     }
 
@@ -188,11 +200,11 @@ impl<R: SelectedRecord + Send + 'static> JobRead<R> {
                 Step::AskPage(ResultsPage::first(status.id, retry.map(RetryPolicy::new)))
             }
             Picklist::Listed(state @ (JobState::Failed | JobState::Aborted)) => {
-                Step::Fail(ErrorKind::JobNotCompleted {
+                Step::Fail(Error::new(ErrorKind::JobNotCompleted {
                     job: status.id,
                     state,
                     message: status.error_message.clone(),
-                })
+                }))
             }
             Picklist::Listed(JobState::Open | JobState::UploadComplete | JobState::InProgress)
             | Picklist::Unrecognized(_) => Step::Wait {
@@ -206,7 +218,10 @@ impl<R: SelectedRecord + Send + 'static> JobRead<R> {
     /// Asks for `page`.
     async fn ask_page(&mut self, page: ResultsPage) -> Result<Option<ReadEvent<R>>> {
         let request = page.request(&self.client, self.settings.page_size);
-        let response = self.client.execute_streamed(request).await?;
+        let response = match self.client.execute_streamed(request).await {
+            Ok(response) => response,
+            Err(error) => return Ok(Some(self.request_failed(error.into()))),
+        };
         let api_usage = response.api_usage();
         // The answer is given before it is checked, so one that cannot be read states its usage.
         self.step = Step::BeginPage(page, Box::new(response));
