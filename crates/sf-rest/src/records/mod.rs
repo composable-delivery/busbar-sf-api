@@ -12,7 +12,15 @@
 //! | [`QueryField`] | the conditions and orders a field takes |
 //! | [`ParentField`] | a field of a parent, in a condition |
 //! | [`RecordWithParent`] | a record type with the parent of a reference |
+//! | [`GroupedQuery`] | the request of the groups of the records of one object |
+//! | [`GroupedRecord`] | a type that states the group fields and the aggregates of a group |
+//! | [`GroupedRecords`] | the groups of one query, as a stream |
+//! | [`GroupedPage`] | the groups of one answer, the reply to a part of a batch |
+//! | [`NextGroups`] | the groups after those of a page |
 
+mod aggregate;
+mod column;
+mod column_alias;
 mod composite_pages;
 mod condition;
 mod constant_text;
@@ -21,7 +29,16 @@ mod counted;
 mod error;
 mod field;
 mod finite_number;
+mod group_field;
+mod group_key;
+mod grouped_page;
+mod grouped_query;
+mod grouped_record;
+mod grouped_records;
+mod grouped_request;
 mod literal;
+mod member_names;
+mod next_groups;
 mod operation;
 mod order;
 mod page;
@@ -36,13 +53,20 @@ mod semi_join;
 mod semi_join_count;
 mod subquery;
 
+pub use aggregate::{Aggregate, AggregateFunction};
 pub use condition::Condition;
 pub use count_query::CountQuery;
 pub use counted::Counted;
 pub use error::BuildQueryError;
 pub use field::QueryField;
 pub use finite_number::FiniteNumber;
+pub use group_field::GroupField;
+pub use grouped_page::GroupedPage;
+pub use grouped_query::GroupedQuery;
+pub use grouped_record::GroupedRecord;
+pub use grouped_records::GroupedRecords;
 pub use literal::{Literal, OrderedValue};
+pub use next_groups::NextGroups;
 pub use operation::NextPage;
 pub(crate) use operation::Operation;
 pub use order::Order;

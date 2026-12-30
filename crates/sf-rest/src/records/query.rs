@@ -580,6 +580,14 @@ pub struct QueryResource {
 }
 
 impl QueryResource {
+    /// Returns the address that answers `soql` with records that are not deleted, of the REST API.
+    pub(super) fn of_data_api(soql: String) -> Self {
+        Self {
+            path: &["query"],
+            soql,
+        }
+    }
+
     /// Returns the request of this address alone, for pages of `page_size`.
     pub(super) fn request(
         self,

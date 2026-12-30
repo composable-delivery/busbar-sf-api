@@ -111,9 +111,10 @@ pub struct ParentField<Ref: Reference> {
 
 impl<Ref: Reference> ParentField<Ref> {
     /// Returns the field `field` of the parent that `reference` points to.
-    pub fn new(reference: Ref, field: <Ref::To as Record>::Field) -> Self {
-        // The reference is a unit value; its type alone names the relationship.
-        let _ = reference;
+    pub const fn new(reference: Ref, field: <Ref::To as Record>::Field) -> Self {
+        // The reference is a unit value; its type alone names the relationship. A constant cannot
+        // drop a value of a generic type.
+        std::mem::forget(reference);
         Self {
             field,
             reference: PhantomData,

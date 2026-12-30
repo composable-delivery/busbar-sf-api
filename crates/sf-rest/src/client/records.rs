@@ -1,7 +1,7 @@
 use crate::error::{Error, Result};
 use crate::records::{
-    CountQuery, Counted, NextPage, NoSemiJoin, Operation, Pages, PagesPerRequest, PagesRead, Query,
-    SelectedRecord, SemiJoinCount,
+    CountQuery, Counted, GroupedQuery, GroupedRecord, GroupedRecords, NextGroups, NextPage,
+    NoSemiJoin, Operation, Pages, PagesPerRequest, PagesRead, Query, SelectedRecord, SemiJoinCount,
 };
 use crate::{RequestWay, SentRequest};
 
@@ -155,6 +155,46 @@ impl super::SalesforceRestClient {
         let (request, body) = self.send(RequestWay::Alone, &query).await;
         let reply = body.map(|body| body.total_size());
         Counted { reply, request }
+    }
+
+    /// Returns every group `query` asks for, one record for each, as a stream.
+    ///
+    /// Each answer takes one request of its own. When one is full, the next asks again from the
+    /// last value of one group field, as [`GroupedQuery`] says, and each group is given once.
+    /// No request is sent until the stream is polled.
+    ///
+    /// # Errors
+    ///
+    /// The stream ends with an [`Error`](crate::Error) when a request fails. When the org answered
+    /// with errors, [`Error::api_errors`](crate::Error::api_errors) holds them and the HTTP status.
+    ///
+    /// It ends with one too when an answer is full, so that groups may follow it, and no request can
+    /// ask for them. The groups of the full answer, each of them whole, are given before it. The
+    /// kind is [`ErrorKind::KeyFillsAnswer`](crate::ErrorKind::KeyFillsAnswer) when they all have
+    /// one value of the group field the read goes on from, and
+    /// [`ErrorKind::KeyNotContinued`](crate::ErrorKind::KeyNotContinued) when there is no such
+    /// field.
+    pub fn grouped_records<G, N>(&self, query: GroupedQuery<G, N>) -> GroupedRecords<G>
+    where
+        G: GroupedRecord + Send + 'static,
+        N: SemiJoinCount,
+    {
+        GroupedRecords::new(self.clone(), query.into_request())
+    }
+
+    /// Returns the groups after those of one answer already read, as
+    /// [`grouped_records`](Self::grouped_records) reads them.
+    ///
+    /// `next` is the [`GroupedPage::next`](crate::GroupedPage::next) of the answer before them.
+    ///
+    /// # Errors
+    ///
+    /// The stream ends with an error as that of [`grouped_records`](Self::grouped_records) does.
+    pub fn grouped_records_after<G>(&self, next: NextGroups<G>) -> GroupedRecords<G>
+    where
+        G: GroupedRecord + Send + 'static,
+    {
+        GroupedRecords::new(self.clone(), next.into_request())
     }
 
     /// Sends `operation` as `way` says, and returns the request with its reply.

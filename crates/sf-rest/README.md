@@ -68,6 +68,51 @@ async fn print_active_users(
 - When the org answers with errors, `Error::api_errors` holds the HTTP status and each error with its typed code.
 - The Tooling API answers a query of `FullName` or `Metadata` only when it has one record. Read many records of an object with either, such as `ApexClass`, into a record type without them.
 
+## Groups of records
+
+A `GroupedQuery` counts and summarizes records in the org with `GROUP BY`. A struct that implements `GroupedRecord` states the fields it groups by and its aggregates: `COUNT(Id)`, `COUNT_DISTINCT`, `MIN`, `MAX` and `SUM`.
+
+```rust,no_run
+use busbar_sf_rest::{
+    Aggregate, GroupField, GroupedQuery, GroupedRecord, QueryField, SalesforceRestClient,
+};
+use busbar_sf_types::record_id::RecordId;
+use busbar_sf_types::sobjects::user::UserField;
+use futures::TryStreamExt;
+use serde::Deserialize;
+
+/// The users of one profile.
+#[derive(Debug, Deserialize)]
+struct ProfileUsers {
+    /// `ProfileId`.
+    #[serde(rename = "ProfileId")]
+    profile: Option<RecordId>,
+    /// `COUNT(Id)`.
+    users: u64,
+}
+
+impl GroupedRecord for ProfileUsers {
+    type Field = UserField;
+    const GROUPS: &'static [GroupField<UserField>] = &[GroupField::new(&UserField::ProfileId)];
+    const AGGREGATES: &'static [Aggregate<UserField>] = &[Aggregate::count("users")];
+}
+
+async fn print_profiles(client: &SalesforceRestClient) -> Result<(), Box<dyn std::error::Error>> {
+    let active = UserField::IsActive.equals(true);
+    let query = GroupedQuery::<ProfileUsers>::new()?.matching(active)?;
+    let mut profiles = client.grouped_records(query);
+    while let Some(profile) = profiles.try_next().await? {
+        println!("{:?}: {} users", profile.profile, profile.users);
+    }
+    Ok(())
+}
+```
+
+- **Every group.** One answer holds 2,000 groups at most. The read goes on from the last value of the first group field that is an ID, a whole number, a date or a date and time, so of these put the one with the most values first. It does not go on from text or a picklist. When it cannot go on, the stream ends with an error, never with a part of the groups as if they were all.
+- **Names.** An aggregate and a field of a parent have an alias, the name of the member that reads the value. A reserved word of SOQL, an alias given twice the name of a field of the object and `attributes` do not compile. A column that no member reads is a `BuildQueryError`.
+- **`COUNT(Id)` can be less than `Query::count`.** An org was observed to leave records whose ID has the key prefix `000` out of a grouped `COUNT(Id)` of `FieldPermissions`.
+- **In a batch.** A `GroupedQuery` is a part of `batch`, whose reply is a `GroupedPage`; `grouped_records_after` reads the groups after it. An org refuses it as a query job, so `busbar-sf-bulk` does not take it.
+
 ## Fewer requests for the same records
 
 | You want | Call | Requests |

@@ -131,10 +131,11 @@ pub use query_builder::QueryBuilder;
 
 // Typed queries of records
 pub use records::{
-    BuildQueryError, Condition, CountQuery, Counted, FiniteNumber, Literal, NextPage, NoSemiJoin,
-    OneSemiJoin, Order, OrderedValue, Page, Pages, PagesPerRequest, ParentField, Query,
-    QueryCondition, QueryField, RecordWithParent, SelectedField, SelectedRecord, SemiJoin,
-    SemiJoinCount, Subquery, TwoSemiJoins,
+    Aggregate, AggregateFunction, BuildQueryError, Condition, CountQuery, Counted, FiniteNumber,
+    GroupField, GroupedPage, GroupedQuery, GroupedRecord, GroupedRecords, Literal, NextGroups,
+    NextPage, NoSemiJoin, OneSemiJoin, Order, OrderedValue, Page, Pages, PagesPerRequest,
+    ParentField, Query, QueryCondition, QueryField, RecordWithParent, SelectedField,
+    SelectedRecord, SemiJoin, SemiJoinCount, Subquery, TwoSemiJoins,
 };
 
 // Typed requests as parts of composite batches

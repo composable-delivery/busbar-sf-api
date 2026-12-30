@@ -7,8 +7,10 @@ use super::BatchResource;
 /// A `GET` request that can be a part of a composite batch, with the type of its reply.
 ///
 /// A [`Query`](crate::Query) is one, whose reply is its first [`Page`](crate::Page), and so is a
-/// [`CountQuery`](crate::CountQuery), whose reply is a number. A crate built on this one
-/// implements it for a resource of its own.
+/// [`CountQuery`](crate::CountQuery), whose reply is a number, and a
+/// [`GroupedQuery`](crate::GroupedQuery) or its [`NextGroups`](crate::NextGroups), whose reply is a
+/// [`GroupedPage`](crate::GroupedPage). A crate built on this one implements it for a resource of
+/// its own.
 ///
 /// # Examples
 ///

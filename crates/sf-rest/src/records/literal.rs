@@ -85,7 +85,7 @@ impl Literal {
     }
 
     /// Returns the value as SOQL writes it, quoted and escaped where it is text.
-    pub(super) fn soql(&self) -> String {
+    pub(crate) fn soql(&self) -> String {
         match &self.value {
             Value::Id(id) => Self::quoted(id.as_str()),
             Value::Text(text) | Value::Unlisted(text) => Self::quoted(text),

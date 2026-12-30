@@ -1,8 +1,10 @@
 //! Error types for sf-rest.
 
 use busbar_sf_client::ApiErrors;
+use busbar_sf_types::sobjects::SObjectDescriptor;
 
 use crate::batch::PartError;
+use crate::records::{Literal, SelectedField};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -82,6 +84,41 @@ pub enum ErrorKind {
     /// after it cannot be read.
     #[error("the org says another page follows and gives no address for it")]
     MissingNextPage,
+    /// A full answer to a [`GroupedQuery`](crate::GroupedQuery) whose groups all have one value of
+    /// the group field the read goes on from, so any groups after them cannot be read.
+    ///
+    /// Exactly 2,000 groups give the error too: the org does not state whether others follow.
+    #[error(
+        "one answer is full with groups of {}.{field} = {}, so groups after it may be unread",
+        object.api_name, key.as_ref().map_or_else(|| "null".to_owned(), Literal::soql)
+    )]
+    #[non_exhaustive]
+    KeyFillsAnswer {
+        /// The object whose records are grouped.
+        object: &'static SObjectDescriptor,
+        /// The group field the read goes on from.
+        field: SelectedField,
+        /// The value; `None` for the groups with none.
+        key: Option<Literal>,
+    },
+    /// A full answer to a [`GroupedQuery`](crate::GroupedQuery) with no group field a read
+    /// [goes on from](crate::GroupedRecord#more-than-one-answer), so any groups after them cannot
+    /// be read.
+    ///
+    /// Exactly 2,000 groups give the error too: the org does not state whether others follow.
+    #[error(
+        "one answer is full and no read goes on from a group field of {} ({}), so groups after it \
+         may be unread",
+        object.api_name,
+        fields.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+    )]
+    #[non_exhaustive]
+    KeyNotContinued {
+        /// The object whose records are grouped.
+        object: &'static SObjectDescriptor,
+        /// The group fields.
+        fields: Vec<SelectedField>,
+    },
     /// An answer to a composite request or a composite batch with another number of parts than
     /// were sent, so no part can be told to be the reply of another.
     #[error("the org answered {answered} parts of the {sent} sent")]

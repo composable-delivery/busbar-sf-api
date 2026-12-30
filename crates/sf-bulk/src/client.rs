@@ -556,6 +556,18 @@ impl BulkApiClient {
     /// # fn client() -> BulkApiClient { unimplemented!() }
     /// let requests = client().query_records(Query::<PackageInstallRequest>::new());
     /// ```
+    ///
+    /// An org refuses a query job with `GROUP BY`, so a
+    /// [`GroupedQuery`](busbar_sf_rest::GroupedQuery) does not compile either:
+    ///
+    /// ```compile_fail,E0308
+    /// use busbar_sf_bulk::BulkApiClient;
+    /// use busbar_sf_rest::{GroupedQuery, GroupedRecord};
+    ///
+    /// fn read<G: GroupedRecord>(client: BulkApiClient, query: GroupedQuery<G>) {
+    ///     let groups = client.query_records(query);
+    /// }
+    /// ```
     pub fn query_records<R, N>(&self, query: Query<R, N>) -> JobRecords<R>
     where
         R: SelectedRecord + Send + 'static,

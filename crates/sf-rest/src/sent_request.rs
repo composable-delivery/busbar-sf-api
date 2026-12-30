@@ -36,7 +36,7 @@ impl SentRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum RequestWay {
-    /// Alone: one page of one query, or the number of its records.
+    /// Alone: one page of one query, the number of its records, or one answer to a grouped query.
     Alone,
     /// A composite request (`/composite`), of up to five pages of one query.
     CompositeRequest,

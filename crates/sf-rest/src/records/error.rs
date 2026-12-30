@@ -3,7 +3,7 @@
 use busbar_sf_types::declared_enum::DeclaredEnum;
 use busbar_sf_types::sobjects::{SObjectDescriptor, SObjectFieldDescriptor};
 
-use super::SelectedField;
+use super::{AggregateFunction, SelectedField};
 
 /// An error returned when a query has a clause the facts of its object forbid.
 ///
@@ -91,6 +91,50 @@ pub enum BuildQueryError {
         subquery_object: &'static SObjectDescriptor,
         /// The field the subquery selects.
         subquery_field: &'static SObjectFieldDescriptor,
+    },
+    /// A group by a field whose descriptor says it is not groupable.
+    #[error("{}.{field} cannot be grouped by", object.api_name)]
+    #[non_exhaustive]
+    NotGroupable {
+        /// The object whose records are grouped.
+        object: &'static SObjectDescriptor,
+        /// The group field, of the object or of its parent.
+        field: SelectedField,
+    },
+    /// An aggregate of a field of a type its function does not take, as
+    /// [`AggregateFunction`](super::AggregateFunction) states.
+    ///
+    /// An org can refuse others: a descriptor does not state whether a field is aggregatable.
+    #[error(
+        "{}.{field} is of type {}, which {function} does not take",
+        object.api_name, field.descriptor.field_type.as_str()
+    )]
+    #[non_exhaustive]
+    NotAggregatable {
+        /// The object whose records are grouped.
+        object: &'static SObjectDescriptor,
+        /// The aggregated field, of the object or of its parent.
+        field: SelectedField,
+        /// The function of the aggregate.
+        function: AggregateFunction,
+    },
+    /// A field listed twice among the group fields of a grouped record.
+    #[error("{}.{field} is grouped by twice", object.api_name)]
+    #[non_exhaustive]
+    GroupedTwice {
+        /// The object whose records are grouped.
+        object: &'static SObjectDescriptor,
+        /// The group field, of the object or of its parent.
+        field: SelectedField,
+    },
+    /// A column of a grouped record that no member of its type reads.
+    #[error("no member of the grouped record of {} reads the column {column}", object.api_name)]
+    #[non_exhaustive]
+    ColumnNotRead {
+        /// The object whose records are grouped.
+        object: &'static SObjectDescriptor,
+        /// The alias of the column, or the API name of a group field without one.
+        column: &'static str,
     },
     /// NaN or an infinity given as a [`FiniteNumber`](super::FiniteNumber).
     #[error("the number is not finite")]
