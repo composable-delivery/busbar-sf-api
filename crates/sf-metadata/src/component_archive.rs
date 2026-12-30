@@ -23,7 +23,7 @@
 //! | `Child` | types written inside their parent's file | `CustomField`, `CustomLabel` |
 //! | `InSubdirectory` | types whose files are in subdirectories of the type's directory | `Report`, `Dashboard`, `Territory2Model` |
 //! | `Folder` | folder types | `ReportFolder` |
-//! | `OtherFileLayout` | types the registry gives a file layout this crate does not know | none of the current registry |
+//! | `OtherFileLayout` | types the registry gives a file layout this crate does not know: the adapters `computeApp`, `d360` and `enrichment` | `ComputeApp`, `DataStream`, `DataModelObject` |
 //!
 //! The `fullName` is written as it is given, in the file's name and in the manifest, and is
 //! never encoded or decoded here. An org validates a page layout named with spaces and
@@ -1285,8 +1285,24 @@ mod tests {
             IN_SUBDIRECTORY
         );
         assert_eq!(refused_for(UnsupportedReason::Folder), FOLDER);
-        assert_eq!(refused_for(UnsupportedReason::OtherFileLayout), [""; 0]);
-        let refused = content_file.len() + IN_SUBDIRECTORY.len() + FOLDER.len();
+        assert_eq!(
+            refused_for(UnsupportedReason::OtherFileLayout),
+            OTHER_FILE_LAYOUT
+        );
+        // Each is refused for its adapter, and none for a missing suffix.
+        for name in OTHER_FILE_LAYOUT {
+            let entry = registry::type_named(name).unwrap();
+            assert!(
+                matches!(
+                    entry.adapter(),
+                    Adapter::ComputeApp | Adapter::D360 | Adapter::Enrichment
+                ),
+                "{name} has the adapter {:?}",
+                entry.adapter()
+            );
+        }
+        let refused =
+            content_file.len() + IN_SUBDIRECTORY.len() + FOLDER.len() + OTHER_FILE_LAYOUT.len();
         assert_eq!(placed().count() + refused, registry::types().len());
 
         for parent in registry::types() {
@@ -1353,5 +1369,27 @@ mod tests {
         "EmailFolder",
         "EmailTemplateFolder",
         "ReportFolder",
+    ];
+    /// The types of the adapters `computeApp`, `d360` and `enrichment`.
+    const OTHER_FILE_LAYOUT: &[&str] = &[
+        "ActivationTarget",
+        "CalculatedInsight",
+        "ComputeApp",
+        "CustomObject.PilotAIGeneratedDescriptionEnrichment",
+        "DataAction",
+        "DataActionTarget",
+        "DataConnection",
+        "DataGraph",
+        "DataLakeObject",
+        "DataModelObject",
+        "DataModelObjectMapping",
+        "DataModelObjectRelationship",
+        "DataStream",
+        "DataTransform",
+        "DataspaceMember",
+        "IdentityResolution",
+        "MarketSegment",
+        "MarketSegmentActivation",
+        "SecondaryIndex",
     ];
 }

@@ -125,6 +125,6 @@ Only a type whose component is one XML file is deployed this way. The others are
 | `Child` | types written inside their parent's file | `CustomField`, `CustomLabel` |
 | `InSubdirectory` | types whose files are in subdirectories of the type's directory | `Report`, `Dashboard`, `Territory2Model` |
 | `Folder` | folder types | `ReportFolder` |
-| `OtherFileLayout` | types the registry gives a file layout this crate does not know | none of the current registry |
+| `OtherFileLayout` | types the registry gives a file layout this crate does not know: the adapters `computeApp`, `d360` and `enrichment` | `ComputeApp`, `DataStream`, `DataModelObject` |
 
 Deploy those from a zip file you build, with `MetadataClient::deploy`.
