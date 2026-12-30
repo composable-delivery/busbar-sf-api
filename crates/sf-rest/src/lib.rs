@@ -46,6 +46,11 @@
 //! }
 //! ```
 
+/// The examples of the README, which the documentation tests compile.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 mod client;
 mod collections;
 mod composite;
@@ -61,6 +66,7 @@ mod process;
 mod query;
 mod query_builder;
 mod quick_actions;
+mod records;
 mod scheduler;
 mod search;
 mod sobject;
@@ -120,6 +126,16 @@ pub use query::{QueryOptions, QueryResult};
 // Query builder (safe by default)
 pub use query_builder::QueryBuilder;
 
+// Typed queries of records
+pub use records::{
+    BuildQueryError, Condition, FiniteNumber, Literal, NoSemiJoin, OneSemiJoin, Order,
+    OrderedValue, Page, Pages, Query, QueryCondition, QueryField, RecordWithParent, SelectedRecord,
+    SemiJoin, SemiJoinCount, Subquery, TwoSemiJoins,
+};
+
+// The traits a record type implements, and those of its fields and references
+pub use busbar_sf_types::sobjects::{Record, RecordField, Reference};
+
 // SObject CRUD types
 pub use sobject::{CreateResult, DeleteResult, SalesforceError, UpdateResult, UpsertResult};
 
@@ -170,4 +186,6 @@ pub use scheduler::{
 pub use embedded_service::EmbeddedServiceConfig;
 
 // Re-export sf-client types that users might need
-pub use busbar_sf_client::{ClientConfig, ClientConfigBuilder};
+pub use busbar_sf_client::{
+    ApiError, ApiErrorCode, ApiErrors, ApiUsage, ClientConfig, ClientConfigBuilder, StatusCode,
+};

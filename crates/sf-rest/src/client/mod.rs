@@ -26,6 +26,7 @@ mod list_views;
 mod process;
 mod query;
 mod quick_actions;
+mod records;
 mod scheduler;
 mod search;
 mod standalone;

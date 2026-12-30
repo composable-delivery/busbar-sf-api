@@ -4,6 +4,7 @@ use std::time::Duration;
 use tower::ServiceExt;
 use tracing::{debug, info, instrument, warn};
 
+use crate::api_errors::ApiErrors;
 use crate::config::ClientConfig;
 use crate::error::{Error, ErrorKind, Result};
 use crate::request::{RequestBuilder, RequestMethod};
@@ -145,9 +146,10 @@ impl SfHttpClient {
                         }
 
                         // Exhausted retries
-                        return Err(Error::new(ErrorKind::RetriesExhausted {
+                        let kind = ErrorKind::RetriesExhausted {
                             attempts: policy.attempt(),
-                        }));
+                        };
+                        return Err(Error::with_source(kind, err));
                     }
 
                     // No retry policy configured
@@ -188,15 +190,21 @@ impl SfHttpClient {
                 .and_then(|v| v.parse::<u64>().ok())
                 .map(Duration::from_secs);
 
-            return Err(Error::new(ErrorKind::RateLimited { retry_after }));
+            let api_errors = ApiErrors::from_body(status, &response.text().await?);
+            return Err(Error::answered(
+                ErrorKind::RateLimited { retry_after },
+                api_errors,
+            ));
         }
 
         // Check for retryable server errors (500, 502, 503, 504)
         if matches!(status, 500 | 502 | 503 | 504) {
-            return Err(Error::new(ErrorKind::Http {
+            let api_errors = ApiErrors::from_body(status, &response.text().await?);
+            let kind = ErrorKind::Http {
                 status,
                 message: format!("Server error: {}", status),
-            }));
+            };
+            return Err(Error::answered(kind, api_errors));
         }
 
         Ok(response)
@@ -259,6 +267,35 @@ impl SfHttpClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_long_message_in_any_script_is_part_of_the_refusal() {
+        // Byte 500 of the message is inside a character of three bytes.
+        let message = "\u{8a9e}".repeat(200);
+        let body = serde_json::json!([{"message": message, "errorCode": "INVALID_FIELD"}]);
+        let service = tower::service_fn(move |_request: HttpRequest| {
+            let response = http::Response::builder()
+                .status(400)
+                .header("content-type", "application/json;charset=UTF-8")
+                .body(bytes::Bytes::from(body.to_string()));
+            async move { response }
+        });
+        let client =
+            SfHttpClient::with_service(service, ClientConfig::builder().without_retry().build());
+        let request = client.get("https://example.my.salesforce.com/services/data/v68.0/query");
+
+        let error = client
+            .send_json::<serde_json::Value>(request)
+            .await
+            .expect_err("the org refused the request");
+
+        let answer = error.api_errors().expect("the org's errors");
+        assert_eq!(
+            answer.errors[0].code.listed(),
+            Some(crate::StatusCode::INVALIDFIELD)
+        );
+        assert!(message.starts_with(answer.errors[0].message.trim_end_matches("...[truncated]")));
+    }
 
     #[tokio::test]
     async fn test_with_service_sends_http_request_and_decodes_reply() {

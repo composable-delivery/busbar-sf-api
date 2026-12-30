@@ -3,6 +3,7 @@
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 
+use crate::api_errors::ApiErrors;
 use crate::error::{Error, ErrorKind, Result};
 use crate::transport::HttpResponse;
 
@@ -162,31 +163,25 @@ impl ResponseExt for Response {
         // Try to parse Salesforce error response
         let body = self.text().await.unwrap_or_default();
 
+        let api_errors = ApiErrors::from_body(status, &body);
+
         // Check for rate limiting
         if status == 429 {
             // Try to extract retry-after from the response we already consumed
             // In practice, we should check this before consuming the body
-            return Err(Error::new(ErrorKind::RateLimited { retry_after: None }));
+            return Err(Error::answered(
+                ErrorKind::RateLimited { retry_after: None },
+                api_errors,
+            ));
         }
 
-        // Try to parse as Salesforce error JSON
-        if let Ok(errors) = serde_json::from_str::<Vec<SalesforceErrorResponse>>(&body) {
-            if let Some(err) = errors.into_iter().next() {
-                return Err(Error::new(ErrorKind::SalesforceApi {
-                    error_code: err.error_code,
-                    message: sanitize_error_message(&err.message),
-                    fields: err.fields.unwrap_or_default(),
-                }));
-            }
-        }
-
-        // Try to parse as single error object
-        if let Ok(err) = serde_json::from_str::<SalesforceErrorResponse>(&body) {
-            return Err(Error::new(ErrorKind::SalesforceApi {
-                error_code: err.error_code,
-                message: sanitize_error_message(&err.message),
-                fields: err.fields.unwrap_or_default(),
-            }));
+        if let Some(first) = api_errors.as_ref().and_then(|answer| answer.errors.first()) {
+            let kind = ErrorKind::SalesforceApi {
+                error_code: first.code.to_string(),
+                message: first.message.clone(),
+                fields: first.fields.clone(),
+            };
+            return Err(Error::answered(kind, api_errors));
         }
 
         // Map status codes to error kinds - use sanitized messages to avoid
@@ -213,7 +208,7 @@ impl ResponseExt for Response {
 /// - Truncates messages longer than 500 characters
 /// - Removes potential tokens (anything that looks like an access token)
 /// - Removes potential session IDs
-fn sanitize_error_message(message: &str) -> String {
+pub(crate) fn sanitize_error_message(message: &str) -> String {
     const MAX_LENGTH: usize = 500;
 
     let mut sanitized = message.to_string();
@@ -233,7 +228,7 @@ fn sanitize_error_message(message: &str) -> String {
 
     // Truncate if too long
     if sanitized.len() > MAX_LENGTH {
-        sanitized.truncate(MAX_LENGTH);
+        sanitized.truncate(sanitized.floor_char_boundary(MAX_LENGTH));
         sanitized.push_str("...[truncated]");
     }
 
@@ -242,11 +237,14 @@ fn sanitize_error_message(message: &str) -> String {
 
 /// Salesforce API error response format.
 #[derive(Debug, serde::Deserialize)]
-struct SalesforceErrorResponse {
+pub(crate) struct SalesforceErrorResponse {
+    /// The error code.
     #[serde(alias = "errorCode")]
-    error_code: String,
-    message: String,
-    fields: Option<Vec<String>>,
+    pub(crate) error_code: String,
+    /// The message, as the org wrote it.
+    pub(crate) message: String,
+    /// The API names of the fields the error is about.
+    pub(crate) fields: Option<Vec<String>>,
 }
 
 #[cfg(test)]

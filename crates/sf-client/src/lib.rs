@@ -60,6 +60,7 @@
 //! }
 //! ```
 
+mod api_errors;
 mod authorize;
 mod client;
 mod config;
@@ -72,6 +73,7 @@ pub mod security;
 mod transport;
 pub mod types;
 
+pub use api_errors::{ApiError, ApiErrorCode, ApiErrors};
 pub use authorize::{AccessToken, Authorize, AuthorizeError, AuthorizeLayer, Placement, SoapApi};
 pub use client::SfHttpClient;
 pub use config::{ClientConfig, ClientConfigBuilder, CompressionConfig};
@@ -81,6 +83,9 @@ pub use response::{ApiUsage, Response, ResponseExt};
 pub use retry::{BackoffStrategy, RetryConfig, RetryPolicy};
 pub use salesforce_client::{QueryResult, SalesforceClient};
 pub use transport::{BodyLimitExceeded, BoxError, HttpRequest, HttpResponse, HttpService};
+
+// The listed values of an `ApiErrorCode`.
+pub use busbar_sf_types::metadata::metadata_api::StatusCode;
 
 #[cfg(feature = "reqwest")]
 pub use transport::ReqwestService;

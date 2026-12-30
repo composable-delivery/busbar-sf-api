@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use crate::api_errors::ApiErrors;
+
 /// Result type alias for sf-client operations.
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -54,6 +56,32 @@ impl Error {
             ErrorKind::RateLimited { retry_after } => *retry_after,
             _ => None,
         }
+    }
+
+    /// Create an error of the given kind for an answer of an org, with the errors of its body
+    /// as the source.
+    pub(crate) fn answered(kind: ErrorKind, api_errors: Option<ApiErrors>) -> Self {
+        match api_errors {
+            Some(api_errors) => Self::with_source(kind, api_errors),
+            None => Self::new(kind),
+        }
+    }
+
+    /// Returns the errors the org answered with and the answer's HTTP status, when the org
+    /// answered the request with a non-2xx status and a body of errors.
+    ///
+    /// It holds every error of the body, where [`ErrorKind::SalesforceApi`] holds the first
+    /// alone. For [`ErrorKind::RetriesExhausted`] it holds those of the last answer. It is
+    /// `None` when no answer came, as for [`ErrorKind::RequestRefused`], and for an answer with
+    /// any other body.
+    #[must_use]
+    pub fn api_errors(&self) -> Option<&ApiErrors> {
+        let source = self.source.as_deref()?;
+        source.downcast_ref::<ApiErrors>().or_else(|| {
+            source
+                .downcast_ref::<Self>()
+                .and_then(|attempt| attempt.api_errors())
+        })
     }
 }
 
@@ -140,6 +168,8 @@ pub enum ErrorKind {
     },
 
     /// All retries exhausted.
+    ///
+    /// The error's `source()` is the [`Error`] of the last attempt.
     #[error("All {attempts} retry attempts exhausted")]
     RetriesExhausted { attempts: u32 },
 

@@ -33,6 +33,9 @@ bytes.workspace = true
 zeroize.workspace = true
 urlencoding.workspace = true
 quick-xml.workspace = true
+# `metadata_api` for `StatusCode`, the error codes an org answers with. It also enables the
+# modules `common` and `packaging`, which its types name.
+busbar-sf-types = { workspace = true, features = ["metadata_api"] }
 
 # For retry with jitter
 rand = "0.10"
