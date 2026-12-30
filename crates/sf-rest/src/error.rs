@@ -80,10 +80,19 @@ pub enum ErrorKind {
     Auth(String),
     #[error("Salesforce error: {error_code} - {message}")]
     Salesforce { error_code: String, message: String },
-    /// A page of a query that is not the last and has no address of the next page. The records
-    /// after it cannot be read.
+    /// A page of a query, or of the OAuth usage of an org, that is not the last and has no address
+    /// of the next page. The records after it cannot be read.
     #[error("the org says another page follows and gives no address for it")]
     MissingNextPage,
+    /// A page of the OAuth usage of an org whose next page has an address of anything but the list
+    /// asked for. No request is sent to it. The error does not hold the address, since some
+    /// addresses of the resource revoke tokens.
+    #[error("the address the org gives for the next page is not one of the list asked for")]
+    UnexpectedNextPage,
+    /// A page of the OAuth usage of an org whose next page has its own address or that of a page
+    /// before it. The rows after it cannot be read.
+    #[error("the address the org gives for the next page is that of a page already read")]
+    RepeatedNextPage,
     /// A full answer to a [`GroupedQuery`](crate::GroupedQuery) whose groups all have one value of
     /// the group field the read goes on from, so any groups after them cannot be read.
     ///

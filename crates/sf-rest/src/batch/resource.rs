@@ -10,23 +10,26 @@ use std::borrow::Cow;
 ///
 /// # Examples
 ///
-/// The users of one app, `apps/oauth/usage/<app>/users`:
+/// The items the user last looked at, `recent?limit=<most>`:
 ///
 /// ```
 /// use std::borrow::Cow;
 ///
 /// use busbar_sf_rest::BatchResource;
-/// use busbar_sf_types::record_id::RecordId;
 ///
-/// /// The address of the users of an app.
-/// struct AppUsers {
-///     /// The app.
-///     app: RecordId,
+/// /// The address of the recent items.
+/// struct RecentItems {
+///     /// The most items.
+///     most: u32,
 /// }
 ///
-/// impl BatchResource for AppUsers {
+/// impl BatchResource for RecentItems {
 ///     fn segments(&self) -> impl IntoIterator<Item = Cow<'_, str>> {
-///         ["apps", "oauth", "usage", self.app.as_str(), "users"].map(Cow::Borrowed)
+///         [Cow::Borrowed("recent")]
+///     }
+///
+///     fn parameters(&self) -> impl IntoIterator<Item = (Cow<'_, str>, Cow<'_, str>)> {
+///         [(Cow::Borrowed("limit"), Cow::Owned(self.most.to_string()))]
 ///     }
 /// }
 /// ```

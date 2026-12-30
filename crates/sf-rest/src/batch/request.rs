@@ -79,6 +79,11 @@ impl PartRequest {
             url,
         }
     }
+
+    /// Returns the address of the part, below `/services/data/`.
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
 }
 
 impl PartAnswer {

@@ -37,7 +37,7 @@ impl SentRequest {
 #[non_exhaustive]
 pub enum RequestWay {
     /// Alone: one page of one query, the number of its records, one answer to a grouped query, one
-    /// list of IDs to retrieve, one resource or one binary field.
+    /// list of IDs to retrieve, one page of the OAuth usage, one resource or one binary field.
     Alone,
     /// A composite request (`/composite`), of up to five pages of one query.
     CompositeRequest,

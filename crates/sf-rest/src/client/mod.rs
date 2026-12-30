@@ -24,6 +24,7 @@ mod knowledge;
 mod layout;
 mod limits;
 mod list_views;
+mod oauth_usage;
 mod process;
 mod query;
 mod quick_actions;

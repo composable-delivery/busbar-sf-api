@@ -65,6 +65,7 @@ mod knowledge;
 mod layout;
 mod limits;
 mod list_views;
+mod oauth_usage;
 mod part;
 mod process;
 mod query;
@@ -157,6 +158,13 @@ pub use limits::{Limit, LimitName, OrgLimits};
 
 // The resources of a version
 pub use resources::{ResourceAddress, ResourceName, VersionResources};
+
+// The OAuth usage of an org
+pub use oauth_usage::{
+    AccessTokenFormat, NextOAuthUsagePage, OAuthAppAction, OAuthAppUsage, OAuthAppUsersRequest,
+    OAuthAppsRequest, OAuthUsagePage, OAuthUsagePages, OAuthUsageRequest, OAuthUsageRows,
+    OAuthUserUsage,
+};
 
 // Binary fields
 pub use binary_field::BinaryField;

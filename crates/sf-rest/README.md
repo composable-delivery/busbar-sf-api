@@ -202,3 +202,31 @@ async fn print_org(
 - **Records by ID.** `retrieve_records` asks for up to 2,000 IDs in one request and splits a longer list. It gives one `RetrievedRecord` for each ID, in the order asked, whose `record` is `None` when the org gave none.
 - **Binary fields.** `binary_field` gives the content of a `base64` field, such as the body of an event log file, as a `ResponseBody`: the bytes arrive as they are read, and none are kept. A type that implements `BinaryField` names the record type and the field.
 - **Requests.** `limits`, `resources` and `binary_field` return `Replied`, and `retrieve_records` has `requests()`: each request with the times it was sent and the API usage.
+
+## OAuth usage
+
+`oauth_usage_pages` reads the apps the users of an org have authorized (`OAuthAppsRequest`) or the users of one app (`OAuthAppUsersRequest`):
+
+```rust,no_run
+use busbar_sf_rest::{OAuthAppsRequest, OAuthAppUsersRequest, SalesforceRestClient};
+use futures::TryStreamExt;
+
+async fn print_users(client: &SalesforceRestClient) -> busbar_sf_rest::Result<()> {
+    let mut apps = client.oauth_usage_pages(OAuthAppsRequest).into_rows();
+    while let Some(app) = apps.try_next().await? {
+        let mut users = client
+            .oauth_usage_pages(OAuthAppUsersRequest::new(app.app))
+            .into_rows();
+        while let Some(user) = users.try_next().await? {
+            println!("{}: {} last used {:?}", app.app, user.user, user.last_used_at);
+        }
+    }
+    Ok(())
+}
+```
+
+- **The last page.** An org gives the address of a next page with every page. A page with fewer rows than the page size its own address states is the last, and no request follows it.
+- **Next addresses.** Only an address of the list asked for is followed. Another, the page's own or that of a page before it is an error.
+- **Reads only.** The crate has no call that revokes a token, and the address an org sends for that is not kept.
+- **In a batch.** Each request is a part of `batch` and `batch_each`, whose reply is the first page; `oauth_usage_pages_after` reads on from `OAuthUsagePage::next`.
+- **Requests.** `requests()` of the pages or rows has one `SentRequest` for each request.
