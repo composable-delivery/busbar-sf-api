@@ -18,3 +18,5 @@ mod metadata_typed;
 mod rest;
 #[path = "integration/tooling.rs"]
 mod tooling;
+#[path = "integration/typed_reads.rs"]
+mod typed_reads;

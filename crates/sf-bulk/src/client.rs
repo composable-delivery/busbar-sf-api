@@ -422,6 +422,10 @@ impl BulkApiClient {
     /// | a page is shorter or longer than it states | [`ErrorKind::IncompletePage`] |
     /// | a page does not say whether another follows | [`ErrorKind::MissingLocator`] |
     ///
+    /// A query job gives no record whose `Id` has the key prefix `000`, a record the org computes
+    /// and does not store, as observed on `FieldPermissions` and `ObjectPermissions`. Pages give
+    /// such records.
+    ///
     /// # Examples
     ///
     /// ```no_run
@@ -502,7 +506,7 @@ impl BulkApiClient {
     ///
     /// The first page is read alone. When the org says that more follow, the number of records it
     /// states decides between composite requests of the further pages and one query job for the
-    /// whole query, as [`ReadByCount`] describes. No record is given twice and none is left out.
+    /// whole query, as [`ReadByCount`] describes. No record is given twice.
     ///
     /// The query's own [`page_size`](Query::page_size) is that of its pages. A page of the results
     /// of the job has the size [`with_page_size`](Self::with_page_size) sets, or the org's own: a
@@ -513,6 +517,13 @@ impl BulkApiClient {
     /// or outlasts [`with_max_wait`](Self::with_max_wait), the read goes on with pages from the
     /// first one, and [`RecordsByCount::job_failure`] says why. The read never aborts or deletes a
     /// job, so one that was made stays in the org: [`RecordsByCount::job`] has its ID.
+    ///
+    /// The read also goes on with pages, taking no record from the job, when the job completes
+    /// with fewer records processed than the number the org stated with the first page
+    /// ([`JobFailure::FewerRecordsThanCounted`](crate::JobFailure::FewerRecordsThanCounted)).
+    /// Nothing is compared when the org states no number, or the job none; the records of such a
+    /// job are given, without those the org computes, as [`query_records`](Self::query_records)
+    /// says.
     ///
     /// [`read_steps`](Self::read_steps) gives each request and the news of the job among the
     /// records.

@@ -13,8 +13,8 @@ use crate::read_steps::{JobFailure, ReadStep, ReadSteps};
 
 /// The records of a read by count, as a stream.
 ///
-/// [`BulkApiClient::read_by_count`](crate::BulkApiClient::read_by_count) returns it. Each record
-/// of the query is given once, whichever way it is read. Each request is sent when the stream is
+/// [`BulkApiClient::read_by_count`](crate::BulkApiClient::read_by_count) returns it. No record
+/// is given twice, whichever way it is read. Each request is sent when the stream is
 /// polled for a record that needs it, so a stream that is dropped sends no further request. The
 /// read holds one composite answer at the most. While it waits for a job it holds the first page,
 /// and it holds no page of the job's results. The stream ends after the last record or after the

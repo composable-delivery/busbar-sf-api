@@ -82,9 +82,11 @@ zip.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+futures.workspace = true
 # The component types tests/integration/metadata.rs creates and reads and
-# tests/integration/metadata_typed.rs deploys.
-busbar-sf-types = { workspace = true, features = ["common", "custommetadata", "integration", "layouts", "objects", "settings"] }
+# tests/integration/metadata_typed.rs deploys, and the record types tests/integration/typed_reads.rs
+# queries.
+busbar-sf-types = { workspace = true, features = ["common", "custommetadata", "integration", "layouts", "objects", "settings", "sobject-apex-class", "sobject-permission-set", "sobject-permission-set-assignment", "sobject-user"] }
 
 [[bin]]
 name = "setup-scratch-org"

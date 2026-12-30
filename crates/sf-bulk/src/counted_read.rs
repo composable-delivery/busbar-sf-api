@@ -8,14 +8,16 @@ use busbar_sf_rest::{
     Page, Pages, PagesPerRequest, RequestWay, SalesforceRestClient, SelectedRecord, SemiJoinCount,
     SentRequest,
 };
+use busbar_sf_types::sobjects::Picklist;
 use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
 
 use crate::error::{Error, Result};
 use crate::job_read::{JobRead, ReadEvent, ReadSettings};
 use crate::job_threshold::JobThreshold;
-use crate::query_job::QueryJobId;
+use crate::query_job::{QueryJobId, QueryJobStatus};
 use crate::read_by_count::{ReadByCount, UncountedWay};
 use crate::read_steps::{JobFailure, ReadStep};
+use crate::types::JobState;
 
 /// The read of the records of one query by the way their number asks for.
 pub(crate) struct CountedRead<R> {
@@ -170,7 +172,7 @@ impl<R: SelectedRecord + Send + 'static> CountedRead<R> {
     }
 
     /// Takes the next thing `read` gives. The read returns to `first` when the job fails before
-    /// its first record.
+    /// its first record, or completes short of the number `first` states.
     async fn job(
         &mut self,
         mut read: Box<JobRead<R>>,
@@ -181,7 +183,14 @@ impl<R: SelectedRecord + Send + 'static> CountedRead<R> {
             Some(Ok(ReadEvent::Job { status, api_usage })) => {
                 job = Some(status.id);
                 self.give_job_request(api_usage);
+                let counted = first.as_ref().and_then(|page| page.total_size);
+                let failure = counted.and_then(|counted| fewer_than_counted(&status, counted));
                 self.ready.push_back(ReadStep::Job(status));
+                if let Some(failure) = failure {
+                    if let Some(first) = first.take() {
+                        return self.return_to_pages(first, failure);
+                    }
+                }
             }
             Some(Ok(ReadEvent::Page { api_usage })) => self.give_job_request(api_usage),
             Some(Ok(ReadEvent::RequestFailed)) => self.give_job_request(None),
@@ -194,12 +203,18 @@ impl<R: SelectedRecord + Send + 'static> CountedRead<R> {
                     return Stage::Fail(error);
                 };
                 let failure = JobFailure::new(job, error);
-                self.ready.push_back(ReadStep::ReturnToPages(failure));
-                return self.pages_from(first);
+                return self.return_to_pages(first, failure);
             }
             None => return Stage::End,
         }
         Stage::Job { read, job, first }
+    }
+
+    /// Gives `failure` as a step, then the records of `first`, and returns the stage of the pages
+    /// after it.
+    fn return_to_pages(&mut self, first: Page<R>, failure: JobFailure) -> Stage<R> {
+        self.ready.push_back(ReadStep::ReturnToPages(failure));
+        self.pages_from(first)
     }
 
     /// Gives `requests` as steps.
@@ -213,4 +228,16 @@ impl<R: SelectedRecord + Send + 'static> CountedRead<R> {
         let request = SentRequest::new(RequestWay::QueryJob, api_usage);
         self.ready.push_back(ReadStep::Request(request));
     }
+}
+
+/// Returns the failure of a job that `status` states as complete with fewer records processed than
+/// `counted`; `None` for any other statement, and for one without a number.
+fn fewer_than_counted(status: &QueryJobStatus, counted: u64) -> Option<JobFailure> {
+    let processed = status.records_processed?;
+    let is_complete = matches!(status.state, Picklist::Listed(JobState::JobComplete));
+    (is_complete && processed < counted).then_some(JobFailure::FewerRecordsThanCounted {
+        job: status.id,
+        counted,
+        processed,
+    })
 }

@@ -77,6 +77,17 @@ pub enum JobFailure {
         /// The longest wait, as [`with_max_wait`](crate::BulkApiClient::with_max_wait) set it.
         max_wait: Duration,
     },
+    /// The job completed with fewer records processed than the number the org stated with the
+    /// first page.
+    #[error("query job {job} processed {processed} of the {counted} records the org counted")]
+    FewerRecordsThanCounted {
+        /// The job.
+        job: QueryJobId,
+        /// The number of records the org stated with the first page (`totalSize`).
+        counted: u64,
+        /// The number of records the job processed (`numberRecordsProcessed`).
+        processed: u64,
+    },
     /// The state or the results of the job cannot be read.
     #[error("query job {job} cannot be read")]
     Unreadable {
@@ -147,6 +158,7 @@ impl JobFailure {
             Self::NotCreated { .. } | Self::CreationUnknown { .. } => None,
             Self::NotCompleted { job, .. }
             | Self::WaitEnded { job, .. }
+            | Self::FewerRecordsThanCounted { job, .. }
             | Self::Unreadable { job, .. } => Some(*job),
         }
     }

@@ -51,6 +51,8 @@ enum Jobs {
     Lost,
     /// It never completes the job.
     Unfinished,
+    /// It completes the job with one record fewer than the org counts.
+    Short,
 }
 
 /// An org with some assignments, two to a page, that keeps each request it received.
@@ -118,7 +120,9 @@ impl Org {
                         "message": "Aggregate Relationships not supported in Bulk Query",
                     }]),
                 ),
-                Jobs::Completed | Jobs::Unfinished => json_answer(200, &job("UploadComplete")),
+                Jobs::Completed | Jobs::Unfinished | Jobs::Short => {
+                    json_answer(200, &job("UploadComplete"))
+                }
             };
         }
         if resource == format!("jobs/query/{JOB}") {
@@ -129,6 +133,7 @@ impl Org {
             status["jobType"] = "V2Query".into();
             status["numberRecordsProcessed"] = match self.jobs {
                 Jobs::Unfinished => 0.into(),
+                Jobs::Short => (self.assignments - 1).into(),
                 _ => self.assignments.into(),
             };
             status["retries"] = 0.into();
@@ -435,6 +440,37 @@ async fn a_job_that_gives_no_record_returns_the_read_to_pages() -> TestResult {
             "{jobs:?}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_job_that_counts_fewer_records_than_the_org_returns_the_read_to_pages() -> TestResult {
+    let org = Org {
+        jobs: Jobs::Short,
+        ..Org::with(7)
+    };
+    let mut records = org.client().read_by_count(read_from(7, UncountedWay::Job));
+
+    let read: Vec<Assignment> = (&mut records).try_collect().await?;
+
+    // A job of this org gives its records from the last to the first; pages give them in order.
+    let given: Vec<_> = read.iter().map(|record| record.id.as_str()).collect();
+    assert_eq!(given, first_ids(7));
+    let Some(&JobFailure::FewerRecordsThanCounted {
+        job,
+        counted,
+        processed,
+    }) = records.job_failure()
+    else {
+        return Err(format!("another failure: {:?}", records.job_failure()).into());
+    };
+    assert_eq!(job.to_string(), JOB);
+    assert_eq!((counted, processed), (7, 6));
+    assert_eq!(org.creations(), 1);
+    let requests = org.requests.lock().expect("no test panicked");
+    assert!(!requests
+        .iter()
+        .any(|request| request.uri().path().ends_with("/results")));
     Ok(())
 }
 
