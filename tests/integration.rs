@@ -20,3 +20,5 @@ mod rest;
 mod tooling;
 #[path = "integration/typed_reads.rs"]
 mod typed_reads;
+#[path = "integration/typed_resources.rs"]
+mod typed_resources;

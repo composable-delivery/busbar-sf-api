@@ -7,7 +7,8 @@ use super::common::get_credentials;
 use busbar_sf_auth::Credentials;
 use busbar_sf_bulk::{BulkApiClient, JobFailure, JobThreshold, ReadByCount, UncountedWay};
 use busbar_sf_rest::{
-    ParentField, Query, QueryField, RecordWithParent, RequestWay, SalesforceRestClient, SentRequest,
+    Aggregate, GroupField, GroupedQuery, GroupedRecord, ParentField, Query, QueryField,
+    RecordWithParent, RequestWay, SalesforceRestClient, SentRequest,
 };
 use busbar_sf_types::record_id::RecordId;
 use busbar_sf_types::sobjects::apex_class::{ApexClass, ApexClassField};
@@ -164,6 +165,8 @@ impl RecordField for FieldAccessField {
                         $soap_type,
                     )
                     .with_filterable(true)
+                    .with_sortable(true)
+                    .with_groupable(true)
                 }
             };
         }
@@ -596,4 +599,411 @@ async fn test_typed_query_reading_as_keeps_conditions() {
         .map(|set| set.id)
         .collect();
     assert_eq!(narrow, whole);
+}
+
+/// The number of assignments of one permission set.
+#[derive(Debug, PartialEq, Deserialize)]
+struct SetAssignments {
+    #[serde(rename = "PermissionSetId")]
+    permission_set: Option<RecordId>,
+    n: u64,
+}
+
+impl GroupedRecord for SetAssignments {
+    type Field = PermissionSetAssignmentField;
+    const GROUPS: &'static [GroupField<PermissionSetAssignmentField>] = &[GroupField::new(
+        &PermissionSetAssignmentField::PermissionSetId,
+    )];
+    const AGGREGATES: &'static [Aggregate<PermissionSetAssignmentField>] = &[Aggregate::count("n")];
+}
+
+/// The number of groups under each permission set, each set given once.
+fn assignments_by_set(groups: &[SetAssignments]) -> HashMap<Option<RecordId>, u64> {
+    let counts: HashMap<_, _> = groups
+        .iter()
+        .map(|group| (group.permission_set, group.n))
+        .collect();
+    assert_eq!(counts.len(), groups.len(), "Each group is given once");
+    counts
+}
+
+/// A grouped query gives, alone and as a batch part, the count of the records of each group.
+#[tokio::test]
+async fn test_typed_grouped_query_counts_records_of_each_group() {
+    let creds = get_credentials().await;
+    let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create REST client");
+    let query = GroupedQuery::<SetAssignments>::new().expect("PermissionSetId is groupable");
+
+    let alone: Vec<_> = client
+        .grouped_records(query.clone())
+        .try_collect()
+        .await
+        .expect("Groups should be read");
+    let (page,) = client.batch((query,)).await.replies;
+    let page = page.expect("Batched grouped query should be answered");
+    let pages: Vec<_> = client
+        .query_pages(Query::<PermissionSetAssignment>::new())
+        .try_collect()
+        .await
+        .expect("Assignment pages should be read");
+
+    let mut counted = HashMap::new();
+    for assignment in pages.iter().flat_map(|page| &page.records) {
+        *counted.entry(assignment.permission_set_id).or_insert(0) += 1;
+    }
+    assert!(!counted.is_empty(), "A scratch org has assignments");
+    assert_eq!(assignments_by_set(&alone), counted);
+    assert_eq!(assignments_by_set(&page.records), counted);
+    assert!(
+        matches!(page.next, Ok(None)),
+        "The one answer holds every group: {:?}",
+        page.next
+    );
+}
+
+/// The number of field access records of one permission set and object.
+#[derive(Debug, PartialEq, Deserialize)]
+struct SetObjectAccess {
+    #[serde(rename = "ParentId")]
+    parent_id: RecordId,
+    #[serde(rename = "SobjectType")]
+    sobject_type: String,
+    n: u64,
+}
+
+impl GroupedRecord for SetObjectAccess {
+    type Field = FieldAccessField;
+    const GROUPS: &'static [GroupField<FieldAccessField>] = &[
+        GroupField::new(&FieldAccessField::ParentId),
+        GroupField::new(&FieldAccessField::SobjectType),
+    ];
+    const AGGREGATES: &'static [Aggregate<FieldAccessField>] = &[Aggregate::count("n")];
+}
+
+/// The count of each permission set and object, each pair given once.
+fn access_by_pair<'a>(
+    groups: impl IntoIterator<Item = &'a SetObjectAccess>,
+) -> HashMap<(RecordId, String), u64> {
+    let mut counts = HashMap::new();
+    for group in groups {
+        let pair = (group.parent_id, group.sobject_type.clone());
+        assert!(
+            counts.insert(pair, group.n).is_none(),
+            "A group is given twice: {group:?}"
+        );
+    }
+    counts
+}
+
+/// A permission set and an object.
+type SetAndObject = (RecordId, String);
+
+/// The pairs two counts disagree on, with the count of each.
+fn disagreements(
+    left: &HashMap<SetAndObject, u64>,
+    right: &HashMap<SetAndObject, u64>,
+) -> Vec<(SetAndObject, Option<u64>, Option<u64>)> {
+    let pairs: HashSet<_> = left.keys().chain(right.keys()).collect();
+    pairs
+        .into_iter()
+        .filter(|pair| left.get(*pair) != right.get(*pair))
+        .map(|pair| {
+            (
+                pair.clone(),
+                left.get(pair).copied(),
+                right.get(pair).copied(),
+            )
+        })
+        .collect()
+}
+
+/// A grouped query with more groups than one answer holds is read whole, each group once.
+#[tokio::test]
+async fn test_typed_grouped_query_is_read_whole_past_one_answer() {
+    let creds = get_credentials().await;
+    let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create REST client");
+    let query = GroupedQuery::<SetObjectAccess>::new().expect("The group fields are groupable");
+
+    let mut groups = client.grouped_records(query.clone());
+    let whole: Vec<_> = (&mut groups)
+        .try_collect()
+        .await
+        .expect("Every group should be read");
+    let (page,) = client.batch((query,)).await.replies;
+    let page = page.expect("Batched grouped query should be answered");
+    let next = page
+        .next
+        .expect("The groups after a full answer can be asked for")
+        .expect("A full answer has groups after it");
+    let after: Vec<_> = client
+        .grouped_records_after(next)
+        .try_collect()
+        .await
+        .expect("The groups after the part should be read");
+    let pages: Vec<_> = client
+        .query_pages(Query::<FieldAccess>::new())
+        .try_collect()
+        .await
+        .expect("Field access pages should be read");
+
+    assert!(
+        whole.len() > 2_000,
+        "The org needs more groups than one answer holds, found {}",
+        whole.len()
+    );
+    assert!(
+        groups.requests().len() >= 2,
+        "More than one answer: {:?}",
+        groups.requests()
+    );
+    let mut counted = HashMap::new();
+    for access in pages.into_iter().flat_map(|page| page.records) {
+        *counted
+            .entry((access.parent_id, access.sobject_type))
+            .or_insert(0) += 1;
+    }
+    let whole = access_by_pair(&whole);
+    let differing = disagreements(&whole, &counted);
+    assert!(
+        differing.is_empty(),
+        "{} of {} groups differ from the {} counted from records, such as {:?}",
+        differing.len(),
+        whole.len(),
+        counted.len(),
+        &differing[..differing.len().min(6)]
+    );
+    assert!(!page.records.is_empty(), "The part holds groups");
+    let in_parts = access_by_pair(page.records.iter().chain(&after));
+    let differing = disagreements(&in_parts, &whole);
+    assert!(
+        differing.is_empty(),
+        "{} groups differ between the part with the groups after it and the whole read, such as {:?}",
+        differing.len(),
+        &differing[..differing.len().min(6)]
+    );
+}
+
+/// The number of assignments of permission sets of one owner mark.
+#[derive(Debug, Deserialize)]
+struct OwnedAssignments {
+    owned: bool,
+    n: u64,
+}
+
+impl GroupedRecord for OwnedAssignments {
+    type Field = PermissionSetAssignmentField;
+    const GROUPS: &'static [GroupField<PermissionSetAssignmentField>] = &[GroupField::of_parent(
+        &ParentField::new(
+            references::PermissionSet,
+            PermissionSetField::IsOwnedByProfile,
+        ),
+        "owned",
+    )];
+    const AGGREGATES: &'static [Aggregate<PermissionSetAssignmentField>] = &[Aggregate::count("n")];
+}
+
+/// A group by a field of a parent is read into a typed member.
+#[tokio::test]
+async fn test_typed_grouped_query_groups_by_parent_field() {
+    let creds = get_credentials().await;
+    let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create REST client");
+    let query = GroupedQuery::<OwnedAssignments>::new().expect("IsOwnedByProfile is groupable");
+
+    let groups: Vec<_> = client
+        .grouped_records(query)
+        .try_collect()
+        .await
+        .expect("Groups should be read");
+    let pages: Vec<_> = client
+        .query_pages(Query::<AssignmentWithParents>::new())
+        .try_collect()
+        .await
+        .expect("Every assignment should be read");
+
+    let mut counted = HashMap::new();
+    for assignment in pages.iter().flat_map(|page| &page.records) {
+        let owned = assignment
+            .parent_of(references::PermissionSet)
+            .and_then(|set| set.is_owned_by_profile)
+            .expect("An assignment has a permission set");
+        *counted.entry(owned).or_insert(0) += 1;
+    }
+    assert!(!counted.is_empty(), "A scratch org has assignments");
+    let grouped: HashMap<_, _> = groups.iter().map(|group| (group.owned, group.n)).collect();
+    assert_eq!(grouped.len(), groups.len(), "Each group is given once");
+    assert_eq!(grouped, counted);
+}
+
+/// A license the org holds for its users.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct UserLicense {
+    status: Option<String>,
+    total_licenses: Option<i32>,
+    created_date: Option<DateTime>,
+    license_definition_key: Option<String>,
+}
+
+/// The fields of [`UserLicense`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+enum UserLicenseField {
+    Status,
+    TotalLicenses,
+    CreatedDate,
+    LicenseDefinitionKey,
+}
+
+impl Record for UserLicense {
+    const DESCRIPTOR: &'static SObjectDescriptor = &SObjectDescriptor::new(
+        "UserLicense",
+        "UserLicense",
+        "typed_reads",
+        "integration",
+        SObjectApi::Rest,
+    )
+    .with_queryable(true);
+    type Field = UserLicenseField;
+    const FIELDS: &'static [UserLicenseField] = UserLicenseField::ALL;
+}
+
+impl RecordField for UserLicenseField {
+    type Record = UserLicense;
+
+    const ALL: &'static [Self] = &[
+        Self::Status,
+        Self::TotalLicenses,
+        Self::CreatedDate,
+        Self::LicenseDefinitionKey,
+    ];
+
+    fn descriptor(self) -> &'static SObjectFieldDescriptor {
+        match self {
+            Self::Status => {
+                const {
+                    &SObjectFieldDescriptor::new(
+                        "Status",
+                        "status",
+                        FieldType::Picklist,
+                        "xsd:string",
+                    )
+                    .with_groupable(true)
+                }
+            }
+            Self::TotalLicenses => {
+                const {
+                    &SObjectFieldDescriptor::new(
+                        "TotalLicenses",
+                        "total_licenses",
+                        FieldType::Int,
+                        "xsd:int",
+                    )
+                }
+            }
+            Self::CreatedDate => {
+                const {
+                    &SObjectFieldDescriptor::new(
+                        "CreatedDate",
+                        "created_date",
+                        FieldType::DateTime,
+                        "xsd:dateTime",
+                    )
+                }
+            }
+            Self::LicenseDefinitionKey => {
+                const {
+                    &SObjectFieldDescriptor::new(
+                        "LicenseDefinitionKey",
+                        "license_definition_key",
+                        FieldType::String,
+                        "xsd:string",
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// The aggregates of the licenses of one status.
+#[derive(Debug, PartialEq, Deserialize)]
+struct LicensesOfStatus {
+    #[serde(rename = "Status")]
+    status: Option<String>,
+    total: Option<f64>,
+    earliest: Option<DateTime>,
+    latest: Option<DateTime>,
+    kinds: u64,
+    n: u64,
+}
+
+impl GroupedRecord for LicensesOfStatus {
+    type Field = UserLicenseField;
+    const GROUPS: &'static [GroupField<UserLicenseField>] =
+        &[GroupField::new(&UserLicenseField::Status)];
+    const AGGREGATES: &'static [Aggregate<UserLicenseField>] = &[
+        Aggregate::sum(&UserLicenseField::TotalLicenses, "total"),
+        Aggregate::min(&UserLicenseField::CreatedDate, "earliest"),
+        Aggregate::max(&UserLicenseField::CreatedDate, "latest"),
+        Aggregate::count_distinct(&UserLicenseField::LicenseDefinitionKey, "kinds"),
+        Aggregate::count("n"),
+    ];
+}
+
+/// The aggregates of `licenses`, all of the status `status`.
+fn aggregated(status: Option<String>, licenses: &[UserLicense]) -> LicensesOfStatus {
+    let totals = licenses
+        .iter()
+        .filter_map(|license| license.total_licenses)
+        .map(f64::from);
+    let created = licenses.iter().filter_map(|license| license.created_date);
+    let keys: HashSet<_> = licenses
+        .iter()
+        .filter_map(|license| license.license_definition_key.as_deref())
+        .collect();
+    LicensesOfStatus {
+        status,
+        total: totals.reduce(|sum, total| sum + total),
+        earliest: created.clone().min(),
+        latest: created.max(),
+        kinds: keys.len() as u64,
+        n: licenses.len() as u64,
+    }
+}
+
+/// The sum, least, greatest and distinct count of a field are read into typed members.
+#[tokio::test]
+async fn test_typed_grouped_query_reads_aggregates() {
+    let creds = get_credentials().await;
+    let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create REST client");
+    let query = GroupedQuery::<LicensesOfStatus>::new().expect("The columns suit their fields");
+
+    let groups: Vec<_> = client
+        .grouped_records(query)
+        .try_collect()
+        .await
+        .expect("Groups should be read");
+    let pages: Vec<_> = client
+        .query_pages(Query::<UserLicense>::new())
+        .try_collect()
+        .await
+        .expect("Licenses should be read");
+
+    let mut by_status: HashMap<Option<String>, Vec<UserLicense>> = HashMap::new();
+    for license in pages.into_iter().flat_map(|page| page.records) {
+        by_status
+            .entry(license.status.clone())
+            .or_default()
+            .push(license);
+    }
+    assert!(!by_status.is_empty(), "A scratch org has licenses");
+    assert_eq!(groups.len(), by_status.len(), "One group for each status");
+    for group in &groups {
+        let licenses = by_status
+            .get(&group.status)
+            .unwrap_or_else(|| panic!("No license has the status of {group:?}"));
+        assert_eq!(group, &aggregated(group.status.clone(), licenses));
+    }
 }

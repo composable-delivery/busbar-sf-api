@@ -647,7 +647,19 @@ async fn test_tooling_run_tests_sync() {
         ..Default::default()
     };
 
-    let result = client.run_tests_sync(&request).await;
+    // A deploy of another test can be the admin operation in progress.
+    let mut result = client.run_tests_sync(&request).await;
+    for _ in 0..5 {
+        let is_busy = result.as_ref().is_err_and(|e| {
+            e.to_string()
+                .contains("admin operation already in progress")
+        });
+        if !is_busy {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        result = client.run_tests_sync(&request).await;
+    }
 
     // Clean up the test class regardless of result
     let _ = client.delete("ApexClass", &class_id).await;
