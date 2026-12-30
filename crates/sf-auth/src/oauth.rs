@@ -1631,17 +1631,18 @@ mod tests {
             assert_eq!(field(&fields, "code"), Some("code-1"));
         }
 
-        fn client_over_service<S>(service: S) -> SfHttpClient
+        fn client_over_service<S, B>(service: S) -> SfHttpClient
         where
             S: tower::Service<
                     busbar_sf_client::HttpRequest,
-                    Response = busbar_sf_client::HttpResponse,
+                    Response = busbar_sf_client::HttpResponse<B>,
                 > + Clone
                 + Send
                 + Sync
                 + 'static,
             S::Error: Into<busbar_sf_client::BoxError>,
             S::Future: Send + 'static,
+            B: Into<busbar_sf_client::ResponseBody> + 'static,
         {
             SfHttpClient::with_service(service, ClientConfig::default())
         }

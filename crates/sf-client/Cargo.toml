@@ -30,6 +30,10 @@ thiserror.workspace = true
 tracing.workspace = true
 url.workspace = true
 bytes.workspace = true
+# A response body read as it arrives, and its gzip.
+async-compression.workspace = true
+tokio-util.workspace = true
+sync_wrapper.workspace = true
 zeroize.workspace = true
 urlencoding.workspace = true
 quick-xml.workspace = true
@@ -45,5 +49,5 @@ regex-lite = "0.1"
 
 [dev-dependencies]
 wiremock.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
 tracing-subscriber.workspace = true

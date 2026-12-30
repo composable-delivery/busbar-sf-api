@@ -260,17 +260,18 @@ fn origin_of(url: &str) -> Option<url::Origin> {
     origin.is_tuple().then_some(origin)
 }
 
-type ResponseFuture = Pin<Box<dyn Future<Output = Result<HttpResponse, BoxError>> + Send>>;
+type ResponseFuture<B> = Pin<Box<dyn Future<Output = Result<HttpResponse<B>, BoxError>> + Send>>;
 
-impl<S> tower::Service<HttpRequest> for Authorize<S>
+impl<S, B> tower::Service<HttpRequest> for Authorize<S>
 where
-    S: tower::Service<HttpRequest, Response = HttpResponse>,
+    S: tower::Service<HttpRequest, Response = HttpResponse<B>>,
     S::Error: Into<BoxError>,
     S::Future: Send + 'static,
+    B: Send + 'static,
 {
-    type Response = HttpResponse;
+    type Response = HttpResponse<B>;
     type Error = BoxError;
-    type Future = ResponseFuture;
+    type Future = ResponseFuture<B>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         self.inner.poll_ready(cx).map_err(Into::into)

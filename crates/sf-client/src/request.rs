@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use crate::authorize::Placement;
 use crate::error::{Error, ErrorKind, Result};
+use crate::retry::RetryCondition;
 use crate::transport::HttpRequest;
 
 /// HTTP request method.
@@ -41,6 +42,8 @@ pub struct RequestBuilder {
     pub(crate) query_params: Vec<(String, String)>,
     pub(crate) body: Option<RequestBody>,
     pub(crate) placement: Option<Placement>,
+    /// The faults after which the request is sent again.
+    pub(crate) retry: RetryCondition,
     /// ETag for If-Match header (optimistic concurrency).
     pub(crate) if_match: Option<String>,
     /// ETag for If-None-Match header (conditional GET).
@@ -90,6 +93,7 @@ impl RequestBuilder {
             query_params: Vec::new(),
             body: None,
             placement: None,
+            retry: RetryCondition::default(),
             if_match: None,
             if_none_match: None,
             if_modified_since: None,
@@ -103,6 +107,31 @@ impl RequestBuilder {
     /// [`Authorize`](crate::Authorize) applies it before the request is sent.
     pub fn credential(mut self, placement: Placement) -> Self {
         self.placement = Some(placement);
+        self
+    }
+
+    /// Set the faults after which the request is sent again.
+    ///
+    /// Without it a request of any method is sent again after
+    /// [`RetryCondition::AnyFault`]. Give [`RetryCondition::RateLimited`] to a request that
+    /// makes something in the org each time it is carried out.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use busbar_sf_client::{RetryCondition, SalesforceClient};
+    ///
+    /// # async fn example(client: SalesforceClient) -> busbar_sf_client::Result<()> {
+    /// let creation = client
+    ///     .post(&client.rest_url("sobjects/Account"))
+    ///     .json(&serde_json::json!({"Name": "Example"}))?
+    ///     .retry(RetryCondition::RateLimited);
+    /// let created = client.execute(creation).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn retry(mut self, condition: RetryCondition) -> Self {
+        self.retry = condition;
         self
     }
 

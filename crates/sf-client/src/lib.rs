@@ -67,6 +67,7 @@ mod config;
 mod error;
 mod request;
 mod response;
+mod response_body;
 mod retry;
 mod salesforce_client;
 pub mod security;
@@ -80,9 +81,12 @@ pub use config::{ClientConfig, ClientConfigBuilder, CompressionConfig};
 pub use error::{Error, ErrorKind, Result};
 pub use request::{RequestBuilder, RequestMethod};
 pub use response::{ApiUsage, Response, ResponseExt};
-pub use retry::{BackoffStrategy, RetryConfig, RetryPolicy};
+pub use response_body::ResponseBody;
+pub use retry::{BackoffStrategy, RetryCondition, RetryConfig, RetryPolicy};
 pub use salesforce_client::{QueryResult, SalesforceClient};
-pub use transport::{BodyLimitExceeded, BoxError, HttpRequest, HttpResponse, HttpService};
+pub use transport::{
+    BodyLimitExceeded, BoxError, HttpRequest, HttpResponse, HttpService, StreamedBody,
+};
 
 // The listed values of an `ApiErrorCode`.
 pub use busbar_sf_types::metadata::metadata_api::StatusCode;

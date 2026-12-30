@@ -15,12 +15,16 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 busbar-sf-client.workspace = true
 busbar-sf-auth.workspace = true
-busbar-sf-rest = { workspace = true, optional = true }
+# The typed queries a query job reads, and the text query builder.
+busbar-sf-rest.workspace = true
+# The record traits, record ID and descriptors need no feature. A user enables the objects it reads.
+busbar-sf-types.workspace = true
 tokio.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 csv.workspace = true
+csv-core.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 bytes.workspace = true
@@ -28,10 +32,17 @@ urlencoding.workspace = true
 
 [features]
 default = ["query-builder", "reqwest"]
-reqwest = ["busbar-sf-client/reqwest", "busbar-sf-auth/reqwest", "busbar-sf-rest?/reqwest"]
-query-builder = ["busbar-sf-rest"]
+reqwest = ["busbar-sf-client/reqwest", "busbar-sf-auth/reqwest", "busbar-sf-rest/reqwest"]
+query-builder = []
 dependencies = ["busbar-sf-client/dependencies"]
 
 [dev-dependencies]
+# The objects the tests and doc examples read.
+busbar-sf-types = { workspace = true, features = ["sobject-package-install-request", "sobject-permission-set-assignment", "sobject-user"] }
 wiremock.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+tower.workspace = true
+http.workspace = true
+url.workspace = true
+# Compresses the results a test answers with.
+flate2.workspace = true

@@ -2,6 +2,87 @@
 
 use rand::RngExt;
 use std::time::Duration;
+use tracing::warn;
+
+use crate::error::{Error, ErrorKind, Result};
+
+/// The faults after which a request is sent again, up to the attempts of the client's
+/// [`RetryConfig`].
+///
+/// [`RequestBuilder::retry`](crate::RequestBuilder::retry) sets it on one request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum RetryCondition {
+    /// Every fault [`Error::is_retryable`](crate::Error::is_retryable) is true for: HTTP 429,
+    /// 500, 502, 503 and 504, a timeout and a failed connection. The org may have carried out a
+    /// request that ended in one of these other than 429, so the request is one that may be
+    /// carried out twice.
+    #[default]
+    AnyFault,
+    /// HTTP 429 alone, which the org answers before it acts. After any other fault it is not
+    /// known whether the org carried out the request, and the caller gets the error.
+    RateLimited,
+}
+
+impl RetryCondition {
+    /// Returns whether a request that ended with `error` is sent again.
+    fn holds_for(self, error: &Error) -> bool {
+        match self {
+            Self::AnyFault => error.is_retryable(),
+            Self::RateLimited => error.is_rate_limited(),
+        }
+    }
+}
+
+/// The attempts of one request: the faults it is sent again after, and the attempts left.
+#[derive(Debug)]
+pub(crate) struct Attempts {
+    /// The faults the request is sent again after.
+    condition: RetryCondition,
+    /// The attempts left and their delays; `None` for a client that sends no request again.
+    policy: Option<RetryPolicy>,
+}
+
+impl Attempts {
+    /// Returns the attempts `config` allows a request that is sent again after `condition`.
+    pub(crate) fn new(condition: RetryCondition, config: Option<&RetryConfig>) -> Self {
+        Self {
+            condition,
+            policy: config.cloned().map(RetryPolicy::new),
+        }
+    }
+
+    /// Waits until the next attempt, after one that ended with `error`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `error` when the request is not sent again after it, and
+    /// [`ErrorKind::RetriesExhausted`] when no attempt is left.
+    pub(crate) async fn next_after(&mut self, error: Error) -> Result<()> {
+        let Some(policy) = self
+            .policy
+            .as_mut()
+            .filter(|_| self.condition.holds_for(&error))
+        else {
+            return Err(error);
+        };
+        let Some(delay) = policy.next_delay(error.retry_after()) else {
+            let attempts = policy.attempt();
+            return Err(Error::with_source(
+                ErrorKind::RetriesExhausted { attempts },
+                error,
+            ));
+        };
+        warn!(
+            attempt = policy.attempt(),
+            delay_ms = delay.as_millis(),
+            %error,
+            "Request failed, retrying"
+        );
+        tokio::time::sleep(delay).await;
+        Ok(())
+    }
+}
 
 /// Configuration for retry behavior.
 #[derive(Debug, Clone)]

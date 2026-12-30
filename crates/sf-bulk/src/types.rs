@@ -1,5 +1,7 @@
 //! Types for Bulk API 2.0.
 
+use busbar_sf_rest::{Query, SelectedRecord};
+use busbar_sf_types::sobjects::ListedValue;
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Deserialize API version that can be either a float (59.0) or string ("59.0").
@@ -23,7 +25,11 @@ where
 }
 
 /// Bulk API 2.0 job states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// A [`QueryJobStatus`](crate::QueryJobStatus) holds it in a
+/// [`Picklist`](busbar_sf_types::sobjects::Picklist), which keeps the text of a state that is
+/// not one of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum JobState {
     /// Job is open and accepting data
     Open,
@@ -51,6 +57,28 @@ impl JobState {
     /// Check if job completed successfully.
     pub fn is_success(&self) -> bool {
         matches!(self, JobState::JobComplete)
+    }
+}
+
+impl ListedValue for JobState {
+    const LISTED: &'static [Self] = &[
+        Self::Open,
+        Self::UploadComplete,
+        Self::InProgress,
+        Self::Aborted,
+        Self::JobComplete,
+        Self::Failed,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::UploadComplete => "UploadComplete",
+            Self::InProgress => "InProgress",
+            Self::Aborted => "Aborted",
+            Self::JobComplete => "JobComplete",
+            Self::Failed => "Failed",
+        }
     }
 }
 
@@ -268,6 +296,21 @@ impl CreateQueryJobRequest {
         Self {
             query: soql.into(),
             operation: BulkOperation::Query,
+            column_delimiter: ColumnDelimiter::default(),
+            line_ending: LineEnding::default(),
+        }
+    }
+
+    /// Returns the request of the job of `query`, whose operation is `queryAll` when the query
+    /// reads deleted records too.
+    pub(crate) fn of_query<R: SelectedRecord, N>(query: &Query<R, N>) -> Self {
+        Self {
+            query: query.soql(),
+            operation: if query.includes_deleted() {
+                BulkOperation::QueryAll
+            } else {
+                BulkOperation::Query
+            },
             column_delimiter: ColumnDelimiter::default(),
             line_ending: LineEnding::default(),
         }

@@ -12,7 +12,7 @@ use serde::de::{
 use serde::Deserialize;
 
 use super::selected_record::sealed::{Parents, Selected};
-use super::SelectedRecord;
+use super::{SelectedField, SelectedRecord};
 use sealed::{Outermost, ParentOf, Within};
 
 /// A record `R` and the parent its reference `Ref` points to, read as `P`.
@@ -205,14 +205,17 @@ where
         rest: R::PARENTS,
     });
 
-    fn paths() -> Vec<String> {
-        let mut paths = R::paths();
-        paths.extend(
-            <P as Selected>::paths()
+    fn fields() -> Vec<SelectedField> {
+        let mut fields = R::fields();
+        fields.extend(
+            <P as Selected>::fields()
                 .into_iter()
-                .map(|field| format!("{}.{field}", Ref::RELATIONSHIP_NAME)),
+                .map(|field| SelectedField {
+                    relationship_name: Some(Ref::RELATIONSHIP_NAME),
+                    ..field
+                }),
         );
-        paths
+        fields
     }
 }
 

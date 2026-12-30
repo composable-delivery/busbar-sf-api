@@ -2,7 +2,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use busbar_sf_client::{BoxError, ClientConfig, HttpRequest, HttpService, SfHttpClient};
+use busbar_sf_client::{
+    BoxError, ClientConfig, HttpRequest, HttpResponse, HttpService, ResponseBody, SfHttpClient,
+};
+use tower::ServiceExt;
 
 /// The requests a [`recording`] service has received.
 pub(crate) type Seen = Arc<Mutex<Vec<HttpRequest>>>;
@@ -23,7 +26,22 @@ pub(crate) fn recording(status: u16, body: &'static str) -> (HttpService, Seen) 
             )
         }
     });
-    (HttpService::new(service), seen)
+    (boxed(service), seen)
+}
+
+/// `service`, whose bodies are whole, as an [`HttpService`].
+fn boxed<S>(service: S) -> HttpService
+where
+    S: tower::Service<HttpRequest, Response = HttpResponse, Error = BoxError>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+    S::Future: Send + 'static,
+{
+    HttpService::new(
+        service.map_response(|response: HttpResponse| response.map(ResponseBody::from)),
+    )
 }
 
 /// A client that sends through `service`.
@@ -59,5 +77,5 @@ pub(crate) fn sequence(replies: Vec<(u16, &'static str)>) -> (HttpService, Seen)
             )
         }
     });
-    (HttpService::new(service), seen)
+    (boxed(service), seen)
 }

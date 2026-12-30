@@ -129,8 +129,8 @@ pub use query_builder::QueryBuilder;
 // Typed queries of records
 pub use records::{
     BuildQueryError, Condition, FiniteNumber, Literal, NoSemiJoin, OneSemiJoin, Order,
-    OrderedValue, Page, Pages, Query, QueryCondition, QueryField, RecordWithParent, SelectedRecord,
-    SemiJoin, SemiJoinCount, Subquery, TwoSemiJoins,
+    OrderedValue, Page, Pages, Query, QueryCondition, QueryField, RecordWithParent, SelectedField,
+    SelectedRecord, SemiJoin, SemiJoinCount, Subquery, TwoSemiJoins,
 };
 
 // The traits a record type implements, and those of its fields and references

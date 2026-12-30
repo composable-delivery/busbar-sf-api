@@ -11,6 +11,11 @@ pub struct ClientConfig {
     /// Compression configuration.
     pub compression: CompressionConfig,
     /// Request timeout.
+    ///
+    /// For a response whose body is read as it arrives, with
+    /// [`SfHttpClient::execute_streamed`](crate::SfHttpClient::execute_streamed), it is the
+    /// longest time until the status and the headers, and
+    /// [`body_idle_timeout`](Self::body_idle_timeout) limits the body.
     pub timeout: Duration,
     /// Connection timeout.
     pub connect_timeout: Duration,
@@ -29,7 +34,22 @@ pub struct ClientConfig {
     /// refused with [`ErrorKind::ResponseTooLarge`](crate::ErrorKind::ResponseTooLarge),
     /// which is not retried. The default is
     /// [`DEFAULT_MAX_RESPONSE_BYTES`](Self::DEFAULT_MAX_RESPONSE_BYTES).
+    ///
+    /// It is no limit on a body read as it arrives, with
+    /// [`SfHttpClient::execute_streamed`](crate::SfHttpClient::execute_streamed).
     pub max_response_bytes: usize,
+    /// The longest time a response body read as it arrives may send nothing.
+    ///
+    /// It holds for every body a transport service makes with
+    /// [`ResponseBody::from_stream`](crate::ResponseBody::from_stream), also when the client
+    /// collects that body into a whole one. A service that returns a whole body limits the time
+    /// it takes itself.
+    ///
+    /// Each chunk of the body starts it again, so it limits a body that has stalled and never a
+    /// long one. A body silent for longer ends with
+    /// [`ErrorKind::BodyIdle`](crate::ErrorKind::BodyIdle). The default is
+    /// [`DEFAULT_BODY_IDLE_TIMEOUT`](Self::DEFAULT_BODY_IDLE_TIMEOUT).
+    pub body_idle_timeout: Duration,
 }
 
 impl Default for ClientConfig {
@@ -44,6 +64,7 @@ impl Default for ClientConfig {
             user_agent: crate::USER_AGENT.to_string(),
             enable_tracing: true,
             max_response_bytes: Self::DEFAULT_MAX_RESPONSE_BYTES,
+            body_idle_timeout: Self::DEFAULT_BODY_IDLE_TIMEOUT,
         }
     }
 }
@@ -51,15 +72,19 @@ impl Default for ClientConfig {
 impl ClientConfig {
     /// The default [`max_response_bytes`](Self::max_response_bytes): 256 MiB.
     ///
-    /// Every response is buffered whole, so this is the memory one response
-    /// may take. It holds a Metadata API `retrieve` result, whose zip file
-    /// arrives base64-encoded, and therefore about a third larger than the
-    /// zip, inside a SOAP envelope, and a page of REST, Tooling or Bulk API
-    /// results. A Bulk API 2.0 results page grows with the `maxRecords` the
+    /// Every response is buffered whole, except one asked for with
+    /// [`SfHttpClient::execute_streamed`](crate::SfHttpClient::execute_streamed),
+    /// so this is the memory one response may take. It holds a Metadata API
+    /// `retrieve` result, whose zip file arrives base64-encoded, and
+    /// therefore about a third larger than the zip, inside a SOAP envelope,
+    /// and a page of REST, Tooling or Bulk API results. A Bulk API 2.0 results page grows with the `maxRecords` the
     /// caller requests, and a file or attachment body grows with the file: a
     /// caller that reads larger bodies raises the limit with
     /// [`ClientConfigBuilder::with_max_response_bytes`].
     pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
+
+    /// The default [`body_idle_timeout`](Self::body_idle_timeout): one minute.
+    pub const DEFAULT_BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
     /// Create a new client config builder.
     pub fn builder() -> ClientConfigBuilder {
@@ -139,6 +164,14 @@ impl ClientConfigBuilder {
     /// See [`ClientConfig::max_response_bytes`].
     pub fn with_max_response_bytes(mut self, limit: usize) -> Self {
         self.config.max_response_bytes = limit;
+        self
+    }
+
+    /// Set the longest time a response body read as it arrives may send nothing.
+    ///
+    /// See [`ClientConfig::body_idle_timeout`].
+    pub fn with_body_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.config.body_idle_timeout = timeout;
         self
     }
 

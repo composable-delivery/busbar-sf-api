@@ -6,6 +6,7 @@
 //!
 //! - **Ingest Jobs** - Insert, Update, Upsert, Delete, Hard Delete
 //! - **Query Jobs** - Query and QueryAll for large datasets with automatic SOQL injection prevention
+//! - **Typed Records** - The records of a typed `Query`, read as they arrive by one query job
 //! - **Job Management** - Create, monitor, abort, and delete jobs
 //! - **CSV Support** - Native CSV data handling
 //! - **Automatic Pagination** - Handle large result sets automatically
@@ -61,13 +62,32 @@
 //! }
 //! ```
 
+/// The examples of the README, which the documentation tests compile.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 mod client;
+mod columns;
+mod csv_rows;
 mod error;
+mod job_read;
+mod job_records;
+mod job_wait;
+mod query_job;
+mod results_page;
 mod types;
 
 pub use client::BulkApiClient;
 pub use error::{Error, ErrorKind, Result};
+pub use job_records::JobRecords;
+pub use query_job::{NotJobIdError, QueryJobId, QueryJobStatus};
 pub use types::*;
+
+// The typed queries `BulkApiClient::query_records` reads, and the types of its errors.
+pub use busbar_sf_client::{ApiError, ApiErrorCode, ApiErrors, ApiUsage};
+pub use busbar_sf_rest::{Query, QueryField, RecordWithParent, SelectedField, SelectedRecord};
+pub use busbar_sf_types::sobjects::Picklist;
 
 // Re-export QueryBuilder when the feature is enabled for convenient access
 #[cfg(feature = "query-builder")]

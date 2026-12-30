@@ -288,7 +288,8 @@ impl<R: SelectedRecord, N> Query<R, N> {
     /// Asks for pages of `records` records.
     ///
     /// It is sent as the `Sforce-Query-Options` header. The org decides the size of each page,
-    /// and may give another.
+    /// and may give another. For a query job of `busbar-sf-bulk` it is the most records of one
+    /// page of the results (`maxRecords`).
     pub fn page_size(mut self, records: u32) -> Self {
         self.page_size = Some(PageSize(records));
         self
@@ -319,16 +320,34 @@ impl<R: SelectedRecord, N> Query<R, N> {
         self
     }
 
-    /// Returns the page size asked for.
-    pub(super) fn asked_page_size(&self) -> Option<PageSize> {
-        self.page_size
+    /// Returns each selected field as SOQL writes it, in the order selected.
+    fn paths() -> Vec<String> {
+        R::fields().iter().map(ToString::to_string).collect()
+    }
+
+    /// Returns the records of a page, as [`page_size`](Self::page_size) asks for them, or `None`
+    /// when the query leaves the size to the org.
+    #[must_use]
+    pub fn asked_page_size(&self) -> Option<u32> {
+        self.page_size.map(|PageSize(records)| records)
+    }
+
+    /// Returns whether the query reads deleted and archived records too, as
+    /// [`including_deleted`](Self::including_deleted) asks.
+    #[must_use]
+    pub fn includes_deleted(&self) -> bool {
+        self.deleted == Deleted::Included
     }
 
     /// Returns the query as SOQL.
-    fn soql(&self) -> String {
+    ///
+    /// It is the text the org receives. The [`page_size`](Self::page_size) and
+    /// [`including_deleted`](Self::including_deleted) are not part of it.
+    #[must_use]
+    pub fn soql(&self) -> String {
         let mut soql = format!(
             "SELECT {} FROM {}{}",
-            R::paths().join(", "),
+            Self::paths().join(", "),
             R::OBJECT.api_name,
             Where(&self.conjuncts)
         );
@@ -382,7 +401,7 @@ impl<R: SelectedRecord, N> fmt::Debug for Query<R, N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Query")
             .field("object", &R::OBJECT.api_name)
-            .field("fields", &R::paths())
+            .field("fields", &Self::paths())
             .field("conjuncts", &self.conjuncts)
             .field("orders", &self.orders)
             .field("limit", &self.limit)

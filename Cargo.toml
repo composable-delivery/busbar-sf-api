@@ -123,6 +123,16 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_urlencoded = "0.7"
 csv = "1.4"
+# The parser of `csv`, for a body that is read as it arrives.
+csv-core = "0.1.13"
+
+# Compression
+flate2 = "1.2"
+async-compression = { version = "0.4", features = ["gzip", "tokio"] }
+
+# Bodies read as they arrive
+tokio-util = { version = "0.7", features = ["io"] }
+sync_wrapper = { version = "1.0", features = ["futures"] }
 
 # XML (for SOAP/Metadata API)
 quick-xml = "0.43.0"

@@ -85,7 +85,7 @@ pub struct Pages<R> {
 impl<R: SelectedRecord + Send + 'static> Pages<R> {
     /// Returns the pages of `query`, each requested with `client`.
     pub(crate) fn new<N: SemiJoinCount>(client: SalesforceRestClient, query: Query<R, N>) -> Self {
-        let page_size = query.asked_page_size();
+        let page_size = query.asked_page_size().map(PageSize);
         let pages = stream::try_unfold(Step::First(query), move |step| {
             let client = client.clone();
             async move {

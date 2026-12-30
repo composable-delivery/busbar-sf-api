@@ -143,6 +143,15 @@ pub enum ErrorKind {
         limit: usize,
     },
 
+    /// A response body read as it arrives sent nothing for
+    /// [`ClientConfig::body_idle_timeout`](crate::ClientConfig::body_idle_timeout), so its read
+    /// stopped. Retryable: another request for the same body may be answered in full.
+    #[error("The response body sent nothing for {after:?}")]
+    BodyIdle {
+        /// The time the body was silent.
+        after: Duration,
+    },
+
     /// JSON serialization/deserialization error.
     #[error("JSON error: {0}")]
     Json(String),
@@ -184,6 +193,7 @@ impl ErrorKind {
         match self {
             ErrorKind::RateLimited { .. } => true,
             ErrorKind::Timeout => true,
+            ErrorKind::BodyIdle { .. } => true,
             ErrorKind::Connection(_) => true,
             ErrorKind::Http { status, .. } => is_retryable_status(*status),
             _ => false,

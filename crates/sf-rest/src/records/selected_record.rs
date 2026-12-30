@@ -4,6 +4,7 @@ use busbar_sf_types::sobjects::{Record, RecordField, SObjectApi, SObjectDescript
 use serde::de::DeserializeOwned;
 
 use super::constant_text::is_same_text;
+use super::SelectedField;
 
 /// A type a [`Query`](super::Query) reads its records as: any [`Record`], or a
 /// [`RecordWithParent`](super::RecordWithParent) around one.
@@ -15,6 +16,13 @@ use super::constant_text::is_same_text;
 pub trait SelectedRecord: DeserializeOwned + sealed::Selected {
     /// The enum of every field of the object whose records are read.
     type Field: RecordField;
+
+    /// Returns the fields a query selects for this type, in the order it selects them: those of
+    /// the record, then those of each parent.
+    #[must_use]
+    fn selected_fields() -> Vec<SelectedField> {
+        Self::fields()
+    }
 }
 
 impl<R: Record> SelectedRecord for R {
@@ -24,7 +32,7 @@ impl<R: Record> SelectedRecord for R {
 pub(super) mod sealed {
     use busbar_sf_types::sobjects::SObjectDescriptor;
 
-    use super::is_same_text;
+    use super::{is_same_text, SelectedField};
 
     /// The relationship names of the parents of a selection, as a list a constant can hold.
     #[derive(Debug)]
@@ -47,8 +55,8 @@ pub(super) mod sealed {
         /// The parents; `None` for a record with none.
         const PARENTS: Option<&'static Parents>;
 
-        /// Returns each field as a SOQL path from the object, in the order selected.
-        fn paths() -> Vec<String>;
+        /// Returns the fields of the record, then those of each parent, in the order selected.
+        fn fields() -> Vec<SelectedField>;
     }
 
     impl Parents {
@@ -83,10 +91,13 @@ impl<R: Record> sealed::Selected for R {
     };
     const PARENTS: Option<&'static sealed::Parents> = None;
 
-    fn paths() -> Vec<String> {
+    fn fields() -> Vec<SelectedField> {
         R::FIELDS
             .iter()
-            .map(|field| field.api_name().to_owned())
+            .map(|field| SelectedField {
+                relationship_name: None,
+                descriptor: field.descriptor(),
+            })
             .collect()
     }
 }

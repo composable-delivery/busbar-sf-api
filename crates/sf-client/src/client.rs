@@ -1,16 +1,21 @@
 //! Core HTTP client with retry, compression, and Salesforce-specific handling.
 
-use std::time::Duration;
+use http::header::{HeaderValue, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH};
 use tower::ServiceExt;
-use tracing::{debug, info, instrument, warn};
+use tracing::{debug, info, instrument};
 
-use crate::api_errors::ApiErrors;
 use crate::config::ClientConfig;
 use crate::error::{Error, ErrorKind, Result};
 use crate::request::{RequestBuilder, RequestMethod};
 use crate::response::{Response, ResponseExt};
-use crate::retry::RetryPolicy;
-use crate::transport::{transport_error, BoxError, HttpRequest, HttpResponse, HttpService};
+use crate::response_body::ResponseBody;
+use crate::retry::Attempts;
+use crate::transport::{
+    transport_error, BoxError, HttpRequest, HttpResponse, HttpService, StreamedBody,
+};
+
+/// The content coding a body read as it arrives is asked for in.
+const GZIP: &str = "gzip";
 
 /// HTTP client for Salesforce APIs with built-in retry, compression, and error handling.
 ///
@@ -68,14 +73,25 @@ impl SfHttpClient {
     /// returns a boxed [`BodyLimitExceeded`](crate::BodyLimitExceeded), which
     /// the client returns as the same `ResponseTooLarge`.
     /// [`ReqwestService`](crate::ReqwestService) does this.
-    pub fn with_service<S>(service: S, config: ClientConfig) -> Self
+    ///
+    /// The body `B` of the service's response is whole
+    /// ([`Bytes`](bytes::Bytes)) or a [`ResponseBody`], which may also be
+    /// read as it arrives. A service whose bodies are whole answers every
+    /// request, and holds in memory the body of one sent with
+    /// [`execute_streamed`](Self::execute_streamed); one that follows the mark
+    /// [`StreamedBody`](crate::StreamedBody) does not.
+    pub fn with_service<S, B>(service: S, config: ClientConfig) -> Self
     where
-        S: tower::Service<HttpRequest, Response = HttpResponse> + Clone + Send + Sync + 'static,
+        S: tower::Service<HttpRequest, Response = HttpResponse<B>> + Clone + Send + Sync + 'static,
         S::Error: Into<BoxError>,
         S::Future: Send + 'static,
+        B: Into<ResponseBody> + 'static,
     {
+        let service = service
+            .map_response(|response: HttpResponse<B>| response.map(Into::into))
+            .map_err(Into::into);
         Self {
-            service: HttpService::new(service.map_err(Into::into)),
+            service: HttpService::new(service),
             config,
         }
     }
@@ -116,51 +132,121 @@ impl SfHttpClient {
     }
 
     /// Execute a request with automatic retry handling.
+    ///
+    /// The faults after which the request is sent again are those of its
+    /// [`RetryCondition`](crate::RetryCondition).
     #[instrument(skip(self, request), fields(method = ?request.method, url = %request.url))]
     pub async fn execute(&self, request: RequestBuilder) -> Result<Response> {
-        let mut retry_policy = self
-            .config
-            .retry
-            .as_ref()
-            .map(|c| RetryPolicy::new(c.clone()));
-
+        let mut attempts = self.attempts(&request);
         loop {
-            let result = self.execute_once(&request).await;
-
-            match result {
-                Ok(response) => {
-                    // Check for Salesforce API errors
-                    return response.check_salesforce_error().await;
-                }
-                Err(err) if err.is_retryable() => {
-                    if let Some(ref mut policy) = retry_policy {
-                        if let Some(delay) = policy.next_delay(err.retry_after()) {
-                            warn!(
-                                attempt = policy.attempt(),
-                                delay_ms = delay.as_millis(),
-                                error = %err,
-                                "Request failed, retrying"
-                            );
-                            tokio::time::sleep(delay).await;
-                            continue;
-                        }
-
-                        // Exhausted retries
-                        let kind = ErrorKind::RetriesExhausted {
-                            attempts: policy.attempt(),
-                        };
-                        return Err(Error::with_source(kind, err));
-                    }
-
-                    // No retry policy configured
-                    return Err(err);
-                }
-                Err(err) => {
-                    // Non-retryable error
-                    return Err(err);
-                }
+            match self.execute_once(&request).await {
+                Ok(response) => return response.check_salesforce_error().await,
+                Err(error) => attempts.next_after(error).await?,
             }
         }
+    }
+
+    /// Returns the attempts of `request`.
+    fn attempts(&self, request: &RequestBuilder) -> Attempts {
+        Attempts::new(request.retry, self.config.retry.as_ref())
+    }
+
+    /// Execute a request and return the response with its body still to arrive.
+    ///
+    /// The request is marked [`StreamedBody`](crate::StreamedBody) and is sent again as
+    /// [`execute`](Self::execute) does, until the org answers with a success. A body that has
+    /// begun is not asked for again: its fault is an item of the [`ResponseBody`].
+    ///
+    /// The body has no limit on its length: [`ClientConfig::max_response_bytes`] is a limit on
+    /// what the client holds, and it holds none of this body. One that sends nothing for
+    /// [`ClientConfig::body_idle_timeout`] ends with [`ErrorKind::BodyIdle`], and an answer whose
+    /// status and headers take longer than [`ClientConfig::timeout`] is [`ErrorKind::Timeout`].
+    ///
+    /// Unless [`CompressionConfig::accept_compressed`](crate::CompressionConfig::accept_compressed)
+    /// is false, the request asks for gzip, and a response that still states
+    /// `Content-Encoding: gzip` when the service returns it is decoded as it is read.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request cannot be built or sent, and the error
+    /// [`execute`](Self::execute) returns for an answer that is not a success, whose body is
+    /// read whole.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use busbar_sf_client::SfHttpClient;
+    /// use futures::TryStreamExt;
+    ///
+    /// # async fn example(client: SfHttpClient, address: &str) -> busbar_sf_client::Result<()> {
+    /// let response = client.execute_streamed(client.get(address)).await?;
+    /// let mut body = response.into_body();
+    /// let mut length = 0;
+    /// while let Some(chunk) = body.try_next().await? {
+    ///     length += chunk.len();
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn execute_streamed(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<Response<ResponseBody>> {
+        let mut attempts = self.attempts(&request);
+        loop {
+            match self.execute_streamed_once(&request).await {
+                Ok(response) => return Ok(response),
+                Err(error) => attempts.next_after(error).await?,
+            }
+        }
+    }
+
+    /// Execute a single request for a body still to arrive, without retry logic.
+    ///
+    /// The body of an answer that is not a success is read whole, for its errors.
+    async fn execute_streamed_once(
+        &self,
+        request: &RequestBuilder,
+    ) -> Result<Response<ResponseBody>> {
+        let mut http_request = request.to_http()?;
+        http_request.extensions_mut().insert(StreamedBody);
+        if self.config.compression.accept_compressed {
+            http_request
+                .headers_mut()
+                .entry(ACCEPT_ENCODING)
+                .or_insert(HeaderValue::from_static(GZIP));
+        }
+
+        let sent = self.send_http(request, http_request);
+        let response = tokio::time::timeout(self.config.timeout, sent)
+            .await
+            .map_err(|elapsed| Error::with_source(ErrorKind::Timeout, elapsed))??;
+
+        let (mut parts, body) = response.into_parts();
+        let mut body = body.idle_after(self.config.body_idle_timeout);
+        let is_gzip = parts
+            .headers
+            .get(CONTENT_ENCODING)
+            .is_some_and(|coding| coding.as_bytes().eq_ignore_ascii_case(GZIP.as_bytes()));
+        if is_gzip {
+            parts.headers.remove(CONTENT_ENCODING);
+            parts.headers.remove(CONTENT_LENGTH);
+            body = body.decoded_from_gzip();
+        }
+        if parts.status.is_success() {
+            return Ok(Response::from_http(HttpResponse::from_parts(parts, body)));
+        }
+
+        let body = body.into_bytes(self.config.max_response_bytes).await?;
+        let refusal = Response::from_http(HttpResponse::from_parts(parts, body));
+        let answer = refusal
+            .check_retryable_status()
+            .await?
+            .check_salesforce_error()
+            .await?;
+        Ok(Response::from_http(
+            answer.into_inner().map(ResponseBody::from),
+        ))
     }
 
     /// Send a request exactly once and return the response whatever its HTTP
@@ -171,49 +257,40 @@ impl SfHttpClient {
     ///
     /// # Errors
     ///
-    /// Returns an error when the request cannot be built or sent, and
+    /// Returns an error when the request cannot be built or sent,
     /// [`ErrorKind::ResponseTooLarge`] when the response body is longer than
-    /// [`ClientConfig::max_response_bytes`].
+    /// [`ClientConfig::max_response_bytes`], and [`ErrorKind::BodyIdle`] when a
+    /// body the service gives as it arrives sends nothing for
+    /// [`ClientConfig::body_idle_timeout`].
     pub async fn send_once(&self, request: RequestBuilder) -> Result<Response> {
         self.transport(&request).await
     }
 
     /// Execute a single request without retry logic.
     async fn execute_once(&self, request: &RequestBuilder) -> Result<Response> {
-        let response = self.transport(request).await?;
-        let status = response.status();
-
-        // Check for rate limiting
-        if status == 429 {
-            let retry_after = response
-                .header("retry-after")
-                .and_then(|v| v.parse::<u64>().ok())
-                .map(Duration::from_secs);
-
-            let api_errors = ApiErrors::from_body(status, &response.text().await?);
-            return Err(Error::answered(
-                ErrorKind::RateLimited { retry_after },
-                api_errors,
-            ));
-        }
-
-        // Check for retryable server errors (500, 502, 503, 504)
-        if matches!(status, 500 | 502 | 503 | 504) {
-            let api_errors = ApiErrors::from_body(status, &response.text().await?);
-            let kind = ErrorKind::Http {
-                status,
-                message: format!("Server error: {}", status),
-            };
-            return Err(Error::answered(kind, api_errors));
-        }
-
-        Ok(response)
+        self.transport(request)
+            .await?
+            .check_retryable_status()
+            .await
     }
 
     /// Build the HTTP request, send it through the service and wrap the reply.
     async fn transport(&self, request: &RequestBuilder) -> Result<Response> {
-        let http_request = request.to_http()?;
+        let response = self.send_http(request, request.to_http()?).await?;
+        let (parts, body) = response.into_parts();
+        let body = body
+            .idle_after(self.config.body_idle_timeout)
+            .into_bytes(self.config.max_response_bytes)
+            .await?;
+        Ok(Response::from_http(HttpResponse::from_parts(parts, body)))
+    }
 
+    /// Send `http_request`, built from `request`, through the service.
+    async fn send_http(
+        &self,
+        request: &RequestBuilder,
+        http_request: HttpRequest,
+    ) -> Result<HttpResponse<ResponseBody>> {
         if self.config.enable_tracing {
             debug!(
                 method = ?request.method,
@@ -228,17 +305,15 @@ impl SfHttpClient {
             .oneshot(http_request)
             .await
             .map_err(transport_error)?;
-        let limit = self.config.max_response_bytes;
-        if response.body().len() > limit {
-            return Err(Error::new(ErrorKind::ResponseTooLarge { limit }));
-        }
-        let response = Response::from_http(response);
 
         if self.config.enable_tracing {
-            let status = response.status();
-            let content_length = response.header("content-length");
+            let status = response.status().as_u16();
+            let content_length = response
+                .headers()
+                .get(CONTENT_LENGTH)
+                .and_then(|length| length.to_str().ok());
 
-            if response.is_success() {
+            if response.status().is_success() {
                 debug!(status, content_length, "Response received");
             } else {
                 info!(status, content_length, "Non-success response");
@@ -266,6 +341,8 @@ impl SfHttpClient {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[tokio::test]
@@ -475,6 +552,8 @@ mod tests {
 
 #[cfg(all(test, feature = "reqwest"))]
 mod reqwest_tests {
+    use std::time::Duration;
+
     use super::*;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};

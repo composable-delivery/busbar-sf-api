@@ -295,6 +295,27 @@ pub mod url {
     }
 }
 
+/// Redaction of the messages an org answers with.
+pub mod message {
+    /// Returns `message` with access tokens and session IDs redacted, and cut after 500 bytes.
+    ///
+    /// Use it on a message of an org that goes into an error or a log. The messages of an
+    /// [`ApiErrors`](crate::ApiErrors) are redacted already.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use busbar_sf_client::security::message;
+    ///
+    /// let text = message::redact("Invalid session: sid=abc123def456ghi789jkl012");
+    /// assert_eq!(text, "Invalid session: sid=[REDACTED]");
+    /// ```
+    #[must_use]
+    pub fn redact(message: &str) -> String {
+        crate::response::sanitize_error_message(message)
+    }
+}
+
 /// XML escaping utilities for SOAP/Metadata API.
 pub mod xml {
     /// Escape a string for safe inclusion in XML content.

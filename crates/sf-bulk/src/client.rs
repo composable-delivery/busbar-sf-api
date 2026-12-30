@@ -3,6 +3,7 @@
 //! Provides a high-level interface to Salesforce Bulk API 2.0 for
 //! efficient large-scale data operations.
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 use tokio::time::sleep;
 use tracing::instrument;
@@ -10,8 +11,13 @@ use tracing::instrument;
 #[cfg(feature = "reqwest")]
 use busbar_sf_client::ClientConfig;
 use busbar_sf_client::SalesforceClient;
+use busbar_sf_rest::{Query, SelectedRecord, SemiJoinCount};
+use busbar_sf_types::sobjects::{Record, RecordField, SObjectApi};
 
 use crate::error::{Error, ErrorKind, Result};
+use crate::job_read::{JobRead, ReadSettings};
+use crate::job_records::JobRecords;
+use crate::query_job::QueryJobId;
 use crate::types::*;
 
 /// Default polling interval for job status checks.
@@ -53,6 +59,8 @@ pub struct BulkApiClient {
     client: SalesforceClient,
     poll_interval: Duration,
     max_wait: Duration,
+    /// The most records of a page of the results of a typed query; `None` for the org's own.
+    page_size: Option<NonZeroU32>,
 }
 
 impl BulkApiClient {
@@ -62,11 +70,7 @@ impl BulkApiClient {
     #[cfg(feature = "reqwest")]
     pub fn new(instance_url: impl Into<String>, access_token: impl Into<String>) -> Result<Self> {
         let client = SalesforceClient::new(instance_url, access_token)?;
-        Ok(Self {
-            client,
-            poll_interval: DEFAULT_POLL_INTERVAL,
-            max_wait: DEFAULT_MAX_WAIT,
-        })
+        Ok(Self::from_client(client))
     }
 
     /// Create a new Bulk API client with custom HTTP configuration.
@@ -79,11 +83,7 @@ impl BulkApiClient {
         config: ClientConfig,
     ) -> Result<Self> {
         let client = SalesforceClient::with_config(instance_url, access_token, config)?;
-        Ok(Self {
-            client,
-            poll_interval: DEFAULT_POLL_INTERVAL,
-            max_wait: DEFAULT_MAX_WAIT,
-        })
+        Ok(Self::from_client(client))
     }
 
     /// Create a Bulk API client from an existing SalesforceClient.
@@ -92,6 +92,7 @@ impl BulkApiClient {
             client,
             poll_interval: DEFAULT_POLL_INTERVAL,
             max_wait: DEFAULT_MAX_WAIT,
+            page_size: None,
         }
     }
 
@@ -111,15 +112,34 @@ impl BulkApiClient {
         self.client.api_version()
     }
 
-    /// Set the polling interval for job status checks.
+    /// Set the polling interval for job status checks. The default is 5 seconds.
+    ///
+    /// For [`query_records`](Self::query_records) it is the longest time between two reads of
+    /// the state.
     pub fn with_poll_interval(mut self, interval: Duration) -> Self {
         self.poll_interval = interval;
         self
     }
 
-    /// Set the maximum wait time for job completion.
+    /// Set the maximum wait time for job completion. The default is one hour.
+    ///
+    /// For [`query_records`](Self::query_records) it begins when the org has created the job. No
+    /// read of the state begins after it.
     pub fn with_max_wait(mut self, max_wait: Duration) -> Self {
         self.max_wait = max_wait;
+        self
+    }
+
+    /// Set the most records of one page of the results
+    /// [`query_records`](Self::query_records) reads, for a query that has no
+    /// [`page_size`](Query::page_size) of its own.
+    ///
+    /// It is sent as `maxRecords`. It is no limit on the read, which gives every record of the
+    /// query; [`Query::limit`] is that. By default none is sent and the org decides; it has given
+    /// pages of a quarter of a million records. The records of a page are read as they arrive,
+    /// so a large page takes no more memory than a small one, and costs fewer requests.
+    pub fn with_page_size(mut self, records: NonZeroU32) -> Self {
+        self.page_size = Some(records);
         self
     }
 
@@ -328,6 +348,189 @@ impl BulkApiClient {
     // All query operations now use QueryBuilder for automatic SOQL injection prevention.
     // No raw SOQL methods are exposed in the public API.
 
+    /// Returns the records `query` asks for, read by one query job, as a stream.
+    ///
+    /// Use it for a large result. A job takes several requests and some seconds whatever its
+    /// size, so [`SalesforceRestClient::query_pages`](busbar_sf_rest::SalesforceRestClient::query_pages)
+    /// reads a few thousand records sooner.
+    ///
+    /// When the stream is first polled it creates the job, with the operation `queryAll` for a
+    /// query [`including_deleted`](Query::including_deleted) and `query` for any other. It reads
+    /// the state of the job until the job is over: at first after one second, then after twice
+    /// the time before, up to the [poll interval](Self::with_poll_interval), and for no longer
+    /// than the [longest wait](Self::with_max_wait). It then reads the results page by page, and
+    /// each record as its line arrives.
+    ///
+    /// The creation is sent again only after HTTP 429, which the org answers before it acts.
+    /// Every other request is sent again as the client's
+    /// [`RetryConfig`](busbar_sf_client::RetryConfig) says. A page whose body stops part-way is
+    /// asked for again under the same rule. The records already given are skipped by their number,
+    /// so none is given twice as long as the org gives the records of a page in the same order.
+    ///
+    /// The job is never aborted or deleted by the read, also when the stream is dropped. The org
+    /// lists it in Setup, under Bulk Data Load Jobs. Delete it with
+    /// [`delete_query`](Self::delete_query) and the ID in [`JobRecords::status`]. A read that will
+    /// delete its job collects through a borrow, as in the second example, since collecting the
+    /// stream itself drops the ID with it. A stream dropped while the creation is under way may
+    /// leave a job whose ID is not known.
+    ///
+    /// The [`page_size`](Query::page_size) of the query is the most records of a page of the
+    /// results. A query without one, or with 0, has the
+    /// [page size of the client](Self::with_page_size).
+    ///
+    /// # Values
+    ///
+    /// The results are CSV, and each value is read as the type its field has in the record:
+    ///
+    /// | In the results | Read as |
+    /// |---|---|
+    /// | an empty value | `None` |
+    /// | `true`, `false` | a `bool` |
+    /// | a time that ends in `Z` | the instant a JSON answer states with `+0000` |
+    /// | an ID, a number, a date, text | the type of the member |
+    /// | a picklist value | [`Picklist`](busbar_sf_types::sobjects::Picklist), listed or not |
+    ///
+    /// A job is not expected to read a compound field, one whose type is
+    /// [`Address`](busbar_sf_types::sobjects::FieldType::Address) or
+    /// [`Location`](busbar_sf_types::sobjects::FieldType::Location), such as `Address` of a
+    /// `User`. The compiler does not refuse it. Use a record type with the component fields, such
+    /// as `City`.
+    ///
+    /// The parent of a [`RecordWithParent`](busbar_sf_rest::RecordWithParent) is `None` when
+    /// every value of it is empty. That is so for a record without a parent, for a parent the
+    /// user who asks cannot read, and also for a parent that has no value in any field of its
+    /// record type: the results do not tell the three apart, where a JSON answer tells the last
+    /// from the others. Give the parent's record type its `Id` to know a parent that is there.
+    ///
+    /// # Errors
+    ///
+    /// The stream ends after the first error:
+    ///
+    /// | Cause | Error |
+    /// |---|---|
+    /// | the org refuses the job, or another request | [`ErrorKind::Client`], with [`Error::api_errors`] |
+    /// | the creation has no answer that says whether the job was made | [`ErrorKind::JobCreationUnknown`] |
+    /// | the longest wait ends | [`ErrorKind::JobWaitEnded`] |
+    /// | the job fails or is aborted | [`ErrorKind::JobNotCompleted`] |
+    /// | the header line of a page is not the fields of the query | [`ErrorKind::UnexpectedColumn`] |
+    /// | a value is not of the type of its field | [`ErrorKind::UnreadableRecord`] |
+    /// | a page is shorter or longer than it states | [`ErrorKind::IncompletePage`] |
+    /// | a page does not say whether another follows | [`ErrorKind::MissingLocator`] |
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use busbar_sf_bulk::BulkApiClient;
+    /// use busbar_sf_rest::{Query, QueryField};
+    /// use busbar_sf_types::sobjects::permission_set_assignment::{
+    ///     PermissionSetAssignment, PermissionSetAssignmentField,
+    /// };
+    /// use futures::TryStreamExt;
+    ///
+    /// # async fn example(client: BulkApiClient) -> Result<(), Box<dyn std::error::Error>> {
+    /// let query = Query::<PermissionSetAssignment>::new()
+    ///     .matching(PermissionSetAssignmentField::IsActive.equals(true))?;
+    /// let mut assignments = client.query_records(query);
+    /// while let Some(assignment) = assignments.try_next().await? {
+    ///     println!("{:?}", assignment.assignee_id);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// The job is deleted after the read, also after one that failed:
+    ///
+    /// ```no_run
+    /// use busbar_sf_bulk::BulkApiClient;
+    /// use busbar_sf_rest::Query;
+    /// use busbar_sf_types::sobjects::permission_set_assignment::PermissionSetAssignment;
+    /// use futures::TryStreamExt;
+    ///
+    /// # async fn example(client: BulkApiClient) -> busbar_sf_bulk::Result<()> {
+    /// let mut records = client.query_records(Query::<PermissionSetAssignment>::new());
+    /// let read: busbar_sf_bulk::Result<Vec<_>> = (&mut records).try_collect().await;
+    /// if let Some(job) = records.status() {
+    ///     client.delete_query(job.id).await?;
+    /// }
+    /// let assignments = read?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// A query of an object whose descriptor names the Tooling API does not compile. That holds
+    /// too for an object such as `ApexClass`, which the data API also has and a job could read.
+    /// The compiler reports it when it builds a program that makes the call, not in
+    /// `cargo check`:
+    ///
+    /// ```compile_fail,E0080
+    /// use busbar_sf_bulk::BulkApiClient;
+    /// use busbar_sf_rest::Query;
+    /// use busbar_sf_types::sobjects::package_install_request::PackageInstallRequest;
+    ///
+    /// # fn client() -> BulkApiClient { unimplemented!() }
+    /// let requests = client().query_records(Query::<PackageInstallRequest>::new());
+    /// ```
+    pub fn query_records<R, N>(&self, query: Query<R, N>) -> JobRecords<R>
+    where
+        R: SelectedRecord + Send + 'static,
+        N: SemiJoinCount,
+    {
+        const {
+            assert!(
+                matches!(
+                    <<R::Field as RecordField>::Record as Record>::DESCRIPTOR.api,
+                    SObjectApi::Rest
+                ),
+                "a query job reads no object whose descriptor names the Tooling API"
+            );
+        }
+        let settings = ReadSettings {
+            poll_interval: self.poll_interval,
+            max_wait: self.max_wait,
+            page_size: query
+                .asked_page_size()
+                .and_then(NonZeroU32::new)
+                .or(self.page_size),
+        };
+        JobRecords::new(JobRead::new(self.client.clone(), settings, &query))
+    }
+
+    /// Aborts the query job `job`.
+    ///
+    /// It is [`abort_query_job`](Self::abort_query_job) for a typed ID.
+    ///
+    /// The org keeps the job, in the state [`JobState::Aborted`], until it is deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::Client`] when the request fails; when the org refused it,
+    /// [`Error::api_errors`] holds the org's errors.
+    #[instrument(skip(self), fields(%job))]
+    pub async fn abort_query(&self, job: QueryJobId) -> Result<()> {
+        let url = self.client.bulk_url(&format!("query/{job}"));
+        let request = self
+            .client
+            .patch(&url)
+            .json(&UpdateJobStateRequest::abort())?;
+        self.client.execute(request).await?;
+        Ok(())
+    }
+
+    /// Deletes the query job `job` and its results.
+    ///
+    /// It is [`delete_query_job`](Self::delete_query_job) for a typed ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::Client`] when the request fails; when the org refused it,
+    /// [`Error::api_errors`] holds the org's errors.
+    #[instrument(skip(self), fields(%job))]
+    pub async fn delete_query(&self, job: QueryJobId) -> Result<()> {
+        let url = self.client.bulk_url(&format!("query/{job}"));
+        self.client.execute(self.client.delete(&url)).await?;
+        Ok(())
+    }
+
     /// Execute a complete query operation with automatic SOQL injection prevention.
     ///
     /// This is the ONLY way to execute bulk queries. It uses QueryBuilder for automatic
@@ -395,7 +598,8 @@ impl BulkApiClient {
 
     /// Abort a query job.
     ///
-    /// This can be used with job IDs from `execute_query()`.
+    /// This can be used with job IDs from `execute_query()`. For a [`QueryJobId`] use
+    /// [`abort_query`](Self::abort_query).
     #[instrument(skip(self))]
     pub async fn abort_query_job(&self, job_id: &str) -> Result<QueryJob> {
         let url = format!("{}/{}", self.client.bulk_url("query"), job_id);
@@ -683,6 +887,8 @@ impl BulkApiClient {
     }
 
     /// Delete a query job.
+    ///
+    /// For a [`QueryJobId`] use [`delete_query`](Self::delete_query).
     #[instrument(skip(self))]
     pub async fn delete_query_job(&self, job_id: &str) -> Result<()> {
         let url = format!("{}/{}", self.client.bulk_url("query"), job_id);

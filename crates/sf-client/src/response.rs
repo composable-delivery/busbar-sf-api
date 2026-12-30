@@ -5,17 +5,29 @@ use std::time::Duration;
 
 use crate::api_errors::ApiErrors;
 use crate::error::{Error, ErrorKind, Result};
+use crate::response_body::ResponseBody;
 use crate::transport::HttpResponse;
 
-/// A buffered HTTP response with Salesforce-specific accessors.
+/// An HTTP response with Salesforce-specific accessors, buffered unless `B` names another body.
+///
+/// [`SfHttpClient::execute_streamed`](crate::SfHttpClient::execute_streamed) returns a
+/// `Response<ResponseBody>`, whose body is still to arrive.
 #[derive(Debug)]
-pub struct Response {
-    inner: HttpResponse,
+pub struct Response<B = bytes::Bytes> {
+    /// The response of the transport.
+    inner: HttpResponse<B>,
 }
 
-impl Response {
+impl Response<ResponseBody> {
+    /// Returns the body, to be read as it arrives.
+    pub fn into_body(self) -> ResponseBody {
+        self.inner.into_body()
+    }
+}
+
+impl<B> Response<B> {
     /// Create a Response from an [`HttpResponse`].
-    pub fn from_http(response: HttpResponse) -> Self {
+    pub fn from_http(response: HttpResponse<B>) -> Self {
         Self { inner: response }
     }
 
@@ -73,23 +85,8 @@ impl Response {
         self.header("content-type")
     }
 
-    /// Get the response body as text.
-    pub async fn text(self) -> Result<String> {
-        Ok(String::from_utf8_lossy(self.inner.body()).into_owned())
-    }
-
-    /// Get the response body as bytes.
-    pub async fn bytes(self) -> Result<bytes::Bytes> {
-        Ok(self.inner.into_body())
-    }
-
-    /// Deserialize the response body as JSON.
-    pub async fn json<T: DeserializeOwned>(self) -> Result<T> {
-        serde_json::from_slice(self.inner.body()).map_err(Into::into)
-    }
-
     /// Get the inner [`HttpResponse`].
-    pub fn into_inner(self) -> HttpResponse {
+    pub fn into_inner(self) -> HttpResponse<B> {
         self.inner
     }
 
@@ -113,6 +110,46 @@ impl Response {
         }
 
         None
+    }
+}
+
+impl Response {
+    /// Returns the response unless its status is one a request may be sent again after: 429, 500,
+    /// 502, 503 or 504.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::RateLimited`] or [`ErrorKind::Http`] for one of these statuses, with
+    /// the errors of the body as the source.
+    pub(crate) async fn check_retryable_status(self) -> Result<Self> {
+        let status = self.status();
+        let kind = match status {
+            429 => ErrorKind::RateLimited {
+                retry_after: self.retry_after(),
+            },
+            500 | 502 | 503 | 504 => ErrorKind::Http {
+                status,
+                message: format!("Server error: {status}"),
+            },
+            _ => return Ok(self),
+        };
+        let api_errors = ApiErrors::from_body(status, &self.text().await?);
+        Err(Error::answered(kind, api_errors))
+    }
+
+    /// Get the response body as text.
+    pub async fn text(self) -> Result<String> {
+        Ok(String::from_utf8_lossy(self.inner.body()).into_owned())
+    }
+
+    /// Get the response body as bytes.
+    pub async fn bytes(self) -> Result<bytes::Bytes> {
+        Ok(self.inner.into_body())
+    }
+
+    /// Deserialize the response body as JSON.
+    pub async fn json<T: DeserializeOwned>(self) -> Result<T> {
+        serde_json::from_slice(self.inner.body()).map_err(Into::into)
     }
 }
 

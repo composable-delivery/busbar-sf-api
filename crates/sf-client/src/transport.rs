@@ -1,25 +1,74 @@
 //! The transport that sends requests: a [`tower::Service`] over [`http`] types.
 //!
 //! [`SfHttpClient`](crate::SfHttpClient) builds an [`HttpRequest`], hands it to
-//! an [`HttpService`], and wraps the [`HttpResponse`] that comes back. The
+//! an [`HttpService`], and wraps the [`HttpResponse`] that comes back. The body
+//! of a response is a [`ResponseBody`]: whole, or read as it arrives. The
 //! default implementation is [`ReqwestService`] (cargo feature `reqwest`); any
 //! other service can be supplied with
 //! [`SfHttpClient::with_service`](crate::SfHttpClient::with_service).
 
 use crate::authorize::AuthorizeError;
 use crate::error::{Error, ErrorKind};
+use crate::response_body::ResponseBody;
 
 /// An HTTP request with a fully buffered body.
 pub type HttpRequest = http::Request<bytes::Bytes>;
 
-/// An HTTP response with a fully buffered body.
-pub type HttpResponse = http::Response<bytes::Bytes>;
+/// An HTTP response, with a fully buffered body unless `B` names another.
+///
+/// `HttpResponse<ResponseBody>` is a response whose body may be read as it arrives.
+pub type HttpResponse<B = bytes::Bytes> = http::Response<B>;
 
 /// The boxed error type a transport service returns.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// A cloneable, type-erased transport service.
-pub type HttpService = tower::util::BoxCloneSyncService<HttpRequest, HttpResponse, BoxError>;
+pub type HttpService =
+    tower::util::BoxCloneSyncService<HttpRequest, HttpResponse<ResponseBody>, BoxError>;
+
+/// The mark, in the extensions of an [`HttpRequest`], that the response body is read as it
+/// arrives.
+///
+/// [`SfHttpClient::execute_streamed`](crate::SfHttpClient::execute_streamed) sets it. For a
+/// request that carries it, a transport service:
+///
+/// - returns as soon as it has the status and the headers, with a body made by
+///   [`ResponseBody::from_stream`];
+/// - puts no limit on the length of the body or on the time the whole of it takes. The client
+///   stops an answer that has not begun after
+///   [`ClientConfig::timeout`](crate::ClientConfig::timeout) and a body that is silent for
+///   [`ClientConfig::body_idle_timeout`](crate::ClientConfig::body_idle_timeout).
+///
+/// A service that ignores the mark and returns a whole body still answers the request; its body
+/// is then as long in memory as the service made it, and has `ClientConfig::timeout` to arrive.
+/// [`ReqwestService`] follows the mark.
+///
+/// A service may answer a request without the mark with a body made by
+/// [`ResponseBody::from_stream`] too. The client collects that body, up to
+/// [`ClientConfig::max_response_bytes`](crate::ClientConfig::max_response_bytes), and stops it
+/// when it is silent for `ClientConfig::body_idle_timeout`.
+///
+/// # Examples
+///
+/// A service that keeps small bodies whole and hands over a marked one as it arrives:
+///
+/// ```
+/// use busbar_sf_client::{BoxError, HttpRequest, HttpResponse, ResponseBody, StreamedBody};
+/// use bytes::Bytes;
+/// use futures::stream;
+///
+/// async fn answer(request: HttpRequest) -> Result<HttpResponse<ResponseBody>, BoxError> {
+///     let chunks = [Bytes::from_static(b"\"Id\"\n"), Bytes::from_static(b"\"example\"\n")];
+///     let body = if request.extensions().get::<StreamedBody>().is_some() {
+///         ResponseBody::from_stream(stream::iter(chunks.map(Ok::<_, BoxError>)))
+///     } else {
+///         ResponseBody::from(Bytes::from(chunks.concat()))
+///     };
+///     Ok(http::Response::new(body))
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StreamedBody;
 
 /// The error a transport service returns when it stops reading a response
 /// body that is longer than its limit.
@@ -47,6 +96,8 @@ impl BodyLimitExceeded {
 
 /// Maps an error returned by a transport service to an [`Error`].
 ///
+/// - A boxed [`Error`] of this crate, as a [`ResponseBody`] gives, is returned
+///   as it is.
 /// - A boxed [`AuthorizeError`], from [`Authorize`](crate::Authorize) or from
 ///   a service that refuses a request whose [`Placement`](crate::Placement)
 ///   no service applied, maps to [`ErrorKind::RequestRefused`], which is not
@@ -59,6 +110,10 @@ impl BodyLimitExceeded {
 ///   (when the `reqwest` feature is enabled).
 /// - Any other error maps to [`ErrorKind::Connection`], which is retryable.
 pub(crate) fn transport_error(err: BoxError) -> Error {
+    let err = match err.downcast::<Error>() {
+        Ok(err) => return *err,
+        Err(err) => err,
+    };
     let err = match err.downcast::<AuthorizeError>() {
         Ok(refusal) => {
             return Error {
@@ -101,8 +156,13 @@ mod reqwest_service {
     use std::future::Future;
     use std::pin::Pin;
     use std::task::{Context, Poll};
+    use std::time::Duration;
 
-    use super::{BodyLimitExceeded, BoxError, HttpRequest, HttpResponse};
+    use futures::stream;
+
+    use super::{
+        BodyLimitExceeded, BoxError, HttpRequest, HttpResponse, ResponseBody, StreamedBody,
+    };
     use crate::authorize::{AuthorizeError, Placement};
     use crate::config::ClientConfig;
     use crate::error::{Error, ErrorKind, Result};
@@ -114,6 +174,10 @@ mod reqwest_service {
     ///
     /// Each call converts the request to a reqwest request, sends it, and
     /// buffers the whole response body, keeping the status, version and headers.
+    ///
+    /// The body of a request marked [`StreamedBody`](crate::StreamedBody) is not buffered: the
+    /// response is returned with its body still to arrive, without the limit below and without
+    /// the request timeout of the reqwest client.
     ///
     /// The body is read up to the service's limit, which is
     /// [`ClientConfig::max_response_bytes`] for a service built from a
@@ -249,6 +313,27 @@ mod reqwest_service {
         Ok(body.freeze())
     }
 
+    /// Returns the body of `response`, each chunk read when it is asked for.
+    fn arriving_body(response: reqwest::Response) -> ResponseBody {
+        ResponseBody::from_stream(stream::try_unfold(response, |mut response| async move {
+            let chunk = response.chunk().await.map_err(lost_connection)?;
+            Ok::<_, Error>(chunk.map(|chunk| (chunk, response)))
+        }))
+    }
+
+    /// Returns the error of an answer that is read as it arrives, or of its request.
+    ///
+    /// An answer that stopped part-way is a failed connection, which reqwest states as an error
+    /// of the request, of the body or of its decoding.
+    fn lost_connection(error: reqwest::Error) -> Error {
+        let is_lost = error.is_request() || error.is_body() || error.is_decode();
+        if is_lost && !error.is_timeout() {
+            Error::with_source(ErrorKind::Connection(error.to_string()), error)
+        } else {
+            Error::from(error)
+        }
+    }
+
     /// Follows a redirect to the origin of the request it answers, at most
     /// [`MAX_REDIRECTS`] times, and stops at any other redirect.
     fn same_origin_redirects() -> reqwest::redirect::Policy {
@@ -266,10 +351,10 @@ mod reqwest_service {
     }
 
     impl tower::Service<HttpRequest> for ReqwestService {
-        type Response = HttpResponse;
+        type Response = HttpResponse<ResponseBody>;
         type Error = BoxError;
         type Future =
-            Pin<Box<dyn Future<Output = std::result::Result<HttpResponse, BoxError>> + Send>>;
+            Pin<Box<dyn Future<Output = std::result::Result<Self::Response, Self::Error>> + Send>>;
 
         fn poll_ready(
             &mut self,
@@ -286,14 +371,28 @@ mod reqwest_service {
             }
             let client = self.client.clone();
             let limit = self.max_response_bytes;
+            let is_streamed = request.extensions().get::<StreamedBody>().is_some();
             Box::pin(async move {
-                let request = reqwest::Request::try_from(request)?;
-                let response = client.execute(request).await?;
+                let mut request = reqwest::Request::try_from(request)?;
+                if is_streamed {
+                    // The client's own timeout would also end a long body.
+                    *request.timeout_mut() = Some(Duration::MAX);
+                }
+                let sent = client.execute(request).await;
+                let response = if is_streamed {
+                    sent.map_err(lost_connection)?
+                } else {
+                    sent?
+                };
 
                 let status = response.status();
                 let version = response.version();
                 let headers = response.headers().clone();
-                let body = read_body(response, limit).await?;
+                let body = if is_streamed {
+                    arriving_body(response)
+                } else {
+                    ResponseBody::from(read_body(response, limit).await?)
+                };
 
                 let mut out = http::Response::new(body);
                 *out.status_mut() = status;

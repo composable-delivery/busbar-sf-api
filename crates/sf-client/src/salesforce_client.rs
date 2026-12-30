@@ -17,7 +17,6 @@ use crate::authorize::AccessToken;
 use crate::authorize::Authorize;
 use crate::authorize::Placement;
 use crate::client::SfHttpClient;
-#[cfg(feature = "reqwest")]
 use crate::config::ClientConfig;
 use crate::error::{Error, ErrorKind, Result};
 use crate::request::RequestBuilder;
@@ -101,6 +100,11 @@ impl SalesforceClient {
             http,
             instance_url: instance_url.into().trim_end_matches('/').to_string(),
         }
+    }
+
+    /// Get the configuration of the HTTP client.
+    pub fn config(&self) -> &ClientConfig {
+        self.http.config()
     }
 
     /// Get the instance URL.
@@ -195,6 +199,19 @@ impl SalesforceClient {
     /// Execute a request and return the raw response.
     pub async fn execute(&self, request: RequestBuilder) -> Result<crate::Response> {
         self.http.execute(request).await
+    }
+
+    /// Execute a request and return the response with its body still to arrive, as
+    /// [`SfHttpClient::execute_streamed`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`SfHttpClient::execute_streamed`].
+    pub async fn execute_streamed(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<crate::Response<crate::ResponseBody>> {
+        self.http.execute_streamed(request).await
     }
 
     /// Send a request exactly once and return the response whatever its HTTP
