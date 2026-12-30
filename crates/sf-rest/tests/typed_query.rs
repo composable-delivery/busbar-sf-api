@@ -12,13 +12,14 @@ use busbar_sf_rest::{
 };
 use busbar_sf_types::record_id::RecordId;
 use busbar_sf_types::sobjects::apex_class::{ApexClass, ApexClassField};
+use busbar_sf_types::sobjects::permission_set::{PermissionSet, PermissionSetField};
 use busbar_sf_types::sobjects::permission_set_assignment::{
     references, PermissionSetAssignment, PermissionSetAssignmentField,
 };
 use busbar_sf_types::sobjects::user::{User, UserField, UserUserTypeValue};
 use busbar_sf_types::sobjects::{DateTime, Picklist, Record, RecordField, SObjectDescriptor};
 use bytes::Bytes;
-use futures::{StreamExt, TryStreamExt};
+use futures::TryStreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -49,20 +50,51 @@ impl Record for Assignment {
 }
 
 /// The names of a user.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Deserialize)]
 struct UserName {
     /// `Username`.
     #[serde(rename = "Username")]
-    _username: Option<String>,
+    username: Option<String>,
     /// `Name`.
     #[serde(rename = "Name")]
-    _name: Option<String>,
+    name: Option<String>,
 }
 
 impl Record for UserName {
     const DESCRIPTOR: &'static SObjectDescriptor = User::DESCRIPTOR;
     type Field = UserField;
     const FIELDS: &'static [UserField] = &[UserField::Username, UserField::Name];
+}
+
+/// The name of a permission set.
+#[derive(Debug, PartialEq, Deserialize)]
+struct SetName {
+    /// `Name`.
+    #[serde(rename = "Name")]
+    name: Option<String>,
+}
+
+impl Record for SetName {
+    const DESCRIPTOR: &'static SObjectDescriptor = PermissionSet::DESCRIPTOR;
+    type Field = PermissionSetField;
+    const FIELDS: &'static [PermissionSetField] = &[PermissionSetField::Name];
+}
+
+/// The name of an Apex class.
+#[derive(Debug, PartialEq, Deserialize)]
+struct ClassName {
+    /// `Id`.
+    #[serde(rename = "Id")]
+    id: RecordId,
+    /// `Name`.
+    #[serde(rename = "Name")]
+    name: Option<String>,
+}
+
+impl Record for ClassName {
+    const DESCRIPTOR: &'static SObjectDescriptor = ApexClass::DESCRIPTOR;
+    type Field = ApexClassField;
+    const FIELDS: &'static [ApexClassField] = &[ApexClassField::Id, ApexClassField::Name];
 }
 
 /// An org that gives its answers in order and keeps each request it received.
@@ -251,24 +283,53 @@ async fn records_arrive_as_the_record_type_with_the_fields_it_holds() -> TestRes
     Ok(())
 }
 
-// The refusal is the one answer of the Tooling query resource on record.
 #[tokio::test]
-async fn a_query_goes_to_the_api_that_holds_the_object() {
-    let refused = "No such column 'Example' on entity 'Example'.";
+async fn a_query_goes_to_the_api_that_holds_the_object() -> TestResult {
+    const CLASS: &str = "01p000000000001AAA";
+    // The Tooling query resource answers with three keys the data API's does not.
+    let tooling_answer = json!({
+        "size": 1,
+        "totalSize": 1,
+        "done": true,
+        "queryLocator": null,
+        "entityTypeName": "ApexClass",
+        "records": [{
+            "attributes": {
+                "type": "ApexClass",
+                "url": data_path(&format!("tooling/sobjects/ApexClass/{CLASS}")),
+            },
+            "Id": CLASS,
+            "Name": "Example",
+        }],
+    });
     let org = Org::default()
-        .refusing("INVALID_FIELD", refused)
-        .refusing("INVALID_FIELD", refused);
+        .answering(200, &tooling_answer)
+        .answering(200, &last_page(1, &[assignment(FIRST)]));
     let client = org.client();
 
-    let class = client.query_pages(Query::<ApexClass>::new()).next().await;
-    let user = client.query_pages(Query::<User>::new()).next().await;
+    let classes: Vec<_> = client
+        .query_pages(Query::<ClassName>::new())
+        .try_collect()
+        .await?;
+    let assignments: Vec<_> = client
+        .query_pages(Query::<Assignment>::new())
+        .try_collect()
+        .await?;
 
-    assert!(matches!(class, Some(Err(_))), "{class:?}");
-    assert!(matches!(user, Some(Err(_))), "{user:?}");
+    assert_eq!(
+        classes[0].records,
+        [ClassName {
+            id: CLASS.parse()?,
+            name: Some("Example".to_owned()),
+        }]
+    );
+    assert_eq!(classes[0].total_size, Some(1));
+    assert_eq!(ids(&assignments[0].records), [FIRST]);
     assert_eq!(
         org.paths(),
         [data_path("tooling/query"), data_path("query")]
     );
+    Ok(())
 }
 
 #[tokio::test]
@@ -368,17 +429,118 @@ async fn records_are_ordered_and_limited() -> TestResult {
     Ok(())
 }
 
-// No answer with a parent record is on record, so the test states the request alone.
-#[tokio::test]
-async fn fields_of_a_parent_are_selected_through_its_reference() -> TestResult {
-    let query = Query::<RecordWithParent<Assignment, references::Assignee, UserName>>::new();
+/// The fields of a [`UserName`], as an org answers with them under a relationship name.
+fn user_name(username: &str, name: &str) -> Value {
+    json!({
+        "attributes": {
+            "type": "User",
+            "url": data_path("sobjects/User/005000000000001AAA"),
+        },
+        "Username": username,
+        "Name": name,
+    })
+}
 
-    let soql = Org::soql_of(query).await?;
+/// `record` with `parent` under the relationship name `relationship`.
+fn with_parent(mut record: Value, relationship: &str, parent: Value) -> Value {
+    record[relationship] = parent;
+    record
+}
+
+#[tokio::test]
+async fn a_parent_arrives_with_the_record_that_refers_to_it() -> TestResult {
+    type NamedAssignment = RecordWithParent<Assignment, references::Assignee, UserName>;
+
+    // An org answers null for a parent the user who asks cannot read, whatever the ID field holds.
+    let org = Org::default().answering(
+        200,
+        &last_page(
+            2,
+            &[
+                with_parent(
+                    assignment(FIRST),
+                    "Assignee",
+                    user_name("ada@example.com", "Ada Example"),
+                ),
+                with_parent(assignment(SECOND), "Assignee", Value::Null),
+            ],
+        ),
+    );
+    let pages: Vec<_> = org
+        .client()
+        .query_pages(Query::<NamedAssignment>::new())
+        .try_collect()
+        .await?;
 
     assert_eq!(
-        soql,
+        org.soql(),
         "SELECT Id, AssigneeId, ExpirationDate, Assignee.Username, Assignee.Name \
          FROM PermissionSetAssignment"
+    );
+    let [read, withheld] = pages[0].records.as_slice() else {
+        return Err("two records were answered".into());
+    };
+    assert_eq!(read.record.id.as_str(), FIRST);
+    assert_eq!(
+        read.parent_of(references::Assignee),
+        Some(&UserName {
+            username: Some("ada@example.com".to_owned()),
+            name: Some("Ada Example".to_owned()),
+        })
+    );
+    assert_eq!(withheld.record.assignee, "005000000000001".parse()?);
+    assert_eq!(withheld.parent_of(references::Assignee), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_of_two_parents_is_read_by_its_reference() -> TestResult {
+    type AssignmentOfSet = RecordWithParent<
+        RecordWithParent<Assignment, references::Assignee, UserName>,
+        references::PermissionSet,
+        SetName,
+    >;
+
+    let set = json!({
+        "attributes": {
+            "type": "PermissionSet",
+            "url": data_path("sobjects/PermissionSet/0PS000000000001AAA"),
+        },
+        "Name": "Example_Set",
+    });
+    let record = with_parent(
+        with_parent(
+            assignment(FIRST),
+            "Assignee",
+            user_name("ada@example.com", "Ada Example"),
+        ),
+        "PermissionSet",
+        set,
+    );
+    let org = Org::default().answering(200, &last_page(1, &[record]));
+    let pages: Vec<_> = org
+        .client()
+        .query_pages(Query::<AssignmentOfSet>::new())
+        .try_collect()
+        .await?;
+
+    assert_eq!(
+        org.soql(),
+        "SELECT Id, AssigneeId, ExpirationDate, Assignee.Username, Assignee.Name, \
+         PermissionSet.Name FROM PermissionSetAssignment"
+    );
+    let record = &pages[0].records[0];
+    let user = record.parent_of(references::Assignee);
+    let set = record.parent_of(references::PermissionSet);
+    assert_eq!(
+        user.and_then(|user| user.username.as_deref()),
+        Some("ada@example.com")
+    );
+    assert_eq!(
+        set,
+        Some(&SetName {
+            name: Some("Example_Set".to_owned()),
+        })
     );
     Ok(())
 }

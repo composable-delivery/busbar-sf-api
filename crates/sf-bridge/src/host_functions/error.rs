@@ -49,6 +49,7 @@ pub(crate) fn sanitize_rest_error(err: &busbar_sf_rest::Error) -> (String, Strin
         RestErrorKind::Auth(_) => "AUTH_ERROR".to_string(),
         RestErrorKind::Salesforce { error_code, .. } => error_code.clone(),
         RestErrorKind::Other(_) => "OTHER_ERROR".to_string(),
+        _ => "OTHER_ERROR".to_string(),
     };
 
     (code, err.to_string())

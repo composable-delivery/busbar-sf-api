@@ -82,16 +82,19 @@ use sealed::{Outermost, ParentOf, Within};
 pub struct RecordWithParent<R, Ref, P> {
     /// The record.
     pub record: R,
-    /// The parent; `None` when the reference field has no value. The parents of a record with
-    /// several are read by name with [`parent_of`](Self::parent_of).
+    /// The parent; `None` when the org answers none. The parents of a record with several are
+    /// read by name with [`parent_of`](Self::parent_of).
+    ///
+    /// An org answers no parent when the reference field has no value, and also when the user
+    /// who asks cannot read the parent, whose ID the reference field then still holds.
     pub parent: Option<P>,
     /// The reference from the record to the parent.
     reference: PhantomData<fn() -> Ref>,
 }
 
 impl<R, Ref, P> RecordWithParent<R, Ref, P> {
-    /// Returns the parent that `reference` points to, or `None` when the reference field has no
-    /// value.
+    /// Returns the parent that `reference` points to, or `None` when the org answers none: the
+    /// reference field has no value, or the user who asks cannot read the parent.
     ///
     /// The call names the relationship, so it reads the same wherever the parent is in a record
     /// with several. A reference the record is not read with does not compile. The compiler
@@ -146,7 +149,7 @@ mod sealed {
         /// The type the parent is read as.
         type Parent;
 
-        /// Returns the parent, or `None` when the reference field has no value.
+        /// Returns the parent, or `None` when the org answers none.
         fn parent_by(&self, reference: &Q) -> Option<&Self::Parent>;
     }
 
