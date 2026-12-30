@@ -7,7 +7,7 @@ use super::common::get_credentials;
 use busbar_sf_auth::Credentials;
 use busbar_sf_bulk::{BulkApiClient, JobFailure, JobThreshold, ReadByCount, UncountedWay};
 use busbar_sf_rest::{
-    Query, QueryField, RecordWithParent, RequestWay, SalesforceRestClient, SentRequest,
+    ParentField, Query, QueryField, RecordWithParent, RequestWay, SalesforceRestClient, SentRequest,
 };
 use busbar_sf_types::record_id::RecordId;
 use busbar_sf_types::sobjects::apex_class::{ApexClass, ApexClassField};
@@ -67,6 +67,21 @@ impl Record for AssignedSet {
         PermissionSetField::IsOwnedByProfile,
         PermissionSetField::CreatedDate,
     ];
+}
+
+/// The owner mark of a permission set.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct SetOwner {
+    id: RecordId,
+    is_owned_by_profile: Option<bool>,
+}
+
+impl Record for SetOwner {
+    const DESCRIPTOR: &'static SObjectDescriptor = PermissionSet::DESCRIPTOR;
+    type Field = PermissionSetField;
+    const FIELDS: &'static [PermissionSetField] =
+        &[PermissionSetField::Id, PermissionSetField::IsOwnedByProfile];
 }
 
 /// An assignment with its assignee and its permission set.
@@ -177,6 +192,17 @@ impl RecordField for FieldAccessField {
     }
 }
 
+/// Assignments by their Ids, each given once.
+fn by_id(records: Vec<AssignmentWithParents>) -> HashMap<Option<RecordId>, AssignmentWithParents> {
+    let given = records.len();
+    let keyed: HashMap<_, _> = records
+        .into_iter()
+        .map(|record| (record.record.record.id, record))
+        .collect();
+    assert_eq!(keyed.len(), given, "A read gives each record once");
+    keyed
+}
+
 /// A query job gives the records and values that the pages of the same typed query give.
 #[tokio::test]
 async fn test_typed_query_job_matches_pages() {
@@ -202,18 +228,24 @@ async fn test_typed_query_job_matches_pages() {
     let by_job = by_job.expect("Query job should be read");
 
     let by_pages: Vec<_> = pages.into_iter().flat_map(|page| page.records).collect();
-    let (page_count, job_count) = (by_pages.len(), by_job.len());
-    let keyed = |records: Vec<AssignmentWithParents>| -> HashMap<_, _> {
-        records
-            .into_iter()
-            .map(|record| (record.record.record.id, record))
-            .collect()
-    };
-    let (by_pages, by_job) = (keyed(by_pages), keyed(by_job));
+    let (by_pages, by_job) = (by_id(by_pages), by_id(by_job));
     assert!(!by_pages.is_empty(), "A scratch org has assignments");
-    assert_eq!(by_pages.len(), page_count, "Pages give each record once");
-    assert_eq!(by_job.len(), job_count, "A job gives each record once");
     assert_eq!(by_job, by_pages);
+}
+
+/// The Apex class the setup creates.
+fn echo_class() -> Query<ClassName> {
+    Query::<ClassName>::new()
+        .matching(ApexClassField::Name.equals("BusbarIntTestEcho"))
+        .expect("Name is filterable")
+}
+
+/// The assignments whose assignee is active.
+fn of_active_assignees() -> Query<AssignmentWithParents> {
+    let active = ParentField::new(references::Assignee, UserField::IsActive);
+    Query::<AssignmentWithParents>::new()
+        .matching(active.equals(true))
+        .expect("Assignee.IsActive is filterable")
 }
 
 /// The parts of one composite batch each get a reply of their own type.
@@ -225,9 +257,7 @@ async fn test_typed_batch_replies_by_part() {
     let assignments = Query::<PermissionSetAssignment>::new()
         .ordered_by(PermissionSetAssignmentField::Id.ascending())
         .expect("Id is sortable");
-    let classes = Query::<ClassName>::new()
-        .matching(ApexClassField::Name.equals("BusbarIntTestEcho"))
-        .expect("Name is filterable");
+    let classes = echo_class();
 
     let batched = client
         .batch((assignments.count(), assignments.clone(), classes.clone()))
@@ -397,4 +427,173 @@ async fn test_typed_read_by_count_returns_to_pages_when_job_counts_fewer() {
     let by_count: HashSet<_> = by_count.into_iter().collect();
     let from_pages: HashSet<_> = from_pages.into_iter().collect();
     assert_eq!(by_count, from_pages);
+}
+
+/// A condition on a parent's field gives the same records by pages, by a query job, as a batch part
+/// and in a count.
+#[tokio::test]
+async fn test_typed_parent_condition_same_records_every_way() {
+    let creds = get_credentials().await;
+    let rest = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create REST client");
+    let bulk = BulkApiClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create Bulk client");
+    let query = of_active_assignees();
+
+    let pages: Vec<_> = rest
+        .query_pages(query.clone())
+        .try_collect()
+        .await
+        .expect("Pages should be read");
+    let mut records = bulk.query_records(query.clone());
+    let from_job: Result<Vec<_>, _> = (&mut records).try_collect().await;
+    if let Some(job) = records.job() {
+        bulk.delete_query(job.id)
+            .await
+            .expect("Query job should be deleted");
+    }
+    let from_job = from_job.expect("Query job should be read");
+    let (first_page, count) = rest.batch((query.clone(), query.count())).await.replies;
+    let first_page = first_page.expect("Batched query should be answered");
+    let count = count.expect("Batched count should be answered");
+    let unconditioned: Vec<_> = rest
+        .query_pages(Query::<AssignmentWithParents>::new())
+        .try_collect()
+        .await
+        .expect("Every assignment should be read");
+
+    let from_pages = by_id(pages.into_iter().flat_map(|page| page.records).collect());
+    let of_active = by_id(
+        unconditioned
+            .into_iter()
+            .flat_map(|page| page.records)
+            .filter(|assignment| {
+                assignment
+                    .parent_of(references::Assignee)
+                    .is_some_and(|assignee| assignee.is_active == Some(true))
+            })
+            .collect(),
+    );
+    assert!(
+        !from_pages.is_empty(),
+        "A scratch org has assignments of active users"
+    );
+    assert_eq!(from_pages, of_active);
+    assert_eq!(by_id(from_job), from_pages);
+    assert_eq!(by_id(first_page.records), from_pages);
+    assert_eq!(usize::try_from(count), Ok(from_pages.len()));
+}
+
+/// A count sent alone equals the number of records the pages give, for a data object and a Tooling
+/// object.
+#[tokio::test]
+async fn test_typed_count_alone_matches_records() {
+    let creds = get_credentials().await;
+    let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create REST client");
+    let assignments = of_active_assignees();
+    let classes = echo_class();
+
+    let assignment_count = client.count(assignments.count()).await;
+    let class_count = client.count(classes.count()).await;
+    let assignment_pages: Vec<_> = client
+        .query_pages(assignments)
+        .try_collect()
+        .await
+        .expect("Assignment pages should be read");
+    let class_pages: Vec<_> = client
+        .query_pages(classes)
+        .try_collect()
+        .await
+        .expect("Class pages should be read");
+
+    let assignments_read: usize = assignment_pages.iter().map(|page| page.records.len()).sum();
+    let classes_read: usize = class_pages.iter().map(|page| page.records.len()).sum();
+    assert!(assignments_read > 0, "A scratch org has assignments");
+    assert!(classes_read > 0, "The setup creates the class");
+    for (counted, read) in [
+        (assignment_count, assignments_read),
+        (class_count, classes_read),
+    ] {
+        let count = counted.reply.expect("Count should be answered");
+        assert_eq!(usize::try_from(count), Ok(read));
+        assert_eq!(counted.request.way, RequestWay::Alone);
+        assert!(counted.request.sends >= 1);
+    }
+}
+
+/// A read by count of a Tooling object gives the records its pages give and asks for no job and no
+/// composite request.
+#[tokio::test]
+async fn test_typed_tooling_read_by_count_reads_pages_alone() {
+    let creds = get_credentials().await;
+    let rest = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create REST client");
+    let client = BulkApiClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create Bulk client");
+    let read =
+        ReadByCount::new(echo_class(), UncountedWay::Pages).job_threshold(JobThreshold::new(1));
+
+    let mut records = client.read_by_count(read);
+    let by_count: Vec<_> = (&mut records)
+        .try_collect()
+        .await
+        .expect("Read by count should succeed");
+    let pages: Vec<_> = rest
+        .query_pages(echo_class())
+        .try_collect()
+        .await
+        .expect("Pages should be read");
+
+    let from_pages: Vec<_> = pages.into_iter().flat_map(|page| page.records).collect();
+    assert!(!from_pages.is_empty(), "The setup creates the class");
+    assert_eq!(by_count, from_pages);
+    assert!(!records.requests().is_empty());
+    assert!(
+        records
+            .requests()
+            .iter()
+            .all(|request| request.way == RequestWay::Alone),
+        "No query job and no composite request: {:?}",
+        records.requests()
+    );
+    assert!(records.job().is_none());
+}
+
+/// A query read as another record type of its object keeps its conditions.
+#[tokio::test]
+async fn test_typed_query_reading_as_keeps_conditions() {
+    let creds = get_credentials().await;
+    let client = SalesforceRestClient::new(creds.instance_url(), creds.access_token())
+        .expect("Failed to create REST client");
+    let of_profiles = Query::<AssignedSet>::new()
+        .matching(PermissionSetField::IsOwnedByProfile.equals(true))
+        .expect("IsOwnedByProfile is filterable");
+
+    let narrow_pages: Vec<_> = client
+        .query_pages(of_profiles.clone().reading_as::<SetOwner>())
+        .try_collect()
+        .await
+        .expect("Narrow records should be read");
+    let whole_pages: Vec<_> = client
+        .query_pages(of_profiles)
+        .try_collect()
+        .await
+        .expect("Records of the first type should be read");
+
+    let narrow: Vec<_> = narrow_pages
+        .into_iter()
+        .flat_map(|page| page.records)
+        .collect();
+    assert!(!narrow.is_empty(), "A scratch org has profiles");
+    assert!(narrow
+        .iter()
+        .all(|set| set.is_owned_by_profile == Some(true)));
+    let narrow: HashSet<_> = narrow.into_iter().map(|set| set.id).collect();
+    let whole: HashSet<_> = whole_pages
+        .into_iter()
+        .flat_map(|page| page.records)
+        .map(|set| set.id)
+        .collect();
+    assert_eq!(narrow, whole);
 }
