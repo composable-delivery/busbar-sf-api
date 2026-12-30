@@ -3,7 +3,6 @@
 use std::fmt;
 
 use busbar_sf_rest::{NoSemiJoin, PagesPerRequest, Query, SelectedRecord};
-use busbar_sf_types::sobjects::{Record, RecordField, SObjectApi};
 
 use crate::job_threshold::JobThreshold;
 
@@ -18,6 +17,12 @@ use crate::job_threshold::JobThreshold;
 /// | states fewer records than the [`JobThreshold`] | composite requests of the further pages |
 /// | states as many or more | one query job for the whole query, whose records replace those of the first page |
 /// | states no number, as for a big object | the [`UncountedWay`] given to [`new`](Self::new) |
+/// | is of an object whose descriptor names the Tooling API | one request for each further page, whatever their number |
+///
+/// No org has been asked for the pages of a Tooling object by a composite request or a query job,
+/// so neither is sent for one: the [`UncountedWay`], the [`JobThreshold`] and the
+/// [`PagesPerRequest`] change nothing there. That holds also for an object such as `ApexClass`,
+/// which the data API has too and a job could read.
 ///
 /// A parent with no value in any selected field is `None` when a job reads it and present when
 /// pages do: see the values of [`read_by_count`](crate::BulkApiClient::read_by_count).
@@ -67,15 +72,13 @@ impl<R: SelectedRecord, N> ReadByCount<R, N> {
     /// The threshold is [`JobThreshold::DEFAULT`] and a composite request has up to
     /// [`PagesPerRequest::Five`].
     ///
-    /// It does not compile for an object whose descriptor names the Tooling API: the descriptor
-    /// does not say whether the data API has the object too, which a query job needs. That holds
-    /// also for an object such as `ApexClass`, which both APIs have and a job could read.
-    /// [`query_pages`](busbar_sf_rest::SalesforceRestClient::query_pages) reads the records of
-    /// each. The compiler reports it when it builds the code, not in `cargo check`.
+    /// The records of an object whose descriptor names the Tooling API are read one page per
+    /// request, as [`ReadByCount`] says, so one function reads the records of an object of either
+    /// API.
     ///
     /// # Examples
     ///
-    /// ```compile_fail,E0080
+    /// ```
     /// use busbar_sf_bulk::{ReadByCount, UncountedWay};
     /// use busbar_sf_rest::Query;
     /// use busbar_sf_types::sobjects::package_install_request::PackageInstallRequest;
@@ -83,16 +86,6 @@ impl<R: SelectedRecord, N> ReadByCount<R, N> {
     /// let read = ReadByCount::new(Query::<PackageInstallRequest>::new(), UncountedWay::Pages);
     /// ```
     pub fn new(query: Query<R, N>, uncounted: UncountedWay) -> Self {
-        const {
-            assert!(
-                matches!(
-                    <<R::Field as RecordField>::Record as Record>::DESCRIPTOR.api,
-                    SObjectApi::Rest
-                ),
-                "the descriptor of the object names the Tooling API, and does not say that a query \
-                 job can read it"
-            );
-        }
         Self {
             query,
             uncounted,

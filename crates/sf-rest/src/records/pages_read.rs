@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::mem;
 
+use busbar_sf_types::sobjects::SObjectApi;
 use futures::stream::{self, BoxStream, StreamExt};
 
 use super::composite_pages::CompositePages;
@@ -25,7 +26,8 @@ pub(super) enum PageEvent<R> {
 pub(crate) struct PagesRead<R: SelectedRecord, N> {
     /// The client.
     client: SalesforceRestClient,
-    /// The most pages of one composite request; `None` for one request a page.
+    /// The most pages of one composite request; `None` for one request a page, as for every object
+    /// of the Tooling API.
     most: Option<PagesPerRequest>,
     /// The next request.
     step: Step<R, N>,
@@ -69,6 +71,8 @@ impl<R: SelectedRecord + Send + 'static, N: SemiJoinCount> PagesRead<R, N> {
         step: Step<R, N>,
         most: Option<PagesPerRequest>,
     ) -> Self {
+        // No org has been asked for the pages of a Tooling object as parts.
+        let most = most.filter(|_| matches!(R::OBJECT.api, SObjectApi::Rest));
         Self {
             client,
             most,

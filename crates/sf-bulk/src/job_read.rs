@@ -14,6 +14,7 @@ use futures::stream::{self, BoxStream, StreamExt};
 
 use crate::columns::Columns;
 use crate::error::{Error, ErrorKind, Result};
+use crate::job_object::JobObject;
 use crate::job_wait::{JobWait, Paused};
 use crate::query_job::QueryJobStatus;
 use crate::results_page::{ArrivingPage, ResultsPage};
@@ -92,8 +93,10 @@ enum Step {
 }
 
 impl<R: SelectedRecord + Send + 'static> JobRead<R> {
-    /// Returns the read of `query`, whose requests are sent with `client`.
+    /// Returns the read of `query`, whose requests are sent with `client`. `_object` proves that
+    /// a query job reads the object.
     pub(crate) fn new<N: SemiJoinCount>(
+        _object: JobObject<R>,
         client: SalesforceClient,
         settings: ReadSettings,
         query: &Query<R, N>,

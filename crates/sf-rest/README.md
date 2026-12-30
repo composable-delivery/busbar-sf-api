@@ -59,6 +59,7 @@ async fn print_active_users(
 
 - Each page is requested when the stream is polled for it. Drop the stream to stop.
 - `Page::total_size` is `None` when the org does not state the number of records.
+- `reading_as` gives the same query for another record type of its object, such as one without a field the org refuses with `INVALID_FIELD`.
 - A field of a parent is a condition through `ParentField::new(reference, field)`, such as `ParentField::new(references::Assignee, UserField::IsActive).equals(true)`. A field of an object that is neither the queried one nor its parent does not compile. A condition the object's facts forbid, such as one on a field that is not filterable, is a `BuildQueryError` before any request.
 - In a struct of your own, list in `FIELDS` every member it reads. The compiler does not compare the two, and an `Option` member left out is read as `None`.
 - A condition on a field with a fraction takes a `FiniteNumber`, made from an `f64`.
@@ -73,6 +74,7 @@ async fn print_active_users(
 |---|---|---|
 | the pages of one query, each when you ask for it | `query_pages` | one a page |
 | every page of one query, up to some ten thousand records | `composite_pages` | one for the first page, then one for five pages |
+| the number of records of one query | `count` with `Query::count` | one |
 | the first pages or the counts of several queries | `batch`, `batch_each` | one for 25 queries |
 | every record of a query of any size | `BulkApiClient::read_by_count` of `busbar-sf-bulk` | chosen from the number of records |
 
@@ -122,4 +124,4 @@ async fn print_sizes(client: &SalesforceRestClient) {
 - **More than 25 parts** are sent in several batches, up to `ClientConfig::max_requests_in_flight` (four) at the same time. The replies keep the order of the requests.
 - **Requests.** `requests()` of the pages or replies has one `SentRequest` for each request, with the way it travelled.
 - **A resource of your own** is a part when its type implements `BatchPart`.
-- **The Tooling API.** A first page of its objects can be a part of a batch. `composite_pages` takes them too, but no org has been asked for their further pages as parts yet; `query_pages` reads them one by one.
+- **The Tooling API.** A first page or a count of its objects can be a part of a batch. No org has been asked for their further pages as parts, so `composite_pages` asks for each page of a Tooling object alone, as `query_pages` does.

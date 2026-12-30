@@ -201,29 +201,7 @@ impl<R: SelectedRecord> Query<R> {
     /// let query = Query::<RecordWithParent<Managed, references::Manager, User>>::new();
     /// ```
     pub fn new() -> Self {
-        const {
-            assert!(
-                R::OBJECT.queryable,
-                "the object of this record type is not queryable"
-            );
-            assert!(
-                matches!(R::OBJECT.api, SObjectApi::Rest | SObjectApi::Tooling),
-                "this crate knows no query resource of the object's API"
-            );
-            assert!(
-                R::HAS_FIELDS,
-                "this record type, or that of its parent, has no fields"
-            );
-            assert!(
-                R::FIELDS_ARE_OF_OBJECT,
-                "the descriptor and the field enum of this record type, or of that of its parent, \
-                 are of two objects"
-            );
-            assert!(
-                !Parents::repeat(R::PARENTS),
-                "this record type has two parents of one relationship name"
-            );
-        }
+        const { Self::RECORD_TYPE_IS_SELECTABLE };
         Self {
             conjuncts: Vec::new(),
             orders: Vec::new(),
@@ -237,6 +215,147 @@ impl<R: SelectedRecord> Query<R> {
 }
 
 impl<R: SelectedRecord, N> Query<R, N> {
+    /// The rules of a record type a query selects, which the compiler checks where this is named.
+    const RECORD_TYPE_IS_SELECTABLE: () = {
+        assert!(
+            R::OBJECT.queryable,
+            "the object of this record type is not queryable"
+        );
+        assert!(
+            matches!(R::OBJECT.api, SObjectApi::Rest | SObjectApi::Tooling),
+            "this crate knows no query resource of the object's API"
+        );
+        assert!(
+            R::HAS_FIELDS,
+            "this record type, or that of its parent, has no fields"
+        );
+        assert!(
+            R::FIELDS_ARE_OF_OBJECT,
+            "the descriptor and the field enum of this record type, or of that of its parent, \
+             are of two objects"
+        );
+        assert!(
+            !Parents::repeat(R::PARENTS),
+            "this record type has two parents of one relationship name"
+        );
+    };
+
+    /// Returns the same query for another record type of its object.
+    ///
+    /// Every condition, order and semi-join is kept, and so are the limit, the page size and the
+    /// choice of deleted records. Only the fields selected change, to those of `S`.
+    ///
+    /// `S` is any record type with the field enum of `R`: one with fewer fields, or a
+    /// [`RecordWithParent`](super::RecordWithParent). A record type of another object does not
+    /// compile. Neither does one that [`new`](Query::new) refuses, which the compiler reports when
+    /// it builds the code, not in `cargo check`.
+    ///
+    /// # Examples
+    ///
+    /// The names of the active users, without the alias when the org refuses a field:
+    ///
+    /// ```no_run
+    /// use busbar_sf_rest::{Query, QueryField, SalesforceRestClient, StatusCode};
+    /// use busbar_sf_types::sobjects::user::{User, UserField};
+    /// use busbar_sf_types::sobjects::{Record, SObjectDescriptor};
+    /// use futures::TryStreamExt;
+    /// use serde::Deserialize;
+    ///
+    /// /// The name of a user.
+    /// #[derive(Debug, Deserialize)]
+    /// struct UserName {
+    ///     /// `Username`.
+    ///     #[serde(rename = "Username")]
+    ///     username: Option<String>,
+    /// }
+    ///
+    /// impl Record for UserName {
+    ///     const DESCRIPTOR: &'static SObjectDescriptor = User::DESCRIPTOR;
+    ///     type Field = UserField;
+    ///     const FIELDS: &'static [UserField] = &[UserField::Username];
+    /// }
+    ///
+    /// /// The name and the alias of a user.
+    /// #[derive(Debug, Deserialize)]
+    /// struct UserAlias {
+    ///     /// `Username`.
+    ///     #[serde(rename = "Username")]
+    ///     username: Option<String>,
+    ///     /// `Alias`.
+    ///     #[serde(rename = "Alias")]
+    ///     alias: Option<String>,
+    /// }
+    ///
+    /// impl Record for UserAlias {
+    ///     const DESCRIPTOR: &'static SObjectDescriptor = User::DESCRIPTOR;
+    ///     type Field = UserField;
+    ///     const FIELDS: &'static [UserField] = &[UserField::Username, UserField::Alias];
+    /// }
+    ///
+    /// # async fn example(client: SalesforceRestClient) -> Result<(), Box<dyn std::error::Error>> {
+    /// let query = Query::<UserAlias>::new().matching(UserField::IsActive.equals(true))?;
+    /// match client.query_pages(query.clone()).try_next().await {
+    ///     Ok(page) => println!("{page:?}"),
+    ///     Err(error)
+    ///         if error.api_errors().is_some_and(|answer| {
+    ///             let mut codes = answer.errors.iter().map(|error| error.code.listed());
+    ///             codes.any(|code| code == Some(StatusCode::INVALIDFIELD))
+    ///         }) =>
+    ///     {
+    ///         let mut pages = client.query_pages(query.reading_as::<UserName>());
+    ///         println!("{:?}", pages.try_next().await?);
+    ///     }
+    ///     Err(error) => return Err(error.into()),
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// A record type of another object:
+    ///
+    /// ```compile_fail,E0271
+    /// use busbar_sf_rest::Query;
+    /// use busbar_sf_types::sobjects::permission_set::PermissionSet;
+    /// use busbar_sf_types::sobjects::user::User;
+    ///
+    /// let query = Query::<User>::new().reading_as::<PermissionSet>();
+    /// ```
+    ///
+    /// The field enum of the object with the descriptor of another:
+    ///
+    /// ```compile_fail,E0080
+    /// use busbar_sf_rest::Query;
+    /// use busbar_sf_types::sobjects::permission_set::PermissionSet;
+    /// use busbar_sf_types::sobjects::user::{User, UserField};
+    /// use busbar_sf_types::sobjects::{Record, SObjectDescriptor};
+    ///
+    /// #[derive(serde::Deserialize)]
+    /// struct Example {}
+    ///
+    /// impl Record for Example {
+    ///     const DESCRIPTOR: &'static SObjectDescriptor = PermissionSet::DESCRIPTOR;
+    ///     type Field = UserField;
+    ///     const FIELDS: &'static [UserField] = &[UserField::Id];
+    /// }
+    ///
+    /// let query = Query::<User>::new().reading_as::<Example>();
+    /// ```
+    pub fn reading_as<S>(self) -> Query<S, N>
+    where
+        S: SelectedRecord<Field = R::Field>,
+    {
+        const { Query::<S, N>::RECORD_TYPE_IS_SELECTABLE };
+        Query {
+            conjuncts: self.conjuncts,
+            orders: self.orders,
+            limit: self.limit,
+            page_size: self.page_size,
+            deleted: self.deleted,
+            record: PhantomData,
+            count: PhantomData,
+        }
+    }
+
     /// Narrows the records to those `condition` holds for, and those every condition given
     /// before holds for.
     ///
@@ -351,6 +470,8 @@ impl<R: SelectedRecord, N> Query<R, N> {
     /// same conditions, limit and choice of deleted records.
     ///
     /// The orders are left out, as they change no number.
+    /// [`SalesforceRestClient::count`](crate::SalesforceRestClient::count) sends it alone, and
+    /// [`batch`](crate::SalesforceRestClient::batch) as a part of a composite batch.
     ///
     /// # Examples
     ///
@@ -444,9 +565,8 @@ impl<R: SelectedRecord, N> Operation for Query<R, N> {
     type Reply = Body<R>;
 
     fn request(&self, client: &SalesforceClient) -> busbar_sf_client::Result<RequestBuilder> {
-        let QueryResource { path, soql } = self.resource_of(self.soql());
-        let request = client.get(&client.rest_url(&path.join("/")));
-        Ok(PageSize::ask(self.page_size, request.query("q", soql)))
+        let resource = self.resource_of(self.soql());
+        Ok(resource.request(client, self.page_size))
     }
 }
 
@@ -457,6 +577,18 @@ pub struct QueryResource {
     path: &'static [&'static str],
     /// The query.
     soql: String,
+}
+
+impl QueryResource {
+    /// Returns the request of this address alone, for pages of `page_size`.
+    pub(super) fn request(
+        self,
+        client: &SalesforceClient,
+        page_size: Option<PageSize>,
+    ) -> RequestBuilder {
+        let request = client.get(&client.rest_url(&self.path.join("/")));
+        PageSize::ask(page_size, request.query("q", self.soql))
+    }
 }
 
 impl BatchResource for QueryResource {

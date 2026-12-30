@@ -12,10 +12,10 @@ use tracing::{info_span, Instrument};
 use busbar_sf_client::ClientConfig;
 use busbar_sf_client::SalesforceClient;
 use busbar_sf_rest::{Query, SelectedRecord, SemiJoinCount};
-use busbar_sf_types::sobjects::{Record, RecordField, SObjectApi};
 
 use crate::counted_read::CountedRead;
 use crate::error::{Error, ErrorKind, Result};
+use crate::job_object::JobObject;
 use crate::job_read::{JobRead, ReadSettings};
 use crate::job_records::JobRecords;
 use crate::query_job::QueryJobId;
@@ -561,29 +561,21 @@ impl BulkApiClient {
         R: SelectedRecord + Send + 'static,
         N: SemiJoinCount,
     {
-        const {
-            assert!(
-                matches!(
-                    <<R::Field as RecordField>::Record as Record>::DESCRIPTOR.api,
-                    SObjectApi::Rest
-                ),
-                "the descriptor of the object names the Tooling API, and does not say that a query \
-                 job can read it"
-            );
-        }
+        let object = const { JobObject::<R>::REQUIRED };
         let settings = ReadSettings {
             poll_interval: self.poll_interval,
             max_wait: self.max_wait,
             page_size: query.asked_page_size().or(self.page_size),
         };
-        JobRecords::new(JobRead::new(self.client.clone(), settings, &query))
+        JobRecords::new(JobRead::new(object, self.client.clone(), settings, &query))
     }
 
     /// Returns the records of a query, as a stream, read in the way that suits their number.
     ///
     /// The first page is read alone. When the org says that more follow, the number of records it
     /// states decides between composite requests of the further pages and one query job for the
-    /// whole query, as [`ReadByCount`] describes. No record is given twice.
+    /// whole query, as [`ReadByCount`] describes. No record is given twice. The records of an object
+    /// of the Tooling API are read one page per request.
     ///
     /// The query's own [`page_size`](Query::page_size) is that of its pages. A page of the results
     /// of the job has the size [`with_page_size`](Self::with_page_size) sets, or the org's own: a
@@ -645,7 +637,7 @@ impl BulkApiClient {
     }
 
     /// Returns every step of a read by count, as a stream: each request with the way it
-    /// travelled, the news of the query job, and the records.
+    /// travelled, the number of records the org states, the news of the query job, and the records.
     ///
     /// It is the read [`read_by_count`](Self::read_by_count) describes, with the same records,
     /// values and errors.
@@ -670,6 +662,7 @@ impl BulkApiClient {
     /// while let Some(step) = steps.try_next().await? {
     ///     match step {
     ///         ReadStep::Request(request) => *requests.entry(request.way).or_insert(0) += 1,
+    ///         ReadStep::TotalSize(records) => println!("{records} records to read"),
     ///         ReadStep::Job(status) => job = Some(status.id),
     ///         ReadStep::ReturnToPages(failure) => println!("read by pages: {failure}"),
     ///         ReadStep::Record(assignment) => println!("{:?}", assignment.assignee_id),

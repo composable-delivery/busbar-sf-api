@@ -73,6 +73,7 @@ mod columns;
 mod counted_read;
 mod csv_rows;
 mod error;
+mod job_object;
 mod job_read;
 mod job_records;
 mod job_threshold;

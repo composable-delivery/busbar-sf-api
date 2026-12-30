@@ -13,8 +13,8 @@ use super::{PagesPerRequest, SelectedRecord};
 
 /// A request with the type its reply deserializes into.
 ///
-/// [`Query`](super::Query) is the operation of a first page and [`NextPage`] that of each page
-/// after it.
+/// [`Query`](super::Query) is the operation of a first page, [`NextPage`] that of each page after
+/// it and [`CountQuery`](super::CountQuery) that of a number of records.
 pub(crate) trait Operation {
     /// The body of the org's answer.
     type Reply: DeserializeOwned;

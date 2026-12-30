@@ -1,7 +1,7 @@
 use crate::error::{Error, Result};
 use crate::records::{
-    NextPage, NoSemiJoin, Operation, Pages, PagesPerRequest, PagesRead, Query, SelectedRecord,
-    SemiJoinCount,
+    CountQuery, Counted, NextPage, NoSemiJoin, Operation, Pages, PagesPerRequest, PagesRead, Query,
+    SelectedRecord, SemiJoinCount,
 };
 use crate::{RequestWay, SentRequest};
 
@@ -69,10 +69,8 @@ impl super::SalesforceRestClient {
     /// does not. One page that is left alone is asked for alone. The answer to a composite request
     /// is held whole until its pages are given.
     ///
-    /// The figures and the answers this is built on are those of objects of the REST API. No org
-    /// has been asked for the further pages of an object of the Tooling API as parts. Should one
-    /// refuse them, the stream ends with that error, and [`query_pages`](Self::query_pages) reads
-    /// the pages one by one.
+    /// No org has been asked for the further pages of an object of the Tooling API as parts, so each
+    /// page of such an object is asked for alone, as [`query_pages`](Self::query_pages) does.
     ///
     /// # Errors
     ///
@@ -109,7 +107,8 @@ impl super::SalesforceRestClient {
 
     /// Returns the pages after one already read, as [`composite_pages`](Self::composite_pages)
     /// reads those after the first, its first request included: `next` holds the number of records
-    /// left, when the org states it.
+    /// left, when the org states it. The pages of an object of the Tooling API are asked for one by
+    /// one, as there.
     ///
     /// `next` is the [`Page::next`](crate::Page::next) of the page before them.
     ///
@@ -122,6 +121,40 @@ impl super::SalesforceRestClient {
     {
         let read = PagesRead::<R, NoSemiJoin>::after(self.clone(), next, Some(most));
         Pages::new(read)
+    }
+
+    /// Asks for the number of records of a query, with one request of its own.
+    ///
+    /// The request goes to the API that holds the object, the REST API or the Tooling API, as the
+    /// object's descriptor states. [`batch`](Self::batch) sends the numbers of several queries in
+    /// one request.
+    ///
+    /// A failure is the [`reply`](Counted::reply), so the [`request`](Counted::request) is stated
+    /// either way. When the org answered with errors,
+    /// [`Error::api_errors`](crate::Error::api_errors) holds them and the HTTP status. An org
+    /// refuses to count the records of a big object, as [`CountQuery`] says.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use busbar_sf_rest::{Query, QueryField, SalesforceRestClient};
+    /// use busbar_sf_types::sobjects::user::{User, UserField};
+    ///
+    /// # async fn example(client: SalesforceRestClient) -> Result<(), Box<dyn std::error::Error>> {
+    /// let active = Query::<User>::new().matching(UserField::IsActive.equals(true))?;
+    /// let counted = client.count(active.count()).await;
+    /// println!("{} active users", counted.reply?);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn count<R, N>(&self, query: CountQuery<R, N>) -> Counted
+    where
+        R: SelectedRecord,
+        N: SemiJoinCount,
+    {
+        let (request, body) = self.send(RequestWay::Alone, &query).await;
+        let reply = body.map(|body| body.total_size());
+        Counted { reply, request }
     }
 
     /// Sends `operation` as `way` says, and returns the request with its reply.

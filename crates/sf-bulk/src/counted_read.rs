@@ -11,6 +11,7 @@ use busbar_sf_types::sobjects::Picklist;
 use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
 
 use crate::error::{Error, Result};
+use crate::job_object::JobObject;
 use crate::job_read::{JobRead, ReadEvent, ReadSettings};
 use crate::job_threshold::JobThreshold;
 use crate::query_job::{QueryJobId, QueryJobStatus};
@@ -42,8 +43,9 @@ enum Stage<R> {
     First {
         /// The pages of the query, one request each. Only the first is read.
         pages: Pages<R>,
-        /// The read by a job, for a query it suits.
-        job: Box<JobRead<R>>,
+        /// The read by a job, for a query it suits; `None` when no job is known to read the
+        /// object.
+        job: Option<Box<JobRead<R>>>,
     },
     /// The job is read.
     Job {
@@ -75,7 +77,8 @@ impl<R: SelectedRecord + Send + 'static> CountedRead<R> {
         settings: ReadSettings,
         read: ReadByCount<R, N>,
     ) -> Self {
-        let job = Box::new(JobRead::new(client.clone(), settings, &read.query));
+        let job = JobObject::<R>::KNOWN
+            .map(|object| Box::new(JobRead::new(object, client.clone(), settings, &read.query)));
         let client = SalesforceRestClient::from_client(client);
         Self {
             stage: Stage::First {
@@ -121,18 +124,22 @@ impl<R: SelectedRecord + Send + 'static> CountedRead<R> {
     }
 
     /// Reads the first of `pages`, and chooses the way of the records after it.
-    async fn first_page(&mut self, mut pages: Pages<R>, job: Box<JobRead<R>>) -> Stage<R> {
+    async fn first_page(&mut self, mut pages: Pages<R>, job: Option<Box<JobRead<R>>>) -> Stage<R> {
         let first = pages.try_next().await;
         self.give_requests(pages.requests());
-        match first {
-            Ok(Some(first)) if self.is_for_job(&first) => Stage::Job {
-                read: job,
+        let first = match first {
+            Ok(Some(first)) => first,
+            Ok(None) => return Stage::End,
+            Err(error) => return Stage::Fail(error.into()),
+        };
+        self.ready.extend(first.total_size.map(ReadStep::TotalSize));
+        match job {
+            Some(read) if self.is_for_job(&first) => Stage::Job {
+                read,
                 job: None,
                 first: Some(first),
             },
-            Ok(Some(first)) => self.pages_from(first),
-            Ok(None) => Stage::End,
-            Err(error) => Stage::Fail(error.into()),
+            _ => self.pages_from(first),
         }
     }
 

@@ -38,7 +38,7 @@ dependencies = ["busbar-sf-client/dependencies"]
 
 [dev-dependencies]
 # The objects the tests and doc examples read.
-busbar-sf-types = { workspace = true, features = ["sobject-package-install-request", "sobject-permission-set-assignment", "sobject-user"] }
+busbar-sf-types = { workspace = true, features = ["sobject-apex-class", "sobject-package-install-request", "sobject-permission-set-assignment", "sobject-user"] }
 wiremock.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
 tower.workspace = true

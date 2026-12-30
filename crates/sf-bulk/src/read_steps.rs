@@ -20,6 +20,14 @@ pub enum ReadStep<R> {
     /// A request was sent and is over: answered, refused or without an answer. What it brought
     /// follows, up to the next request.
     Request(SentRequest),
+    /// The org stated the number of records of the whole query with the first page
+    /// ([`Page::total_size`](busbar_sf_rest::Page::total_size)).
+    ///
+    /// It is given once, after the request of the first page and before every record and every
+    /// [`Job`](Self::Job), so it is the number to expect of a job. It is not given when the org
+    /// states no number, as for a big object with more than one page. The records given can be more
+    /// or fewer, as the org's records may change during the read.
+    TotalSize(u64),
     /// The org stated the query job of the read, in the answer to its creation or to a read of
     /// its state.
     Job(QueryJobStatus),

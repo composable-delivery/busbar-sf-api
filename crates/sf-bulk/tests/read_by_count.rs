@@ -13,6 +13,7 @@ use busbar_sf_client::{
 };
 use busbar_sf_rest::{Query, RequestWay};
 use busbar_sf_types::record_id::RecordId;
+use busbar_sf_types::sobjects::apex_class::{ApexClass, ApexClassField};
 use busbar_sf_types::sobjects::permission_set_assignment::{
     PermissionSetAssignment, PermissionSetAssignmentField,
 };
@@ -38,6 +39,20 @@ impl Record for Assignment {
     const FIELDS: &'static [PermissionSetAssignmentField] = &[PermissionSetAssignmentField::Id];
 }
 
+/// The name of an Apex class.
+#[derive(Debug, PartialEq, Deserialize)]
+struct ClassName {
+    /// `Name`.
+    #[serde(rename = "Name")]
+    name: Option<String>,
+}
+
+impl Record for ClassName {
+    const DESCRIPTOR: &'static SObjectDescriptor = ApexClass::DESCRIPTOR;
+    type Field = ApexClassField;
+    const FIELDS: &'static [ApexClassField] = &[ApexClassField::Name];
+}
+
 const JOB: &str = "750000000000001AAA";
 
 /// What the org does with a query job.
@@ -55,7 +70,8 @@ enum Jobs {
     Short,
 }
 
-/// An org with some assignments, two to a page, that keeps each request it received.
+/// An org with some assignments, two to a page, and one Apex class, that keeps each request it
+/// received.
 #[derive(Clone)]
 struct Org {
     /// The number of assignments.
@@ -107,6 +123,25 @@ impl Org {
         let resource = path
             .strip_prefix(&format!("/services/data/v{API_VERSION}/"))
             .ok_or("a resource of the data API")?;
+        if resource == "tooling/query" {
+            return query_answer(&json!({
+                "size": 1,
+                "totalSize": 1,
+                "done": true,
+                "queryLocator": null,
+                "entityTypeName": "ApexClass",
+                "records": [{
+                    "attributes": {
+                        "type": "ApexClass",
+                        "url": format!(
+                            "/services/data/v{API_VERSION}/tooling/sobjects/ApexClass/\
+                             01p000000000001AAA"
+                        ),
+                    },
+                    "Name": "Example",
+                }],
+            }));
+        }
         if resource == "composite" {
             return query_answer(&self.composite(&serde_json::from_slice(request.body())?));
         }
@@ -567,5 +602,54 @@ async fn the_page_size_of_a_query_is_not_that_of_the_results_of_its_job() -> Tes
         requests[0].headers()["Sforce-Query-Options"],
         "batchSize=200"
     );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_number_of_records_is_stated_before_the_job_and_the_records() -> TestResult {
+    // A job reads the records from 7 on, and pages those under 8.
+    for (states_number, threshold, stated) in
+        [(true, 7, Some(7)), (true, 8, Some(7)), (false, 7, None)]
+    {
+        let org = Org {
+            states_number,
+            ..Org::with(7)
+        };
+        let read = || read_from(threshold, UncountedWay::Job);
+
+        let mut records = org.client().read_by_count(read());
+        records.try_next().await?.ok_or("a first record")?;
+        assert_eq!(records.total_size(), stated, "from {threshold}");
+
+        let mut steps = org.client().read_steps(read());
+        let mut before = None;
+        while let Some(step) = steps.try_next().await? {
+            match step {
+                ReadStep::TotalSize(records) => before = Some(records),
+                ReadStep::Job(_) | ReadStep::Record(_) => break,
+                _ => {}
+            }
+        }
+        assert_eq!(before, stated, "from {threshold}");
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_by_count_gives_the_records_of_a_tooling_object() -> TestResult {
+    let org = Org::with(0);
+    let read = ReadByCount::new(Query::<ClassName>::new(), UncountedWay::Job);
+    let mut records = org.client().read_by_count(read);
+
+    let classes: Vec<_> = (&mut records).try_collect().await?;
+
+    assert_eq!(
+        classes,
+        [ClassName {
+            name: Some("Example".to_owned()),
+        }]
+    );
+    assert_eq!(records.total_size(), Some(1));
+    assert_eq!(org.ways(), [RequestWay::Alone]);
     Ok(())
 }

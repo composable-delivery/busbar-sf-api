@@ -3,16 +3,20 @@
 use std::convert::Infallible;
 use std::fmt;
 
+use busbar_sf_client::{RequestBuilder, SalesforceClient};
 use serde::Deserialize;
 
+use super::operation::Operation;
 use super::query::QueryResource;
 use super::{NoSemiJoin, Query, SelectedRecord};
 use crate::batch::BatchPart;
 
-/// The request of the number of records of a [`Query`], as a part of a composite batch.
+/// The request of the number of records of a [`Query`].
 ///
-/// [`Query::count`] returns it, and [`batch`](crate::SalesforceRestClient::batch) and
-/// [`batch_each`](crate::SalesforceRestClient::batch_each) send it. Its reply is a `u64`.
+/// [`Query::count`] returns it. [`count`](crate::SalesforceRestClient::count) sends it alone, and
+/// [`batch`](crate::SalesforceRestClient::batch) and
+/// [`batch_each`](crate::SalesforceRestClient::batch_each) as a part of a composite batch. Its
+/// reply is a `u64`.
 ///
 /// An org refuses to count the records of a big object, such as stored login events, with the
 /// code `BIG_OBJECT_UNSUPPORTED_OPERATION`.
@@ -37,6 +41,21 @@ pub struct CountBody {
     total_size: u64,
 }
 
+impl CountBody {
+    /// Returns the number of records.
+    pub(crate) fn total_size(self) -> u64 {
+        self.total_size
+    }
+}
+
+impl<R: SelectedRecord, N> Operation for CountQuery<R, N> {
+    type Reply = CountBody;
+
+    fn request(&self, client: &SalesforceClient) -> busbar_sf_client::Result<RequestBuilder> {
+        Ok(self.query.counted_resource().request(client, None))
+    }
+}
+
 impl<R: SelectedRecord, N> BatchPart for CountQuery<R, N> {
     type Resource = QueryResource;
     type Answer = CountBody;
@@ -48,7 +67,7 @@ impl<R: SelectedRecord, N> BatchPart for CountQuery<R, N> {
     }
 
     fn read(&self, answer: Self::Answer) -> Result<Self::Reply, Self::Error> {
-        Ok(answer.total_size)
+        Ok(answer.total_size())
     }
 }
 

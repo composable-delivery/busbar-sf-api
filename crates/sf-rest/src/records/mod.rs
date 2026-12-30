@@ -8,6 +8,7 @@
 //! | [`NextPage`] | the page after a [`Page`] |
 //! | [`PagesPerRequest`] | the most pages of one composite request |
 //! | [`CountQuery`] | the request of the number of records of a query |
+//! | [`Counted`] | the reply to a [`CountQuery`] sent alone |
 //! | [`QueryField`] | the conditions and orders a field takes |
 //! | [`ParentField`] | a field of a parent, in a condition |
 //! | [`RecordWithParent`] | a record type with the parent of a reference |
@@ -16,6 +17,7 @@ mod composite_pages;
 mod condition;
 mod constant_text;
 mod count_query;
+mod counted;
 mod error;
 mod field;
 mod finite_number;
@@ -36,6 +38,7 @@ mod subquery;
 
 pub use condition::Condition;
 pub use count_query::CountQuery;
+pub use counted::Counted;
 pub use error::BuildQueryError;
 pub use field::QueryField;
 pub use finite_number::FiniteNumber;

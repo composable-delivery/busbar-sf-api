@@ -9,11 +9,12 @@ use busbar_sf_client::{
 };
 use busbar_sf_rest::{
     BuildQueryError, Condition, FiniteNumber, ParentField, Query, QueryField, RecordWithParent,
-    SalesforceRestClient, SelectedField, SelectedRecord, SemiJoinCount, StatusCode, Subquery,
+    RequestWay, SalesforceRestClient, SelectedField, SelectedRecord, SemiJoinCount, StatusCode,
+    Subquery,
 };
 use busbar_sf_types::record_id::RecordId;
 use busbar_sf_types::sobjects::active_scratch_org::{self, ActiveScratchOrg};
-use busbar_sf_types::sobjects::apex_class::{ApexClass, ApexClassField};
+use busbar_sf_types::sobjects::apex_class::{ApexClass, ApexClassField, ApexClassStatusValue};
 use busbar_sf_types::sobjects::permission_set::{PermissionSet, PermissionSetField};
 use busbar_sf_types::sobjects::permission_set_assignment::{
     references, PermissionSetAssignment, PermissionSetAssignmentField,
@@ -50,6 +51,20 @@ impl Record for Assignment {
         PermissionSetAssignmentField::AssigneeId,
         PermissionSetAssignmentField::ExpirationDate,
     ];
+}
+
+/// The ID of an assignment.
+#[derive(Debug, PartialEq, Deserialize)]
+struct AssignmentId {
+    /// `Id`.
+    #[serde(rename = "Id")]
+    id: RecordId,
+}
+
+impl Record for AssignmentId {
+    const DESCRIPTOR: &'static SObjectDescriptor = PermissionSetAssignment::DESCRIPTOR;
+    type Field = PermissionSetAssignmentField;
+    const FIELDS: &'static [PermissionSetAssignmentField] = &[PermissionSetAssignmentField::Id];
 }
 
 /// The names of a user.
@@ -687,6 +702,103 @@ async fn a_page_size_and_deleted_records_are_asked_for() -> TestResult {
     for request in requests.iter() {
         assert_eq!(request.headers()["Sforce-Query-Options"], "batchSize=200");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_query_refused_for_a_field_is_repeated_for_a_record_type_without_it() -> TestResult {
+    let answered = json!({
+        "attributes": {
+            "type": "PermissionSetAssignment",
+            "url": data_path(&format!("sobjects/PermissionSetAssignment/{FIRST}")),
+        },
+        "Id": FIRST,
+    });
+    let org = Org::default()
+        .refusing(
+            "INVALID_FIELD",
+            "No such column 'ExpirationDate' on entity 'PermissionSetAssignment'.",
+        )
+        .answering(200, &last_page(1, &[answered]));
+    let active_users = Subquery::new(UserField::Id).matching(UserField::IsActive.equals(true))?;
+    let query = Query::<Assignment>::new()
+        .matching(PermissionSetAssignmentField::IsActive.equals(true))?
+        .matching(PermissionSetAssignmentField::AssigneeId.in_subquery(active_users))?
+        .ordered_by(PermissionSetAssignmentField::Id.descending())?
+        .limit(10)
+        .page_size(NonZeroU32::new(200).ok_or("not zero")?)
+        .including_deleted();
+    let client = org.client();
+
+    let refused = client.query_pages(query.clone()).try_next().await;
+    let pages: Vec<_> = client
+        .query_pages(query.reading_as::<AssignmentId>())
+        .try_collect()
+        .await?;
+
+    let error = refused.expect_err("the org has no such field");
+    let answer = error.api_errors().ok_or("the org's errors")?;
+    assert_eq!(
+        answer.errors[0].code.listed(),
+        Some(StatusCode::INVALIDFIELD)
+    );
+    assert_eq!(pages[0].records, [AssignmentId { id: FIRST.parse()? }]);
+    assert_eq!(
+        org.soql(),
+        "SELECT Id FROM PermissionSetAssignment WHERE IsActive = true AND AssigneeId IN \
+         (SELECT Id FROM User WHERE IsActive = true) ORDER BY Id DESC LIMIT 10"
+    );
+    assert_eq!(org.paths(), [data_path("queryAll"), data_path("queryAll")]);
+    let requests = org.requests.lock().expect("no test panicked");
+    assert_eq!(
+        requests[1].headers()["Sforce-Query-Options"],
+        "batchSize=200"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_records_of_a_query_are_counted_with_one_request() -> TestResult {
+    let org = Org::default().answering(200, &last_page(11, &[]));
+    let active =
+        Query::<Assignment>::new().matching(PermissionSetAssignmentField::IsActive.equals(true))?;
+
+    let counted = org.client().count(active.count()).await;
+
+    assert_eq!(counted.reply?, 11);
+    assert_eq!(org.paths(), [data_path("query")]);
+    assert_eq!(
+        org.soql(),
+        "SELECT COUNT() FROM PermissionSetAssignment WHERE IsActive = true"
+    );
+    assert_eq!(counted.request.way, RequestWay::Alone);
+    assert_eq!(counted.request.sends, 1);
+    let usage = counted.request.api_usage.ok_or("the usage of the answer")?;
+    assert_eq!((usage.used, usage.limit), (25, 15000));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_count_of_a_tooling_object_states_the_errors_and_the_request() -> TestResult {
+    let org = Org::default().refusing(
+        "INVALID_FIELD",
+        "No such column 'Status' on entity 'ApexClass'.",
+    );
+    let active = Query::<ClassName>::new()
+        .matching(ApexClassField::Status.equals(Picklist::Listed(ApexClassStatusValue::Active)))?;
+
+    let counted = org.client().count(active.count()).await;
+
+    let error = counted.reply.expect_err("the org refused the count");
+    let answer = error.api_errors().ok_or("the org's errors")?;
+    assert_eq!(answer.status, 400);
+    assert_eq!(
+        answer.errors[0].code.listed(),
+        Some(StatusCode::INVALIDFIELD)
+    );
+    assert_eq!(org.paths(), [data_path("tooling/query")]);
+    assert_eq!(counted.request.way, RequestWay::Alone);
+    assert_eq!(counted.request.sends, 1);
     Ok(())
 }
 

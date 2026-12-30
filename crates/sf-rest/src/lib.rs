@@ -131,7 +131,7 @@ pub use query_builder::QueryBuilder;
 
 // Typed queries of records
 pub use records::{
-    BuildQueryError, Condition, CountQuery, FiniteNumber, Literal, NextPage, NoSemiJoin,
+    BuildQueryError, Condition, CountQuery, Counted, FiniteNumber, Literal, NextPage, NoSemiJoin,
     OneSemiJoin, Order, OrderedValue, Page, Pages, PagesPerRequest, ParentField, Query,
     QueryCondition, QueryField, RecordWithParent, SelectedField, SelectedRecord, SemiJoin,
     SemiJoinCount, Subquery, TwoSemiJoins,

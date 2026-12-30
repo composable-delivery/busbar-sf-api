@@ -43,7 +43,7 @@ async fn read(client: BulkApiClient) -> Result<(), Box<dyn std::error::Error>> {
 - **The job stays.** The read never deletes its job. Delete it with `delete_query` and the ID in `job`, which is there after an error too.
 - **Computed records.** A query job gives no record whose `Id` has the key prefix `000`, as observed on `FieldPermissions` and `ObjectPermissions`; pages give them.
 - **Parents.** A parent whose columns are all empty is read as absent: the results do not tell a parent the user cannot read from one with no values.
-- **Objects.** Enable the `sobject-…` features of `busbar-sf-types` for the objects you read. An object of the Tooling API does not compile.
+- **Objects.** Enable the `sobject-…` features of `busbar-sf-types` for the objects you read. A query job for an object of the Tooling API does not compile; `read_by_count` below reads such an object by pages.
 
 ## The records of a query of any size
 
@@ -55,6 +55,7 @@ async fn read(client: BulkApiClient) -> Result<(), Box<dyn std::error::Error>> {
 | states fewer than 50,000 records | goes on with composite requests of five pages |
 | states 50,000 or more | is one query job for the whole query, in place of the first page |
 | states no number, as for a big object | goes on as you say: `UncountedWay::Pages` or `UncountedWay::Job` |
+| is of an object of the Tooling API | goes on with one request for each further page, whatever their number |
 
 ```rust,no_run
 use busbar_sf_bulk::{BulkApiClient, Query, ReadByCount, UncountedWay};
@@ -83,4 +84,6 @@ async fn read(client: BulkApiClient) -> busbar_sf_bulk::Result<()> {
 - **A job that counts fewer.** A job that completes with fewer records processed than the org stated with the first page returns the read to pages, with none of its records. Nothing is compared when the org states no number.
 - **Page sizes.** The query's `page_size` is that of its pages, and `with_page_size` that of the results of the job. Neither is used for the other.
 - **Values.** A parent with no value in any selected field is absent when a job reads it and present when pages do. Give its record type the `Id` to read the same either way.
-- **Every step.** `read_steps` gives each request, the news of the job and the records as they happen.
+- **The number.** `total_size` is the number of records the org states with the first page, read between records, from the first one on. To show the number while the read waits for a query job, read the steps (`read_steps`), which give `ReadStep::TotalSize` before the job.
+- **The Tooling API.** No org has been asked for the pages of a Tooling object by a composite request or a query job, so neither is sent for one.
+- **Every step.** `read_steps` gives each request, the number of records the org states, the news of the job and the records as they happen.
