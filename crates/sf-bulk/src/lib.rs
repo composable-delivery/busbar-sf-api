@@ -98,7 +98,7 @@ pub use types::*;
 // their settings, steps and errors.
 pub use busbar_sf_client::{ApiError, ApiErrorCode, ApiErrors, ApiUsage};
 pub use busbar_sf_rest::{
-    PagesPerRequest, Query, QueryField, RecordWithParent, RequestWay, SelectedField,
+    PagesPerRequest, ParentField, Query, QueryField, RecordWithParent, RequestWay, SelectedField,
     SelectedRecord, SentRequest,
 };
 pub use busbar_sf_types::sobjects::Picklist;

@@ -4,9 +4,9 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::ops::Not;
 
-use busbar_sf_types::sobjects::{RecordField, SObjectDescriptor, SObjectFieldDescriptor};
+use busbar_sf_types::sobjects::{RecordField, SObjectDescriptor};
 
-use super::{BuildQueryError, Literal};
+use super::{BuildQueryError, Literal, SelectedField};
 
 /// A condition on the records of the object whose fields are `F`.
 ///
@@ -32,7 +32,8 @@ use super::{BuildQueryError, Literal};
 /// # }
 /// ```
 ///
-/// A condition on a field of another object does not compile:
+/// A condition on a field of an object that is neither the queried one nor its parent does not
+/// compile. A [`ParentField`](super::ParentField) is a field of a parent:
 ///
 /// ```compile_fail,E0277
 /// use busbar_sf_rest::{Query, QueryField};
@@ -60,7 +61,7 @@ pub(super) enum Clause {
     /// A field compared with one value.
     Compare {
         /// The field.
-        field: &'static SObjectFieldDescriptor,
+        field: SelectedField,
         /// The operator.
         comparison: Comparison,
         /// The value.
@@ -69,14 +70,14 @@ pub(super) enum Clause {
     /// A field that equals one of several values.
     InList {
         /// The field.
-        field: &'static SObjectFieldDescriptor,
+        field: SelectedField,
         /// The values.
         values: Vec<Literal>,
     },
     /// A field with no value.
-    Null(&'static SObjectFieldDescriptor),
+    Null(SelectedField),
     /// A field with a value.
-    NotNull(&'static SObjectFieldDescriptor),
+    NotNull(SelectedField),
     /// Both conditions hold.
     And(Box<Clause>, Box<Clause>),
     /// Either condition holds.
@@ -142,19 +143,22 @@ impl Clause {
     pub(super) fn check(&self, object: &'static SObjectDescriptor) -> Result<(), BuildQueryError> {
         match self {
             Self::Compare { field, value, .. } => {
-                Self::check_filterable(object, field)?;
-                value.check(object, field)
+                Self::check_filterable(object, *field)?;
+                value.check(object, *field)
             }
             Self::InList { field, values } => {
-                Self::check_filterable(object, field)?;
+                Self::check_filterable(object, *field)?;
                 if values.is_empty() {
-                    return Err(BuildQueryError::EmptyList { object, field });
+                    return Err(BuildQueryError::EmptyList {
+                        object,
+                        field: *field,
+                    });
                 }
                 values
                     .iter()
-                    .try_for_each(|value| value.check(object, field))
+                    .try_for_each(|value| value.check(object, *field))
             }
-            Self::Null(field) | Self::NotNull(field) => Self::check_filterable(object, field),
+            Self::Null(field) | Self::NotNull(field) => Self::check_filterable(object, *field),
             Self::And(left, right) | Self::Or(left, right) => {
                 left.check(object)?;
                 right.check(object)
@@ -163,12 +167,12 @@ impl Clause {
         }
     }
 
-    /// Checks that a condition can name `field`, a field of `object`.
+    /// Checks that a condition on the records of `object` can name `field`.
     pub(super) fn check_filterable(
         object: &'static SObjectDescriptor,
-        field: &'static SObjectFieldDescriptor,
+        field: SelectedField,
     ) -> Result<(), BuildQueryError> {
-        if field.filterable {
+        if field.descriptor.filterable {
             Ok(())
         } else {
             Err(BuildQueryError::NotFilterable { object, field })
@@ -185,13 +189,13 @@ impl fmt::Display for Clause {
                 field,
                 comparison,
                 value,
-            } => write!(f, "{} {comparison} {}", field.api_name, value.soql()),
+            } => write!(f, "{field} {comparison} {}", value.soql()),
             Self::InList { field, values } => {
                 let values: Vec<String> = values.iter().map(Literal::soql).collect();
-                write!(f, "{} IN ({})", field.api_name, values.join(", "))
+                write!(f, "{field} IN ({})", values.join(", "))
             }
-            Self::Null(field) => write!(f, "{} = null", field.api_name),
-            Self::NotNull(field) => write!(f, "{} != null", field.api_name),
+            Self::Null(field) => write!(f, "{field} = null"),
+            Self::NotNull(field) => write!(f, "{field} != null"),
             Self::And(left, right) => write!(f, "({left} AND {right})"),
             Self::Or(left, right) => write!(f, "({left} OR {right})"),
             Self::Not(clause) => write!(f, "(NOT {clause})"),

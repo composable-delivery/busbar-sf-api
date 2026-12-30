@@ -4,10 +4,12 @@ use std::fmt;
 
 use busbar_sf_types::sobjects::SObjectFieldDescriptor;
 
-/// One field a [`Query`](super::Query) selects: a field of the record, or one of a parent.
+/// One field a [`Query`](super::Query) selects or compares: a field of the record, or one of a
+/// parent.
 ///
-/// [`SelectedRecord::selected_fields`](super::SelectedRecord::selected_fields) returns those of
-/// a record type. Its [`Display`](fmt::Display) form is the path SOQL and the header line of a
+/// [`SelectedRecord::selected_fields`](super::SelectedRecord::selected_fields) returns those
+/// a record type selects, and [`BuildQueryError`](super::BuildQueryError) names the field of a
+/// refused condition by one. Its [`Display`](fmt::Display) form is the path SOQL and the header line of a
 /// query job's results write, such as `AssigneeId` or `Assignee.Username`.
 ///
 /// # Examples

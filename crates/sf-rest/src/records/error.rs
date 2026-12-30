@@ -3,6 +3,8 @@
 use busbar_sf_types::declared_enum::DeclaredEnum;
 use busbar_sf_types::sobjects::{SObjectDescriptor, SObjectFieldDescriptor};
 
+use super::SelectedField;
+
 /// An error returned when a query has a clause the facts of its object forbid.
 ///
 /// It is returned while the query is built, so no request is sent.
@@ -18,21 +20,23 @@ use busbar_sf_types::sobjects::{SObjectDescriptor, SObjectFieldDescriptor};
 /// let Err(BuildQueryError::NotFilterable { field, .. }) = refused else {
 ///     panic!("a class body cannot be filtered on");
 /// };
-/// assert_eq!(field, ApexClassField::Body.descriptor());
+/// assert_eq!(field.descriptor, ApexClassField::Body.descriptor());
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum BuildQueryError {
     /// A condition on a field whose descriptor says it is not filterable.
-    #[error("{}.{} cannot be filtered on", object.api_name, field.api_name)]
+    #[error("{}.{field} cannot be filtered on", object.api_name)]
+    #[non_exhaustive]
     NotFilterable {
-        /// The object the field belongs to.
+        /// The object whose records the condition narrows.
         object: &'static SObjectDescriptor,
-        /// The field of the condition.
-        field: &'static SObjectFieldDescriptor,
+        /// The field of the condition, of the object or of its parent.
+        field: SelectedField,
     },
     /// An order by a field whose descriptor says it is not sortable.
     #[error("{}.{} cannot be sorted by", object.api_name, field.api_name)]
+    #[non_exhaustive]
     NotSortable {
         /// The object the field belongs to.
         object: &'static SObjectDescriptor,
@@ -40,28 +44,31 @@ pub enum BuildQueryError {
         field: &'static SObjectFieldDescriptor,
     },
     /// A condition that a field is in a list, with no value in the list, which SOQL cannot write.
-    #[error("{}.{} is compared with an empty list", object.api_name, field.api_name)]
+    #[error("{}.{field} is compared with an empty list", object.api_name)]
+    #[non_exhaustive]
     EmptyList {
-        /// The object the field belongs to.
+        /// The object whose records the condition narrows.
         object: &'static SObjectDescriptor,
-        /// The field of the condition.
-        field: &'static SObjectFieldDescriptor,
+        /// The field of the condition, of the object or of its parent.
+        field: SelectedField,
     },
     /// A field compared with a value of a type the field does not hold, by the table of
     /// [`Literal`](super::Literal).
     #[error(
-        "{}.{} is of type {} and is compared with a value of another type",
-        object.api_name, field.api_name, field.field_type.as_str()
+        "{}.{field} is of type {} and is compared with a value of another type",
+        object.api_name, field.descriptor.field_type.as_str()
     )]
+    #[non_exhaustive]
     WrongValueType {
-        /// The object the field belongs to.
+        /// The object whose records the condition narrows.
         object: &'static SObjectDescriptor,
-        /// The field of the condition.
-        field: &'static SObjectFieldDescriptor,
+        /// The field of the condition, of the object or of its parent.
+        field: SelectedField,
     },
     /// A semi-join by a field, of the query or of its [`Subquery`](super::Subquery), whose type
     /// is neither `id` nor `reference`.
     #[error("{}.{} holds no record ID, so a semi-join cannot use it", object.api_name, field.api_name)]
+    #[non_exhaustive]
     NotAnId {
         /// The object the field belongs to.
         object: &'static SObjectDescriptor,
@@ -74,6 +81,7 @@ pub enum BuildQueryError {
         "{}.{} and {}.{} hold the IDs of different objects, so a semi-join cannot compare them",
         object.api_name, field.api_name, subquery_object.api_name, subquery_field.api_name
     )]
+    #[non_exhaustive]
     IdsOfDifferentObjects {
         /// The object of the query.
         object: &'static SObjectDescriptor,

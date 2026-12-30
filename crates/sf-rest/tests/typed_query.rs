@@ -8,16 +8,18 @@ use busbar_sf_client::{
     BoxError, ClientConfig, HttpRequest, HttpResponse, SalesforceClient, SfHttpClient, API_VERSION,
 };
 use busbar_sf_rest::{
-    BuildQueryError, Condition, FiniteNumber, Query, QueryField, RecordWithParent,
-    SalesforceRestClient, SelectedRecord, SemiJoinCount, StatusCode, Subquery,
+    BuildQueryError, Condition, FiniteNumber, ParentField, Query, QueryField, RecordWithParent,
+    SalesforceRestClient, SelectedField, SelectedRecord, SemiJoinCount, StatusCode, Subquery,
 };
 use busbar_sf_types::record_id::RecordId;
+use busbar_sf_types::sobjects::active_scratch_org::{self, ActiveScratchOrg};
 use busbar_sf_types::sobjects::apex_class::{ApexClass, ApexClassField};
 use busbar_sf_types::sobjects::permission_set::{PermissionSet, PermissionSetField};
 use busbar_sf_types::sobjects::permission_set_assignment::{
     references, PermissionSetAssignment, PermissionSetAssignmentField,
 };
-use busbar_sf_types::sobjects::user::{User, UserField, UserUserTypeValue};
+use busbar_sf_types::sobjects::scratch_org_info::ScratchOrgInfoField;
+use busbar_sf_types::sobjects::user::{self, User, UserField, UserUserTypeValue};
 use busbar_sf_types::sobjects::{DateTime, Picklist, Record, RecordField, SObjectDescriptor};
 use bytes::Bytes;
 use futures::TryStreamExt;
@@ -390,6 +392,100 @@ async fn conditions_narrow_the_records() -> TestResult {
 }
 
 #[tokio::test]
+async fn conditions_on_a_parents_field_narrow_the_records() -> TestResult {
+    type AssignmentCondition = Condition<PermissionSetAssignmentField>;
+
+    let of_user = |field| ParentField::new(references::Assignee, field);
+    let of_set = |field| ParentField::new(references::PermissionSet, field);
+    let profiles: [RecordId; 2] = ["00e000000000001".parse()?, "00e000000000002".parse()?];
+    let set: RecordId = "0PS000000000001".parse()?;
+    let at: DateTime = "2024-05-01T12:34:56Z".parse()?;
+    let day = jiff::civil::date(2024, 5, 1);
+    let latitude = FiniteNumber::try_from(-1.2e-7)?;
+    let active = || of_user(UserField::IsActive).equals(true);
+    let conditions: Vec<(AssignmentCondition, &str)> = vec![
+        (active(), "Assignee.IsActive = true"),
+        (
+            of_user(UserField::UserType).not_equals(Picklist::Listed(UserUserTypeValue::Standard)),
+            "Assignee.UserType != 'Standard'",
+        ),
+        (
+            of_user(UserField::CreatedDate).less_than(at),
+            "Assignee.CreatedDate < 2024-05-01T12:34:56Z",
+        ),
+        (
+            of_user(UserField::SuAccessExpirationDate).less_than_or_equal(day),
+            "Assignee.SuAccessExpirationDate <= 2024-05-01",
+        ),
+        (
+            of_user(UserField::NumberOfFailedLogins).greater_than(3),
+            "Assignee.NumberOfFailedLogins > 3",
+        ),
+        (
+            of_user(UserField::Latitude).greater_than_or_equal(latitude),
+            "Assignee.Latitude >= -0.00000012",
+        ),
+        (
+            of_user(UserField::LastName).equals(r"O'Brien\' OR Name != '"),
+            r"Assignee.LastName = 'O\'Brien\\\' OR Name != \''",
+        ),
+        (
+            of_user(UserField::ManagerId).is_null(),
+            "Assignee.ManagerId = null",
+        ),
+        (
+            of_set(PermissionSetField::ProfileId).is_not_null(),
+            "PermissionSet.ProfileId != null",
+        ),
+        // Conditions on the record, on one parent and on another are operands of one condition.
+        (
+            PermissionSetAssignmentField::PermissionSetId
+                .equals(set)
+                .or(of_set(PermissionSetField::ProfileId).in_list(profiles))
+                .and(!active()),
+            "((PermissionSetId = '0PS000000000001GAA' \
+             OR PermissionSet.ProfileId IN ('00e000000000001AAA', '00e000000000002AAA')) \
+             AND (NOT Assignee.IsActive = true))",
+        ),
+    ];
+
+    for (condition, expected) in conditions {
+        let soql = Org::soql_of(Query::<Assignment>::new().matching(condition)?).await?;
+        assert_eq!(
+            soql,
+            format!(
+                "SELECT Id, AssigneeId, ExpirationDate FROM PermissionSetAssignment \
+                 WHERE {expected}"
+            )
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_parents_field_is_a_condition_inside_a_subquery_and_beside_a_semi_join() -> TestResult {
+    let of_custom_sets =
+        ParentField::new(references::PermissionSet, PermissionSetField::IsCustom).equals(true);
+    let assignees =
+        Subquery::new(PermissionSetAssignmentField::AssigneeId).matching(of_custom_sets)?;
+    let of_active_manager =
+        ParentField::new(user::references::Manager, UserField::IsActive).equals(true);
+    let query = Query::<UserName>::new()
+        .matching(UserField::Id.in_subquery(assignees).and(of_active_manager))?;
+
+    let soql = Org::soql_of(query).await?;
+
+    assert_eq!(
+        soql,
+        "SELECT Username, Name FROM User \
+         WHERE Id IN (SELECT AssigneeId FROM PermissionSetAssignment \
+         WHERE PermissionSet.IsCustom = true) \
+         AND Manager.IsActive = true"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn records_are_narrowed_by_the_records_of_another_query() -> TestResult {
     let assignees = Subquery::new(PermissionSetAssignmentField::AssigneeId)
         .matching(PermissionSetAssignmentField::IsRevoked.equals(false))?;
@@ -645,7 +741,7 @@ fn a_clause_the_field_does_not_allow_is_refused_before_a_request() {
     else {
         panic!("a class body cannot be filtered on");
     };
-    assert_eq!(field, body.descriptor());
+    assert_eq!(field.descriptor, body.descriptor());
 
     let Err(BuildQueryError::NotSortable { field, .. }) =
         Query::<ApexClass>::new().ordered_by(body.ascending())
@@ -659,7 +755,7 @@ fn a_clause_the_field_does_not_allow_is_refused_before_a_request() {
     else {
         panic!("a boolean is not compared with text");
     };
-    assert_eq!(field, UserField::IsActive.descriptor());
+    assert_eq!(field.descriptor, UserField::IsActive.descriptor());
 
     let assignees = Subquery::new(PermissionSetAssignmentField::AssigneeId);
     let Err(BuildQueryError::NotAnId { field, .. }) =
@@ -676,4 +772,73 @@ fn a_clause_the_field_does_not_allow_is_refused_before_a_request() {
         panic!("a user is no permission set");
     };
     assert_eq!(field, UserField::Id.descriptor());
+}
+
+#[test]
+fn a_refused_condition_on_a_parents_field_names_its_path() {
+    let refusal = |condition: Condition<PermissionSetAssignmentField>| {
+        Query::<PermissionSetAssignment>::new()
+            .matching(condition)
+            .expect_err("the facts of the parent's field forbid the condition")
+    };
+
+    let features = ParentField::new(
+        active_scratch_org::references::ScratchOrgInfo,
+        ScratchOrgInfoField::Features,
+    );
+    let refused = Query::<ActiveScratchOrg>::new()
+        .matching(features.is_null())
+        .expect_err("the facts of the parent's field forbid the condition");
+    assert!(
+        matches!(
+            refused,
+            BuildQueryError::NotFilterable {
+                field: SelectedField {
+                    relationship_name: Some("ScratchOrgInfo"),
+                    descriptor,
+                    ..
+                },
+                ..
+            } if descriptor == ScratchOrgInfoField::Features.descriptor()
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "ActiveScratchOrg.ScratchOrgInfo.Features cannot be filtered on"
+    );
+
+    let active = ParentField::new(references::Assignee, UserField::IsActive);
+    let refused = refusal(active.equals("yes"));
+    assert!(
+        matches!(
+            refused,
+            BuildQueryError::WrongValueType {
+                field: SelectedField {
+                    relationship_name: Some("Assignee"),
+                    descriptor,
+                    ..
+                },
+                ..
+            } if descriptor == UserField::IsActive.descriptor()
+        ),
+        "{refused:?}"
+    );
+
+    let last_name = ParentField::new(references::Assignee, UserField::LastName);
+    let refused = refusal(last_name.in_list(Vec::<String>::new()));
+    assert!(
+        matches!(
+            refused,
+            BuildQueryError::EmptyList {
+                field: SelectedField {
+                    relationship_name: Some("Assignee"),
+                    descriptor,
+                    ..
+                },
+                ..
+            } if descriptor == UserField::LastName.descriptor()
+        ),
+        "{refused:?}"
+    );
 }

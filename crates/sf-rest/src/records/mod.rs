@@ -9,6 +9,7 @@
 //! | [`PagesPerRequest`] | the most pages of one composite request |
 //! | [`CountQuery`] | the request of the number of records of a query |
 //! | [`QueryField`] | the conditions and orders a field takes |
+//! | [`ParentField`] | a field of a parent, in a condition |
 //! | [`RecordWithParent`] | a record type with the parent of a reference |
 
 mod composite_pages;
@@ -24,6 +25,7 @@ mod order;
 mod page;
 mod pages_per_request;
 mod pages_read;
+mod parent_field;
 mod query;
 mod record_with_parent;
 mod selected_field;
@@ -44,6 +46,7 @@ pub use order::Order;
 pub use page::{Page, Pages};
 pub use pages_per_request::PagesPerRequest;
 pub(crate) use pages_read::PagesRead;
+pub use parent_field::ParentField;
 pub use query::Query;
 pub use record_with_parent::RecordWithParent;
 pub use selected_field::SelectedField;

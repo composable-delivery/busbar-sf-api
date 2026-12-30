@@ -35,7 +35,7 @@ busbar-sf-types.workspace = true
 
 [dev-dependencies]
 # The objects the tests and doc examples read.
-busbar-sf-types = { workspace = true, features = ["sobject-apex-class", "sobject-permission-set", "sobject-permission-set-assignment", "sobject-user"] }
+busbar-sf-types = { workspace = true, features = ["sobject-active-scratch-org", "sobject-apex-class", "sobject-permission-set", "sobject-permission-set-assignment", "sobject-scratch-org-info", "sobject-user"] }
 tower.workspace = true
 http.workspace = true
 bytes.workspace = true

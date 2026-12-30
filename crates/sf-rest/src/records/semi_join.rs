@@ -11,6 +11,7 @@ use super::condition::Clause;
 use super::constant_text::is_same_text;
 use super::semi_join_count::sealed::Plus;
 use super::subquery::Selection;
+use super::SelectedField;
 use super::{BuildQueryError, Condition, NoSemiJoin, OneSemiJoin, SemiJoinCount, Subquery};
 
 /// A condition that a field equals one, or none, of the values a [`Subquery`] selects.
@@ -194,7 +195,11 @@ impl Conjunct {
             Self::SemiJoin {
                 field, selection, ..
             } => {
-                Clause::check_filterable(object, field)?;
+                let compared = SelectedField {
+                    relationship_name: None,
+                    descriptor: field,
+                };
+                Clause::check_filterable(object, compared)?;
                 let targets = Self::id_targets(object, field)?;
                 let selected = Self::id_targets(selection.object, selection.field)?;
                 let is_unstated = targets.is_empty() || selected.is_empty();

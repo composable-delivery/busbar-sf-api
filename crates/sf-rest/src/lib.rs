@@ -132,9 +132,9 @@ pub use query_builder::QueryBuilder;
 // Typed queries of records
 pub use records::{
     BuildQueryError, Condition, CountQuery, FiniteNumber, Literal, NextPage, NoSemiJoin,
-    OneSemiJoin, Order, OrderedValue, Page, Pages, PagesPerRequest, Query, QueryCondition,
-    QueryField, RecordWithParent, SelectedField, SelectedRecord, SemiJoin, SemiJoinCount, Subquery,
-    TwoSemiJoins,
+    OneSemiJoin, Order, OrderedValue, Page, Pages, PagesPerRequest, ParentField, Query,
+    QueryCondition, QueryField, RecordWithParent, SelectedField, SelectedRecord, SemiJoin,
+    SemiJoinCount, Subquery, TwoSemiJoins,
 };
 
 // Typed requests as parts of composite batches

@@ -59,7 +59,7 @@ async fn print_active_users(
 
 - Each page is requested when the stream is polled for it. Drop the stream to stop.
 - `Page::total_size` is `None` when the org does not state the number of records.
-- A field of another object is not a condition of the query: it does not compile. A condition the object's facts forbid, such as one on a field that is not filterable, is a `BuildQueryError` before any request.
+- A field of a parent is a condition through `ParentField::new(reference, field)`, such as `ParentField::new(references::Assignee, UserField::IsActive).equals(true)`. A field of an object that is neither the queried one nor its parent does not compile. A condition the object's facts forbid, such as one on a field that is not filterable, is a `BuildQueryError` before any request.
 - In a struct of your own, list in `FIELDS` every member it reads. The compiler does not compare the two, and an `Option` member left out is read as `None`.
 - A condition on a field with a fraction takes a `FiniteNumber`, made from an `f64`.
 - `including_deleted` reads deleted and archived records too, and `page_size` asks for smaller pages.

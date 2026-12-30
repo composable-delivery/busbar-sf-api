@@ -7,7 +7,7 @@ use busbar_sf_types::sobjects::{
 };
 use jiff::civil::Date;
 
-use super::{BuildQueryError, FiniteNumber};
+use super::{BuildQueryError, FiniteNumber, SelectedField};
 
 /// A value a field is compared with, as a query writes it.
 ///
@@ -71,13 +71,13 @@ enum Value {
 }
 
 impl Literal {
-    /// Checks that `field`, a field of `object`, takes a value of this type.
+    /// Checks that `field`, in a condition on the records of `object`, takes a value of this type.
     pub(super) fn check(
         &self,
         object: &'static SObjectDescriptor,
-        field: &'static SObjectFieldDescriptor,
+        field: SelectedField,
     ) -> Result<(), BuildQueryError> {
-        if self.value.suits(field) {
+        if self.value.suits(field.descriptor) {
             Ok(())
         } else {
             Err(BuildQueryError::WrongValueType { object, field })

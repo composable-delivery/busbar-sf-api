@@ -9,11 +9,13 @@ use std::time::Duration;
 use busbar_sf_client::{
     BoxError, ClientConfig, HttpRequest, HttpResponse, SalesforceClient, SfHttpClient, API_VERSION,
 };
-use busbar_sf_rest::{PartError, Query, RequestWay, SalesforceRestClient, StatusCode};
+use busbar_sf_rest::{
+    ParentField, PartError, Query, QueryField, RequestWay, SalesforceRestClient, StatusCode,
+};
 use busbar_sf_types::record_id::RecordId;
 use busbar_sf_types::sobjects::apex_class::{ApexClass, ApexClassField};
 use busbar_sf_types::sobjects::permission_set_assignment::{
-    PermissionSetAssignment, PermissionSetAssignmentField,
+    references, PermissionSetAssignment, PermissionSetAssignmentField,
 };
 use busbar_sf_types::sobjects::user::{User, UserField};
 use busbar_sf_types::sobjects::{Record, SObjectDescriptor};
@@ -68,8 +70,8 @@ impl Record for ClassName {
 
 const ASSIGNMENT: &str = "0Pa000000000001CAA";
 
-/// An org with one assignment and one Apex class, whose users have no alias, that keeps the
-/// number of parts of each batch it received.
+/// An org with one assignment, to an active user, and one Apex class, whose users have no alias,
+/// that keeps the number of parts of each batch it received.
 ///
 /// It takes longer to answer its first batch than any other.
 #[derive(Clone, Default)]
@@ -166,6 +168,11 @@ impl Org {
                 });
                 json!({"totalSize": 1, "done": true, "records": [record]})
             }
+            (
+                "query",
+                "SELECT Id FROM PermissionSetAssignment WHERE Assignee.IsActive = false"
+                | "SELECT COUNT() FROM PermissionSetAssignment WHERE Assignee.IsActive = false",
+            ) => json!({"totalSize": 0, "done": true, "records": []}),
             ("query", "SELECT Alias FROM User") => {
                 let message = "No such column 'Alias' on entity 'User'.";
                 return json!({
@@ -238,6 +245,21 @@ async fn each_part_of_a_batch_is_answered_as_its_own_type() -> TestResult {
     let ways: Vec<_> = batched.requests.iter().map(|request| request.way).collect();
     assert_eq!(ways, [RequestWay::CompositeBatch]);
     assert_eq!(*org.batches.lock().expect("no test panicked"), [4]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_condition_on_a_parents_field_narrows_a_page_and_a_count() -> TestResult {
+    let client = Org::default().client(ClientConfig::builder().without_retry().build());
+    let of_inactive_users =
+        ParentField::new(references::Assignee, UserField::IsActive).equals(false);
+    let assignments = Query::<Assignment>::new().matching(of_inactive_users)?;
+    let count = assignments.count();
+
+    let (page, counted) = client.batch((assignments, count)).await.replies;
+
+    assert_eq!(page?.records, []);
+    assert_eq!(counted?, 0);
     Ok(())
 }
 
