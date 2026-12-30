@@ -2,7 +2,7 @@
 //!
 //! Handles CRUD operations, queries, describe, and basic REST endpoints.
 use super::error::*;
-use busbar_sf_rest::SalesforceRestClient;
+use busbar_sf_rest::{OrgLimits, SalesforceRestClient};
 use busbar_sf_wasm_types::*;
 
 /// Execute a SOQL query.
@@ -211,10 +211,8 @@ pub(crate) async fn handle_search(
 }
 
 /// Get API limits.
-pub(crate) async fn handle_limits(
-    client: &SalesforceRestClient,
-) -> BridgeResult<serde_json::Value> {
-    match client.limits().await {
+pub(crate) async fn handle_limits(client: &SalesforceRestClient) -> BridgeResult<OrgLimits> {
+    match client.limits().await.reply {
         Ok(result) => BridgeResult::ok(result),
         Err(e) => {
             let (code, message) = sanitize_rest_error(&e);

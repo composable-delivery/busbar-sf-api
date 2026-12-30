@@ -2,11 +2,64 @@ use serde::de::DeserializeOwned;
 use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::{soql, url as url_security};
+use busbar_sf_client::ResponseBody;
+use busbar_sf_types::record_id::RecordId;
+use busbar_sf_types::sobjects::Record;
 
+use crate::binary_field::BinaryFieldFacts;
 use crate::error::{Error, ErrorKind, Result};
+use crate::{BinaryField, Replied, RequestWay, SentRequest};
 
 impl super::SalesforceRestClient {
+    /// Asks for the content of the binary field `F` of the record `id`, to be read as it arrives.
+    ///
+    /// The [`reply`](Replied::reply) comes with the headers of the answer. Its
+    /// [`ResponseBody`] is a stream of the bytes that holds none it has given and has no limit on
+    /// its length. A body that sends nothing for
+    /// [`ClientConfig::body_idle_timeout`](crate::ClientConfig) ends with a
+    /// [`ClientError`](crate::ClientError) of the kind
+    /// [`ClientErrorKind::BodyIdle`](crate::ClientErrorKind::BodyIdle). The request is sent again
+    /// as the client's retry configuration allows until the org answers, and not after the body has
+    /// begun.
+    ///
+    /// A failure is the reply too, so the [`request`](Replied::request) is stated either way. When
+    /// the org answered with errors, [`Error::api_errors`] holds them and the HTTP status: an org
+    /// was observed to answer the ID of no record with `MALFORMED_ID`.
+    ///
+    /// [`BinaryField`] has an example.
+    pub async fn binary_field<F: BinaryField>(&self, id: RecordId) -> Replied<ResponseBody> {
+        let object = <F::Record as Record>::DESCRIPTOR.api_name;
+        let field = const { BinaryFieldFacts::<F>::FIELD }.api_name;
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("binary_field", sobject = object, %id, field));
+        async move {
+            let url = self
+                .client
+                .rest_url(&format!("sobjects/{object}/{id}/{field}"));
+            let mut request = SentRequest::new(RequestWay::Alone, 0, None);
+            let reply = match self.client.execute_streamed(self.client.get(&url)).await {
+                Ok(response) => {
+                    request.sends = response.sends();
+                    request.api_usage = response.api_usage();
+                    Ok(response.into_body())
+                }
+                Err(error) => {
+                    request.sends = error.sends().unwrap_or(0);
+                    Err(Error::from(error))
+                }
+            };
+            Replied::new(reply, request)
+        }
+        .instrument(span)
+        .await
+    }
+
     /// Get binary blob content from an SObject field (e.g., Attachment body, Document body).
+    ///
+    /// The whole content is held in memory. [`binary_field`](Self::binary_field) reads it as it
+    /// arrives.
     pub async fn get_blob(&self, sobject: &str, id: &str, blob_field: &str) -> Result<Vec<u8>> {
         let span = self
             .client

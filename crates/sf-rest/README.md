@@ -170,3 +170,35 @@ async fn print_sizes(client: &SalesforceRestClient) {
 - **Requests.** `requests()` of the pages or replies has one `SentRequest` for each request, with the way it travelled.
 - **A resource of your own** is a part when its type implements `BatchPart`.
 - **The Tooling API.** A first page or a count of its objects can be a part of a batch. No org has been asked for their further pages as parts, so `composite_pages` asks for each page of a Tooling object alone, as `query_pages` does.
+
+## Limits, resources, records by ID and binary fields
+
+```rust,no_run
+use busbar_sf_rest::{LimitName, ResourceName, SalesforceRestClient};
+use busbar_sf_types::record_id::RecordId;
+use busbar_sf_types::sobjects::user::User;
+use futures::TryStreamExt;
+
+async fn print_org(
+    client: &SalesforceRestClient,
+    ids: Vec<RecordId>,
+) -> Result<(), busbar_sf_rest::Error> {
+    let limits = client.limits().await.reply?;
+    if let Some(limit) = limits.get(&LimitName::new("DailyApiRequests")) {
+        println!("{} of {} requests left", limit.remaining, limit.max);
+    }
+    let resources = client.resources().await.reply?;
+    println!("{:?}", resources.address(&ResourceName::new("jobs")));
+
+    let mut users = client.retrieve_records::<User>(ids);
+    while let Some(user) = users.try_next().await? {
+        println!("{}: {}", user.id, user.record.is_some());
+    }
+    Ok(())
+}
+```
+
+- **Limits.** `OrgLimits` holds every limit the org sends. An entry of another form does not fail the read, and `unread` gives its name.
+- **Records by ID.** `retrieve_records` asks for up to 2,000 IDs in one request and splits a longer list. It gives one `RetrievedRecord` for each ID, in the order asked, whose `record` is `None` when the org gave none.
+- **Binary fields.** `binary_field` gives the content of a `base64` field, such as the body of an event log file, as a `ResponseBody`: the bytes arrive as they are read, and none are kept. A type that implements `BinaryField` names the record type and the field.
+- **Requests.** `limits`, `resources` and `binary_field` return `Replied`, and `retrieve_records` has `requests()`: each request with the times it was sent and the API usage.

@@ -17,6 +17,8 @@
 //! | [`GroupedRecords`] | the groups of one query, as a stream |
 //! | [`GroupedPage`] | the groups of one answer, the reply to a part of a batch |
 //! | [`NextGroups`] | the groups after those of a page |
+//! | [`RetrievedRecords`] | the records of given IDs, as a stream |
+//! | [`RetrievedRecord`] | the record of one of those IDs, or that the org gave none |
 
 mod aggregate;
 mod column;
@@ -47,6 +49,8 @@ mod pages_read;
 mod parent_field;
 mod query;
 mod record_with_parent;
+mod retrieved_record;
+mod retrieved_records;
 mod selected_field;
 mod selected_record;
 mod semi_join;
@@ -55,6 +59,7 @@ mod subquery;
 
 pub use aggregate::{Aggregate, AggregateFunction};
 pub use condition::Condition;
+pub(crate) use constant_text::is_same_text;
 pub use count_query::CountQuery;
 pub use counted::Counted;
 pub use error::BuildQueryError;
@@ -76,6 +81,8 @@ pub(crate) use pages_read::PagesRead;
 pub use parent_field::ParentField;
 pub use query::Query;
 pub use record_with_parent::RecordWithParent;
+pub use retrieved_record::RetrievedRecord;
+pub use retrieved_records::RetrievedRecords;
 pub use selected_field::SelectedField;
 pub use selected_record::SelectedRecord;
 pub use semi_join::{QueryCondition, SemiJoin};

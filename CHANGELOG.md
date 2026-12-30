@@ -59,6 +59,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `busbar-sf-client`: `RetryCondition::Unavailable` sends a request again after the faults of `AnyFault` but HTTP 500, and `execute_any_status` of `SfHttpClient` and `SalesforceClient` sends a request again as its condition says and returns the last answer whatever its status.
 - `busbar-sf-client`: `ClientConfig::span` returns the span of a client's method, disabled when `enable_tracing` is false.
 
+- `busbar-sf-rest`: `SalesforceRestClient::resources` asks for the resources of the REST API, as `ToolingClient::resources` of `busbar-sf-tooling` does for those of the Tooling API. Both give `VersionResources`: every resource the org lists, a `ResourceName` with its `ResourceAddress`.
+- `busbar-sf-rest`: `OrgLimits` holds every limit an org sends, a `LimitName` with its `Limit`. An entry that has not the form of a limit does not fail the read: `OrgLimits::unread`, and `Limit::unread` for a member of a limit, give its name.
+- `busbar-sf-rest`: `SalesforceRestClient::retrieve_records` reads the records of given IDs as a record type `R`, up to 2,000 IDs to a request, and returns `RetrievedRecords<R>`: a stream of one `RetrievedRecord<R>` for each ID, in the order asked, whose `record` is `None` when the org gave none. An object that is not retrieveable and one of the Tooling API do not compile. An answer with another number of records than IDs asked is `ErrorKind::UnexpectedRecordCount`.
+- `busbar-sf-rest`: `SalesforceRestClient::binary_field` gives the content of a binary field of one record as a `ResponseBody`, a stream of bytes that arrive. The field is a type that implements `BinaryField`, which names its record type; one its object does not have, and one that holds no binary content, do not compile.
+- `busbar-sf-rest`: `Replied<T>` is the reply to one request sent alone, or its error, with the `SentRequest`. `Counted` is `Replied<u64>`.
+- `busbar-sf-rest`: `ClientError` and `ClientErrorKind` are the error of `busbar-sf-client` and its kind, which a `ResponseBody` ends with.
+
+### Breaking: the limits of an org and the resources of the Tooling API are typed
+
+`SalesforceRestClient::limits` returns `Replied<OrgLimits>` and `ToolingClient::resources` returns `Replied<VersionResources, Error>`, where both returned `Result<serde_json::Value>`. These do not compile:
+
+| Code | Repair |
+|---|---|
+| `client.limits().await?` | `client.limits().await.reply?` |
+| `limits["DailyApiRequests"]["Max"]` | `limits.get(&LimitName::new("DailyApiRequests")).map(\|limit\| limit.max)`; what is left is `limit.remaining` |
+| a limit nested in one, such as `limits["DailyApiRequests"]["My App"]` | `limit.nested(&LimitName::new("My App"))`, a `Limit` again; `limit.iter_nested()` gives all of them |
+| `client.resources().await?` of a `ToolingClient` | `client.resources().await.reply?` |
+| `resources["query"]` | `resources.address(&ResourceName::new("query"))` |
+| either value where a `serde_json::Value` is needed | `serde_json::to_value(&limits)?`, with the JSON the org sent |
+
 ### Breaking: a request states the number of times it was sent
 
 These do not compile:

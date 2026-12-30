@@ -128,6 +128,15 @@ pub enum ErrorKind {
         /// The parts answered.
         answered: usize,
     },
+    /// An answer to a request for the records of given IDs with another number of records than IDs
+    /// asked, so no record can be told to be that of an ID.
+    #[error("the org answered {answered} records for the {asked} IDs asked")]
+    UnexpectedRecordCount {
+        /// The IDs asked.
+        asked: usize,
+        /// The records answered, those that are null included.
+        answered: usize,
+    },
     /// A part of a composite request or a composite batch that has no reply: the org refused it,
     /// its batch failed, or its answer cannot be read. A page [`composite_pages`] asked for is
     /// such a part.

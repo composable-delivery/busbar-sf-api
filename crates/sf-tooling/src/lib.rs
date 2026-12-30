@@ -64,3 +64,8 @@ pub use busbar_sf_rest::{
     CompositeTreeRecord, CompositeTreeRequest, CompositeTreeResponse, CompositeTreeResult,
     DescribeGlobalResult, DescribeSObjectResult,
 };
+
+// Re-export the types of the resources of the Tooling API and of the request for them
+pub use busbar_sf_rest::{
+    ApiUsage, Replied, RequestWay, ResourceAddress, ResourceName, SentRequest, VersionResources,
+};

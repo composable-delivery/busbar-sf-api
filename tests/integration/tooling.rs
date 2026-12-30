@@ -566,10 +566,18 @@ async fn test_tooling_resources() {
     let client = ToolingClient::new(creds.instance_url(), creds.access_token())
         .expect("Failed to create Tooling client");
 
-    let result = client.resources().await.expect("resources should succeed");
+    let resources = client
+        .resources()
+        .await
+        .reply
+        .expect("resources should succeed");
 
-    // The resources endpoint should return something (it's a JSON map)
-    assert!(result.is_object(), "Resources should return a JSON object");
+    assert!(
+        resources
+            .address(&busbar_sf_tooling::ResourceName::new("query"))
+            .is_some(),
+        "the Tooling API should list its query resource"
+    );
 }
 
 // ============================================================================

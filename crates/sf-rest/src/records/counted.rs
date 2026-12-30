@@ -1,16 +1,8 @@
 //! [`Counted`].
 
-use crate::error::Result;
-use crate::SentRequest;
+use crate::Replied;
 
 /// The reply to a [`CountQuery`](super::CountQuery) that
-/// [`count`](crate::SalesforceRestClient::count) sent alone, with the request that carried it.
-#[derive(Debug)]
-#[non_exhaustive]
-#[must_use = "the reply may be an error"]
-pub struct Counted {
-    /// The number of records, or the error in its place.
-    pub reply: Result<u64>,
-    /// The request. One the org refused or did not answer is stated too.
-    pub request: SentRequest,
-}
+/// [`count`](crate::SalesforceRestClient::count) sent alone: the number of records, with the
+/// request that carried it.
+pub type Counted = Replied<u64>;

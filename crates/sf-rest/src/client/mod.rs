@@ -28,6 +28,7 @@ mod process;
 mod query;
 mod quick_actions;
 mod records;
+mod resources;
 mod scheduler;
 mod search;
 mod standalone;
@@ -212,7 +213,7 @@ mod tests {
             .await;
         let client = SalesforceRestClient::new(server.uri(), "token").unwrap();
 
-        client.limits().await.unwrap();
+        client.limits().await.reply.unwrap();
     }
 
     #[test]

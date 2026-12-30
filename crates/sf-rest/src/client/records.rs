@@ -1,7 +1,11 @@
+use busbar_sf_types::record_id::RecordId;
+use busbar_sf_types::sobjects::Record;
+
 use crate::error::{Error, Result};
 use crate::records::{
     CountQuery, Counted, GroupedQuery, GroupedRecord, GroupedRecords, NextGroups, NextPage,
-    NoSemiJoin, Operation, Pages, PagesPerRequest, PagesRead, Query, SelectedRecord, SemiJoinCount,
+    NoSemiJoin, Operation, Pages, PagesPerRequest, PagesRead, Query, RetrievedRecords,
+    SelectedRecord, SemiJoinCount,
 };
 use crate::{RequestWay, SentRequest};
 
@@ -121,6 +125,71 @@ impl super::SalesforceRestClient {
     {
         let read = PagesRead::<R, NoSemiJoin>::after(self.clone(), next, Some(most));
         Pages::new(read)
+    }
+
+    /// Returns what the org has for each of `ids`, in the order asked, as a stream: the record,
+    /// read as `R`, or that the org gave none.
+    ///
+    /// One request asks for up to 2,000 IDs, the most an org takes, with the sObject Collections
+    /// resource. More are asked for in several requests, one after the other, each sent when the
+    /// stream is polled for a record it brings. `ids` is read as far as the next request needs. No
+    /// ID sends no request.
+    ///
+    /// It does not compile for an object whose descriptor says it is not retrieveable, for an object
+    /// of the Tooling API, or for a record type with no fields or whose `Field` is the field enum of
+    /// another object than its `DESCRIPTOR`. The compiler reports each when it builds the code, not
+    /// in `cargo check`. A [`RecordWithParent`](crate::RecordWithParent) is no [`Record`] and does
+    /// not compile either.
+    ///
+    /// # Errors
+    ///
+    /// The stream ends with an [`Error`](crate::Error) when a request fails, after the records of
+    /// the requests before it. When the org answered with errors,
+    /// [`Error::api_errors`](crate::Error::api_errors) holds them and the HTTP status. The kind is
+    /// [`ErrorKind::UnexpectedRecordCount`](crate::ErrorKind::UnexpectedRecordCount) when an answer
+    /// does not have one record or null for each ID asked.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use busbar_sf_rest::SalesforceRestClient;
+    /// use busbar_sf_types::record_id::RecordId;
+    /// use busbar_sf_types::sobjects::user::User;
+    /// use futures::TryStreamExt;
+    ///
+    /// # async fn example(client: SalesforceRestClient, ids: Vec<RecordId>) -> busbar_sf_rest::Result<()> {
+    /// let mut users = client.retrieve_records::<User>(ids);
+    /// while let Some(user) = users.try_next().await? {
+    ///     match user.record {
+    ///         Some(record) => println!("{}: {:?}", user.id, record.username),
+    ///         None => println!("{}: no record", user.id),
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// An object of the Tooling API:
+    ///
+    /// ```compile_fail,E0080
+    /// use busbar_sf_rest::SalesforceRestClient;
+    /// use busbar_sf_types::sobjects::apex_class::ApexClass;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let client = SalesforceRestClient::new("https://example.my.salesforce.com", "example")?;
+    /// let classes = client.retrieve_records::<ApexClass>(["01p000000000001".parse()?]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn retrieve_records<R>(
+        &self,
+        ids: impl IntoIterator<Item = RecordId, IntoIter: Send + 'static>,
+    ) -> RetrievedRecords<R>
+    where
+        R: Record + Send + 'static,
+    {
+        const { RetrievedRecords::<R>::RECORD_TYPE_IS_RETRIEVABLE };
+        RetrievedRecords::new(self.clone(), ids.into_iter())
     }
 
     /// Asks for the number of records of a query, with one request of its own.

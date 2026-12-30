@@ -1,6 +1,8 @@
 use busbar_sf_client::security::soql;
 use tracing::{info_span, Instrument};
 
+use busbar_sf_rest::{Replied, RequestWay, SentRequest, VersionResources};
+
 use crate::error::{Error, ErrorKind, Result};
 
 impl super::ToolingClient {
@@ -60,16 +62,31 @@ impl super::ToolingClient {
         .await
     }
 
-    /// Get a list of all available Tooling API resources.
-    pub async fn resources(&self) -> Result<serde_json::Value> {
+    /// Asks for the resources the Tooling API offers at
+    /// [`API_VERSION`](busbar_sf_client::API_VERSION): the names and addresses the root of the
+    /// API lists.
+    ///
+    /// A failure is the [`reply`](Replied::reply), so the [`request`](Replied::request) is stated
+    /// either way.
+    pub async fn resources(&self) -> Replied<VersionResources, Error> {
         let span = self.client.config().span(|| info_span!("resources"));
         async move {
-            let url = format!(
-                "{}/services/data/v{}/tooling/",
-                self.client.instance_url(),
-                self.client.api_version()
-            );
-            self.client.get_json(&url).await.map_err(Into::into)
+            let request = self
+                .client
+                .get(&self.client.tooling_url(""))
+                .header("Accept", "application/json");
+            let mut sent = SentRequest::new(RequestWay::Alone, 0, None);
+            let answered = async {
+                let response = self.client.execute(request).await?;
+                sent.sends = response.sends();
+                sent.api_usage = response.api_usage();
+                response.json().await
+            };
+            let reply = answered.await;
+            if let Err(error) = &reply {
+                sent.sends = error.sends().unwrap_or(0);
+            }
+            Replied::new(reply.map_err(Error::from), sent)
         }
         .instrument(span)
         .await
@@ -222,8 +239,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resources_wiremock() {
-        use wiremock::matchers::{method, path_regex};
+    async fn the_tooling_api_lists_its_resources_with_their_addresses() {
+        use crate::{ApiUsage, RequestWay, ResourceName, SentRequest};
+        use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let mock_server = MockServer::start().await;
@@ -233,17 +251,33 @@ mod tests {
             "search": "/services/data/v68.0/tooling/search",
             "sobjects": "/services/data/v68.0/tooling/sobjects"
         });
-
         Mock::given(method("GET"))
-            .and(path_regex(".*/tooling/$"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&body))
+            .and(path("/services/data/v68.0/tooling/"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("Sforce-Limit-Info", "api-usage=25/15000")
+                    .set_body_json(&body),
+            )
             .mount(&mock_server)
             .await;
-
         let client = ToolingClient::new(mock_server.uri(), "test-token").unwrap();
-        let result = client.resources().await.expect("should succeed");
-        assert!(result.get("query").is_some());
-        assert!(result.get("search").is_some());
-        assert!(result.get("sobjects").is_some());
+
+        let replied = client.resources().await;
+
+        let usage = ApiUsage {
+            used: 25,
+            limit: 15_000,
+        };
+        assert_eq!(
+            replied.request,
+            SentRequest::new(RequestWay::Alone, 1, Some(usage))
+        );
+        let resources = replied.reply.expect("the org lists its resources");
+        let query = resources.address(&ResourceName::new("query"));
+        assert_eq!(
+            query.map(|address| address.as_str()),
+            Some("/services/data/v68.0/tooling/query")
+        );
+        assert_eq!(serde_json::to_value(&resources).unwrap(), body);
     }
 }

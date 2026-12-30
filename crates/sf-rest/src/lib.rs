@@ -52,6 +52,7 @@
 struct Readme;
 
 mod batch;
+mod binary_field;
 mod client;
 mod collections;
 mod composite;
@@ -62,6 +63,7 @@ mod error;
 mod invocable_actions;
 mod knowledge;
 mod layout;
+mod limits;
 mod list_views;
 mod part;
 mod process;
@@ -69,6 +71,8 @@ mod query;
 mod query_builder;
 mod quick_actions;
 mod records;
+mod replied;
+mod resources;
 mod scheduler;
 mod search;
 mod sent_request;
@@ -134,8 +138,9 @@ pub use records::{
     Aggregate, AggregateFunction, BuildQueryError, Condition, CountQuery, Counted, FiniteNumber,
     GroupField, GroupedPage, GroupedQuery, GroupedRecord, GroupedRecords, Literal, NextGroups,
     NextPage, NoSemiJoin, OneSemiJoin, Order, OrderedValue, Page, Pages, PagesPerRequest,
-    ParentField, Query, QueryCondition, QueryField, RecordWithParent, SelectedField,
-    SelectedRecord, SemiJoin, SemiJoinCount, Subquery, TwoSemiJoins,
+    ParentField, Query, QueryCondition, QueryField, RecordWithParent, RetrievedRecord,
+    RetrievedRecords, SelectedField, SelectedRecord, SemiJoin, SemiJoinCount, Subquery,
+    TwoSemiJoins,
 };
 
 // Typed requests as parts of composite batches
@@ -143,8 +148,18 @@ pub use batch::{
     BatchPart, BatchParts, BatchReplies, BatchResource, Batched, PartError, PartReply,
 };
 
-// The way each request travelled
+// The way each request travelled, and the reply to one sent alone
+pub use replied::Replied;
 pub use sent_request::{RequestWay, SentRequest};
+
+// The limits of an org
+pub use limits::{Limit, LimitName, OrgLimits};
+
+// The resources of a version
+pub use resources::{ResourceAddress, ResourceName, VersionResources};
+
+// Binary fields
+pub use binary_field::BinaryField;
 
 // The traits a record type implements, and those of its fields and references
 pub use busbar_sf_types::sobjects::{Record, RecordField, Reference};
@@ -200,5 +215,8 @@ pub use embedded_service::EmbeddedServiceConfig;
 
 // Re-export sf-client types that users might need
 pub use busbar_sf_client::{
-    ApiError, ApiErrorCode, ApiErrors, ApiUsage, ClientConfig, ClientConfigBuilder, StatusCode,
+    ApiError, ApiErrorCode, ApiErrors, ApiUsage, ClientConfig, ClientConfigBuilder, ResponseBody,
+    StatusCode,
 };
+// The error a `ResponseBody` ends with, and its kind
+pub use busbar_sf_client::{Error as ClientError, ErrorKind as ClientErrorKind};
