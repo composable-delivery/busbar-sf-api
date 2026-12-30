@@ -122,9 +122,7 @@ impl AggregateFunction {
 impl<F: RecordField> Aggregate<F> {
     /// Returns the number of records of the group, `COUNT(Id)`.
     ///
-    /// An org was observed to leave the records whose ID has the key prefix `000` out of a
-    /// grouped `COUNT(Id)` of `FieldPermissions`. [`Query::count`](super::Query::count) counts
-    /// them, so the sum of the groups can be less than that number.
+    /// An org refuses it for an object whose `Id` it does not aggregate, such as `OauthToken`.
     pub const fn count(alias: &'static str) -> Self {
         Self::new(Computed::Count, alias)
     }
@@ -154,6 +152,9 @@ impl<F: RecordField> Aggregate<F> {
     }
 
     /// Returns the sum of the values of `field`.
+    ///
+    /// An org answers the sum with a fraction part, `5618.0` for an `int` field, which no
+    /// whole-number member reads.
     pub const fn sum<Q>(field: &'static Q, alias: &'static str) -> Self
     where
         Q: QueryField<Field = F> + Send + Sync,

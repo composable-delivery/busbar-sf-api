@@ -109,8 +109,9 @@ async fn print_profiles(client: &SalesforceRestClient) -> Result<(), Box<dyn std
 ```
 
 - **Every group.** One answer holds 2,000 groups at most. The read goes on from the last value of the first group field that is an ID, a whole number, a date or a date and time, so of these put the one with the most values first. It does not go on from text or a picklist. When it cannot go on, the stream ends with an error, never with a part of the groups as if they were all.
-- **Names.** An aggregate and a field of a parent have an alias, the name of the member that reads the value. A reserved word of SOQL, an alias given twice the name of a field of the object and `attributes` do not compile. A column that no member reads is a `BuildQueryError`.
-- **`COUNT(Id)` can be less than `Query::count`.** An org was observed to leave records whose ID has the key prefix `000` out of a grouped `COUNT(Id)` of `FieldPermissions`.
+- **Names.** An aggregate and a field of a parent have an alias, the name of the member that reads the value. A reserved word of SOQL, `expr` alone or with a number, an alias given twice, the name of a field of the object and `attributes` do not compile. A column that no member reads is a `BuildQueryError`.
+- **A group by a field of a parent can count fewer records.** An org was observed to leave records of `FieldPermissions` and `ObjectPermissions` out of a group by a field of a parent that it counts in a group by a field of the object and in `Query::count`.
+- **A sum has a fraction part.** An org answers `SUM` of an `int` field as `5618.0`; read it into a floating-point member.
 - **In a batch.** A `GroupedQuery` is a part of `batch`, whose reply is a `GroupedPage`; `grouped_records_after` reads the groups after it. An org refuses it as a query job, so `busbar-sf-bulk` does not take it.
 
 ## Fewer requests for the same records

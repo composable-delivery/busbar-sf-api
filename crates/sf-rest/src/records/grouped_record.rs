@@ -25,15 +25,17 @@ use super::{Aggregate, GroupField};
 /// `reference`, `int`, `long`, `date` or `datetime`. The records are read in its order. Of several
 /// such fields, give the one with the most values first.
 ///
-/// No read goes on from a field of another type, such as `string` or `picklist`. It is not verified
-/// that an org sorts text in the order its conditions compare it in, and if it does not, groups
-/// would be left out or given twice. When every group field is of such a type, the groups come in
-/// no stated order, and the read ends with an error when one answer is full.
+/// No read goes on from a field of another type, such as `string` or `picklist`. An org groups
+/// text by case and compares it in a condition without, so the groups of a key that differs from
+/// the last one only in case would be given twice. The order of a picklist is not verified. When
+/// every group field is of such a type, the groups come in no stated order, and the read ends with
+/// an error when one answer is full.
 ///
 /// # Aliases
 ///
 /// An alias begins with a letter, holds letters, digits and single underscores, and does not end
-/// with an underscore. It is no reserved word of SOQL, no other alias of the type, no name of a
+/// with an underscore. It is no reserved word of SOQL, not `expr` alone or with a number, which an
+/// org keeps for an aggregate with no alias, no other alias of the type, no name of a
 /// field of the object and not `attributes`, a member of every record, in any case. An alias that
 /// breaks a rule does not compile where [`GroupedQuery::new`](super::GroupedQuery::new) names the
 /// type.

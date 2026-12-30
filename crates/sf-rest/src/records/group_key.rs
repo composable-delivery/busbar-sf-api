@@ -23,8 +23,9 @@ pub(super) struct GroupKey {
 
 /// A type of field whose values a read goes on from.
 ///
-/// Text and picklists are not among them: it is not verified that an org sorts them in the order
-/// its conditions compare them in.
+/// Text is not among them: an org groups text by case and compares it in a condition without, so
+/// `>=` gives again the groups of a key that differs from the last one only in case. It is not
+/// verified that an org sorts a picklist in the order its conditions compare it in.
 #[derive(Debug, Clone, Copy)]
 enum KeyType {
     /// `id` and `reference`.

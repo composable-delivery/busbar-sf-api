@@ -86,6 +86,10 @@ impl<F: RecordField> GroupField<F> {
     ///
     /// The org answers its value under `alias`, which follows the rules of
     /// [an alias](super::GroupedRecord#aliases).
+    ///
+    /// An org was observed to leave records out of such a group that it counts in a group by a
+    /// field of the object and in [`Query::count`](super::Query::count): records of
+    /// `FieldPermissions` and `ObjectPermissions`.
     pub const fn of_parent<Ref>(field: &'static ParentField<Ref>, alias: &'static str) -> Self
     where
         Ref: Reference,
