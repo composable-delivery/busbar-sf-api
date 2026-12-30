@@ -16,18 +16,19 @@ use crate::error::{Error, ErrorKind, Result};
 #[non_exhaustive]
 pub enum RetryCondition {
     /// Every fault [`Error::is_retryable`](crate::Error::is_retryable) is true for: HTTP 429,
-    /// 500, 502, 503 and 504, a timeout and a failed connection. The org may have carried out a
-    /// request that ended in one of these other than 429, so the request is one that may be
-    /// carried out twice.
+    /// 500, 502, 503 and 504, a timeout, and a connection that failed or was lost before the whole
+    /// answer arrived. The org may have carried out a request that ended in one of these other than
+    /// 429, so the request is one that may be carried out twice.
     #[default]
     AnyFault,
     /// HTTP 429 alone, which the org answers before it acts. After any other fault it is not
     /// known whether the org carried out the request, and the caller gets the error.
     RateLimited,
     /// Every fault of [`AnyFault`](Self::AnyFault) but HTTP 500: HTTP 429, 502, 503 and 504, a
-    /// timeout and a failed connection. A SOAP API answers a request it refuses with HTTP 500 and
-    /// a fault, which a repeat does not change. The org may have carried out a request that ended in
-    /// one of these other than 429, so the request is one that may be carried out twice.
+    /// timeout, and a connection that failed or was lost before the whole answer arrived. A SOAP
+    /// API answers a request it refuses with HTTP 500 and a fault, which a repeat does not change.
+    /// The org may have carried out a request that ended in one of these other than 429, so the
+    /// request is one that may be carried out twice.
     Unavailable,
 }
 

@@ -148,7 +148,9 @@ pub enum ErrorKind {
     #[error("Request timeout")]
     Timeout,
 
-    /// Connection error.
+    /// Connection error: one that could not be made, or one lost after the request was sent and
+    /// before the whole answer arrived. Retryable; the org may have carried out a request whose
+    /// connection was lost.
     #[error("Connection error: {0}")]
     Connection(String),
 
@@ -249,12 +251,32 @@ impl From<reqwest::Error> for Error {
                 status: status.as_u16(),
                 message: err.to_string(),
             }
+        } else if is_lost_connection(&err) {
+            // The text of reqwest for a body that broke off is that of a body it cannot decode.
+            ErrorKind::Connection("lost before the whole answer arrived".to_owned())
         } else {
             ErrorKind::Other(err.to_string())
         };
 
         Error::with_source(kind, err)
     }
+}
+
+/// Returns whether `error`, not a timeout or a failed connect, is of a connection lost before
+/// the whole answer arrived.
+#[cfg(feature = "reqwest")]
+fn is_lost_connection(error: &reqwest::Error) -> bool {
+    if error.is_request() {
+        return true;
+    }
+    if !(error.is_body() || error.is_decode()) {
+        return false;
+    }
+    // A fault of the content has the error of a decompressor or of serde_json as its cause, and a
+    // fault of the transport has the error of hyper.
+    let cause = std::iter::successors(std::error::Error::source(error), |cause| cause.source())
+        .find(|cause| !cause.is::<reqwest::Error>());
+    !cause.is_some_and(|cause| cause.is::<std::io::Error>() || cause.is::<serde_json::Error>())
 }
 
 impl From<serde_json::Error> for Error {
