@@ -1,5 +1,5 @@
 use serde::de::DeserializeOwned;
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::QueryResult;
 
@@ -23,9 +23,11 @@ impl super::ToolingClient {
     /// let safe_name = soql::escape_string(user_input);
     /// let query = format!("SELECT Id FROM ApexClass WHERE Name = '{}'", safe_name);
     /// ```
-    #[instrument(skip(self))]
     pub async fn query<T: DeserializeOwned>(&self, soql: &str) -> Result<QueryResult<T>> {
-        self.client.tooling_query(soql).await.map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("query"));
+        async move { self.client.tooling_query(soql).await.map_err(Into::into) }
+            .instrument(span)
+            .await
     }
 
     /// Execute a SOQL query and return all results (automatic pagination).
@@ -34,12 +36,16 @@ impl super::ToolingClient {
     ///
     /// **IMPORTANT**: Escape user-provided values with `busbar_sf_client::security::soql::escape_string()`
     /// to prevent SOQL injection attacks. See `query()` for examples.
-    #[instrument(skip(self))]
     pub async fn query_all<T: DeserializeOwned + Clone>(&self, soql: &str) -> Result<Vec<T>> {
-        self.client
-            .tooling_query_all(soql)
-            .await
-            .map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("query_all"));
+        async move {
+            self.client
+                .tooling_query_all(soql)
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Execute a SOQL query including deleted and archived records.
@@ -47,32 +53,43 @@ impl super::ToolingClient {
     /// Note: The Tooling API does not expose a `/queryAll` endpoint.
     /// This method uses the standard REST API `/queryAll` resource, which
     /// also works for Tooling API objects (ApexClass, ApexTrigger, etc.).
-    #[instrument(skip(self))]
     pub async fn query_all_records<T: DeserializeOwned>(
         &self,
         soql: &str,
     ) -> Result<QueryResult<T>> {
-        let encoded = urlencoding::encode(soql);
-        let url = format!(
-            "{}/services/data/v{}/queryAll/?q={}",
-            self.client.instance_url(),
-            self.client.api_version(),
-            encoded
-        );
-        self.client.get_json(&url).await.map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("query_all_records"));
+        async move {
+            let encoded = urlencoding::encode(soql);
+            let url = format!(
+                "{}/services/data/v{}/queryAll/?q={}",
+                self.client.instance_url(),
+                self.client.api_version(),
+                encoded
+            );
+            self.client.get_json(&url).await.map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Execute a SOSL search against Tooling API objects.
-    #[instrument(skip(self))]
     pub async fn search<T: DeserializeOwned>(&self, sosl: &str) -> Result<SearchResult<T>> {
-        let encoded = urlencoding::encode(sosl);
-        let url = format!(
-            "{}/services/data/v{}/tooling/search/?q={}",
-            self.client.instance_url(),
-            self.client.api_version(),
-            encoded
-        );
-        self.client.get_json(&url).await.map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("search"));
+        async move {
+            let encoded = urlencoding::encode(sosl);
+            let url = format!(
+                "{}/services/data/v{}/tooling/search/?q={}",
+                self.client.instance_url(),
+                self.client.api_version(),
+                encoded
+            );
+            self.client.get_json(&url).await.map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 }
 

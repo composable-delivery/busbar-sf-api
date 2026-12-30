@@ -19,6 +19,8 @@ impl super::MetadataClient {
     /// Returns the [`AsyncResult`] of the call; its `id` names the deployment for
     /// [`check_deploy_status`](Self::check_deploy_status).
     ///
+    /// The request is sent once.
+    ///
     /// # Errors
     ///
     /// Returns the errors of a call: [`ErrorKind::SoapFault`] when the org refuses it,
@@ -37,6 +39,8 @@ impl super::MetadataClient {
     ///
     /// With `include_details` the result's `details` hold the component successes and
     /// failures and the test results; without it they are empty.
+    ///
+    /// The request is sent once.
     ///
     /// # Errors
     ///
@@ -61,6 +65,8 @@ impl super::MetadataClient {
     ///
     /// A read that fails in the transport, by a connection failure or a request timeout, does
     /// not end the wait: the state is read again after `poll_interval`.
+    ///
+    /// Each read of the state is sent once.
     ///
     /// # Errors
     ///
@@ -98,6 +104,8 @@ impl super::MetadataClient {
 
     /// Starts a deployment of `archive` and waits until it is done.
     ///
+    /// The request that starts the deployment is sent once, and so is each read of the state.
+    ///
     /// # Errors
     ///
     /// Returns the errors of [`deploy`](Self::deploy) when the deployment does not start.
@@ -127,6 +135,8 @@ impl super::MetadataClient {
     /// deployment is still being canceled, and
     /// [`check_deploy_status`](Self::check_deploy_status) shows when it is.
     ///
+    /// The request is sent once.
+    ///
     /// # Errors
     ///
     /// Returns the errors of a call; a deployment that is already finished is an
@@ -142,6 +152,8 @@ impl super::MetadataClient {
     /// A validation is a deployment with `check_only` set that succeeded and ran tests.
     /// Returns the id of the new deployment, for
     /// [`check_deploy_status`](Self::check_deploy_status).
+    ///
+    /// The request is sent once.
     ///
     /// # Errors
     ///

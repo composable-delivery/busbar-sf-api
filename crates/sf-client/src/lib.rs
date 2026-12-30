@@ -60,6 +60,8 @@
 //! }
 //! ```
 
+mod address;
+mod answer;
 mod api_errors;
 mod authorize;
 mod client;
@@ -71,9 +73,11 @@ mod response_body;
 mod retry;
 mod salesforce_client;
 pub mod security;
+mod sends;
 mod transport;
 pub mod types;
 
+pub use answer::{Answer, FromAnswer};
 pub use api_errors::{ApiError, ApiErrorCode, ApiErrors};
 pub use authorize::{AccessToken, Authorize, AuthorizeError, AuthorizeLayer, Placement, SoapApi};
 pub use client::SfHttpClient;
@@ -84,6 +88,7 @@ pub use response::{ApiUsage, Response, ResponseExt};
 pub use response_body::ResponseBody;
 pub use retry::{BackoffStrategy, RetryCondition, RetryConfig, RetryPolicy};
 pub use salesforce_client::{QueryResult, SalesforceClient};
+pub use sends::Sends;
 pub use transport::{
     BodyLimitExceeded, BoxError, HttpRequest, HttpResponse, HttpService, StreamedBody,
 };

@@ -56,6 +56,19 @@ impl Error {
         }
     }
 
+    /// Returns the number of times the request was sent, as
+    /// [`busbar_sf_client::Error::sends`] states it.
+    ///
+    /// It is `None` for an error that states no request, such as [`ErrorKind::JobWaitEnded`].
+    #[must_use]
+    pub fn sends(&self) -> Option<u32> {
+        let source = self.source.as_deref()?;
+        match source.downcast_ref::<busbar_sf_client::Error>() {
+            Some(error) => error.sends(),
+            None => source.downcast_ref::<busbar_sf_rest::Error>()?.sends(),
+        }
+    }
+
     /// Returns the error of the creation of a query job that ended with `error`:
     /// [`ErrorKind::JobCreationUnknown`] unless `error` says that the org made no job.
     pub(crate) fn of_creation(error: busbar_sf_client::Error) -> Self {

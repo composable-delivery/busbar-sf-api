@@ -83,6 +83,11 @@ zip.workspace = true
 [dev-dependencies]
 base64.workspace = true
 futures.workspace = true
+# tests/tracing.rs: the service that answers the clients, and the subscriber that records them.
+bytes.workspace = true
+http.workspace = true
+tower.workspace = true
+tracing.workspace = true
 # The component types tests/integration/metadata.rs creates and reads and
 # tests/integration/metadata_typed.rs deploys, and the record types tests/integration/typed_reads.rs
 # queries.
@@ -97,6 +102,11 @@ required-features = ["full", "reqwest"]
 name = "integration"
 path = "tests/integration.rs"
 required-features = ["full", "reqwest"]
+
+[[test]]
+name = "tracing"
+path = "tests/tracing.rs"
+required-features = ["full"]
 
 [workspace.package]
 version = "0.0.4"

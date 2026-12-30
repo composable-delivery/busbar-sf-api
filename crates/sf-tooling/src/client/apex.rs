@@ -1,5 +1,5 @@
 use busbar_sf_client::security::{soql, url as url_security};
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::types::*;
@@ -10,15 +10,23 @@ impl super::ToolingClient {
     // =========================================================================
 
     /// Get all Apex classes in the org.
-    #[instrument(skip(self))]
     pub async fn get_apex_classes(&self) -> Result<Vec<ApexClass>> {
+        let span = self.client.config().span(|| info_span!("get_apex_classes"));
+        async move {
         self.query_all("SELECT Id, Name, Body, Status, IsValid, ApiVersion, NamespacePrefix, CreatedDate, LastModifiedDate FROM ApexClass")
             .await
     }
+.instrument(span)
+.await
+    }
 
     /// Get an Apex class by name.
-    #[instrument(skip(self))]
     pub async fn get_apex_class_by_name(&self, name: &str) -> Result<Option<ApexClass>> {
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_apex_class_by_name"));
+        async move {
         let safe_name = soql::escape_string(name);
         let soql = format!(
             "SELECT Id, Name, Body, Status, IsValid, ApiVersion, NamespacePrefix, CreatedDate, LastModifiedDate FROM ApexClass WHERE Name = '{}'",
@@ -27,18 +35,28 @@ impl super::ToolingClient {
         let mut classes: Vec<ApexClass> = self.query_all(&soql).await?;
         Ok(classes.pop())
     }
+.instrument(span)
+.await
+    }
 
     /// Get an Apex class by ID.
-    #[instrument(skip(self))]
     pub async fn get_apex_class(&self, id: &str) -> Result<ApexClass> {
-        if !url_security::is_valid_salesforce_id(id) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ID".to_string(),
-                message: "Invalid Salesforce ID format".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_apex_class", id));
+        async move {
+            if !url_security::is_valid_salesforce_id(id) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ID".to_string(),
+                    message: "Invalid Salesforce ID format".to_string(),
+                }));
+            }
+            let path = format!("sobjects/ApexClass/{}", id);
+            self.client.tooling_get(&path).await.map_err(Into::into)
         }
-        let path = format!("sobjects/ApexClass/{}", id);
-        self.client.tooling_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     // =========================================================================
@@ -46,17 +64,28 @@ impl super::ToolingClient {
     // =========================================================================
 
     /// Get all Apex triggers in the org.
-    #[instrument(skip(self))]
     pub async fn get_apex_triggers(&self) -> Result<Vec<ApexTrigger>> {
-        self.query_all(
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_apex_triggers"));
+        async move {
+            self.query_all(
             "SELECT Id, Name, Body, Status, IsValid, ApiVersion, TableEnumOrId FROM ApexTrigger",
         )
+        .await
+        }
+        .instrument(span)
         .await
     }
 
     /// Get an Apex trigger by name.
-    #[instrument(skip(self))]
     pub async fn get_apex_trigger_by_name(&self, name: &str) -> Result<Option<ApexTrigger>> {
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_apex_trigger_by_name"));
+        async move {
         let safe_name = soql::escape_string(name);
         let soql = format!(
             "SELECT Id, Name, Body, Status, IsValid, ApiVersion, TableEnumOrId FROM ApexTrigger WHERE Name = '{}'",
@@ -64,5 +93,8 @@ impl super::ToolingClient {
         );
         let mut triggers: Vec<ApexTrigger> = self.query_all(&soql).await?;
         Ok(triggers.pop())
+    }
+.instrument(span)
+.await
     }
 }

@@ -1,5 +1,5 @@
 use serde::de::DeserializeOwned;
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::{soql, url as url_security};
 
@@ -17,16 +17,20 @@ impl super::SalesforceRestClient {
     /// **IMPORTANT**: If you are including user-provided values in the search term,
     /// you MUST escape them. Use `busbar_sf_client::security::soql::escape_string()`
     /// for string values in SOSL queries.
-    #[instrument(skip(self))]
     pub async fn search<T: DeserializeOwned>(&self, sosl: &str) -> Result<super::SearchResult<T>> {
-        let encoded = urlencoding::encode(sosl);
-        let url = format!(
-            "{}/services/data/v{}/search?q={}",
-            self.client.instance_url(),
-            self.client.api_version(),
-            encoded
-        );
-        self.client.get_json(&url).await.map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("search"));
+        async move {
+            let encoded = urlencoding::encode(sosl);
+            let url = format!(
+                "{}/services/data/v{}/search?q={}",
+                self.client.instance_url(),
+                self.client.api_version(),
+                encoded
+            );
+            self.client.get_json(&url).await.map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Execute a parameterized search request.
@@ -34,89 +38,117 @@ impl super::SalesforceRestClient {
     /// This provides a structured alternative to raw SOSL queries,
     /// with support for filtering by SObject type, field selection,
     /// and pagination.
-    #[instrument(skip(self, request))]
     pub async fn parameterized_search(
         &self,
         request: &ParameterizedSearchRequest,
     ) -> Result<ParameterizedSearchResponse> {
-        // Validate SObject names if specified
-        if let Some(ref sobjects) = request.sobjects {
-            for spec in sobjects {
-                if !soql::is_safe_sobject_name(&spec.name) {
-                    return Err(Error::new(ErrorKind::Salesforce {
-                        error_code: "INVALID_SOBJECT".to_string(),
-                        message: format!("Invalid SObject name: {}", spec.name),
-                    }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("parameterized_search"));
+        async move {
+            // Validate SObject names if specified
+            if let Some(ref sobjects) = request.sobjects {
+                for spec in sobjects {
+                    if !soql::is_safe_sobject_name(&spec.name) {
+                        return Err(Error::new(ErrorKind::Salesforce {
+                            error_code: "INVALID_SOBJECT".to_string(),
+                            message: format!("Invalid SObject name: {}", spec.name),
+                        }));
+                    }
                 }
             }
+            self.client
+                .rest_post("parameterizedSearch", request)
+                .await
+                .map_err(Into::into)
         }
-        self.client
-            .rest_post("parameterizedSearch", request)
-            .await
-            .map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get search suggestions (auto-complete) for a query string and SObject type.
     ///
     /// Returns suggested records matching the query prefix.
-    #[instrument(skip(self))]
     pub async fn search_suggestions(
         &self,
         query: &str,
         sobject: &str,
     ) -> Result<SearchSuggestionResult> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("search_suggestions"));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let encoded_query = url_security::encode_param(query);
+            let url = format!(
+                "{}/services/data/v{}/search/suggestions?q={}&sobject={}",
+                self.client.instance_url(),
+                self.client.api_version(),
+                encoded_query,
+                sobject
+            );
+            self.client.get_json(&url).await.map_err(Into::into)
         }
-        let encoded_query = url_security::encode_param(query);
-        let url = format!(
-            "{}/services/data/v{}/search/suggestions?q={}&sobject={}",
-            self.client.instance_url(),
-            self.client.api_version(),
-            encoded_query,
-            sobject
-        );
-        self.client.get_json(&url).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get the search scope order for the current user.
     ///
     /// Returns the list of SObjects in the order they appear in the user's search scope.
-    #[instrument(skip(self))]
     pub async fn search_scope_order(&self) -> Result<Vec<ScopeEntity>> {
-        let url = format!(
-            "{}/services/data/v{}/search/scopeOrder",
-            self.client.instance_url(),
-            self.client.api_version(),
-        );
-        self.client.get_json(&url).await.map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("search_scope_order"));
+        async move {
+            let url = format!(
+                "{}/services/data/v{}/search/scopeOrder",
+                self.client.instance_url(),
+                self.client.api_version(),
+            );
+            self.client.get_json(&url).await.map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Get search result layouts for the specified SObject types.
     ///
     /// Returns the columns displayed in search results for each SObject type.
-    #[instrument(skip(self))]
     pub async fn search_result_layouts(&self, sobjects: &[&str]) -> Result<Vec<SearchLayoutInfo>> {
-        // Validate all SObject names
-        for sobject in sobjects {
-            if !soql::is_safe_sobject_name(sobject) {
-                return Err(Error::new(ErrorKind::Salesforce {
-                    error_code: "INVALID_SOBJECT".to_string(),
-                    message: format!("Invalid SObject name: {}", sobject),
-                }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("search_result_layouts"));
+        async move {
+            // Validate all SObject names
+            for sobject in sobjects {
+                if !soql::is_safe_sobject_name(sobject) {
+                    return Err(Error::new(ErrorKind::Salesforce {
+                        error_code: "INVALID_SOBJECT".to_string(),
+                        message: format!("Invalid SObject name: {}", sobject),
+                    }));
+                }
             }
+            let sobjects_param = sobjects.join(",");
+            let url = format!(
+                "{}/services/data/v{}/search/layout?q={}",
+                self.client.instance_url(),
+                self.client.api_version(),
+                sobjects_param
+            );
+            self.client.get_json(&url).await.map_err(Into::into)
         }
-        let sobjects_param = sobjects.join(",");
-        let url = format!(
-            "{}/services/data/v{}/search/layout?q={}",
-            self.client.instance_url(),
-            self.client.api_version(),
-            sobjects_param
-        );
-        self.client.get_json(&url).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 }
 

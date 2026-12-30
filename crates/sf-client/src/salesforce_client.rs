@@ -9,8 +9,10 @@
 //! - Sensitive parameters are skipped in tracing spans
 
 use serde::{de::DeserializeOwned, Serialize};
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
+use crate::address::Address;
+use crate::answer::{Answer, FromAnswer};
 #[cfg(feature = "reqwest")]
 use crate::authorize::AccessToken;
 #[cfg(feature = "reqwest")]
@@ -18,7 +20,9 @@ use crate::authorize::Authorize;
 use crate::authorize::Placement;
 use crate::client::SfHttpClient;
 use crate::config::ClientConfig;
-use crate::error::{Error, ErrorKind, Result};
+use crate::error::Result;
+#[cfg(feature = "reqwest")]
+use crate::error::{Error, ErrorKind};
 use crate::request::RequestBuilder;
 use crate::API_VERSION;
 
@@ -214,6 +218,20 @@ impl SalesforceClient {
         self.http.execute_streamed(request).await
     }
 
+    /// Execute a request and return the last answer whatever its HTTP status, as
+    /// [`SfHttpClient::execute_any_status`] does.
+    ///
+    /// The default condition, [`RetryCondition::AnyFault`](crate::RetryCondition::AnyFault), also
+    /// repeats after HTTP 500. Set [`RetryCondition::Unavailable`](crate::RetryCondition::Unavailable)
+    /// for a SOAP API, whose faults have that status.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`SfHttpClient::execute_any_status`].
+    pub async fn execute_any_status(&self, request: RequestBuilder) -> Result<crate::Response> {
+        self.http.execute_any_status(request).await
+    }
+
     /// Send a request exactly once and return the response whatever its HTTP
     /// status: no retry, and no conversion of a 429 or 5xx status to an error.
     pub async fn send_once(&self, request: RequestBuilder) -> Result<crate::Response> {
@@ -222,54 +240,63 @@ impl SalesforceClient {
 
     // =========================================================================
     // Typed JSON Methods
+    //
+    // An `Answer` as the type of the reply also states the number of times the
+    // request was sent.
     // =========================================================================
 
     /// GET request with JSON response deserialization.
-    #[instrument(skip(self), fields(url = %url))]
-    pub async fn get_json<T: DeserializeOwned>(&self, url: &str) -> Result<T> {
-        let full_url = self.url(url);
-        let request = self.get(&full_url).header("Accept", "application/json");
-        let response = self.http.execute(request).await?;
-        response.json().await
+    ///
+    /// An [`Answer`] as `T` also states the number of times the request was sent, here and in every
+    /// method whose `T` is a [`FromAnswer`]. For a query, which [`query`](Self::query) returns
+    /// without it, ask for an `Answer<QueryResult<T>>` here.
+    pub async fn get_json<T: FromAnswer>(&self, url: &str) -> Result<T> {
+        let span = self
+            .config()
+            .span(|| info_span!("get_json", url = %Address(url)));
+        async move {
+            let full_url = self.url(url);
+            let request = self.get(&full_url).header("Accept", "application/json");
+            self.http.send_json(request).await
+        }
+        .instrument(span)
+        .await
     }
 
     /// GET request to REST API with JSON response.
-    pub async fn rest_get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+    pub async fn rest_get<T: FromAnswer>(&self, path: &str) -> Result<T> {
         self.get_json(&self.rest_url(path)).await
     }
 
     /// GET request to Tooling API with JSON response.
-    pub async fn tooling_get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+    pub async fn tooling_get<T: FromAnswer>(&self, path: &str) -> Result<T> {
         self.get_json(&self.tooling_url(path)).await
     }
 
     /// POST request with JSON body and response.
-    #[instrument(skip(self, body), fields(url = %url))]
-    pub async fn post_json<T: DeserializeOwned, B: Serialize>(
-        &self,
-        url: &str,
-        body: &B,
-    ) -> Result<T> {
-        let full_url = self.url(url);
-        let request = self
-            .post(&full_url)
-            .header("Accept", "application/json")
-            .json(body)?;
-        let response = self.http.execute(request).await?;
-        response.json().await
+    pub async fn post_json<T: FromAnswer, B: Serialize>(&self, url: &str, body: &B) -> Result<T> {
+        let span = self
+            .config()
+            .span(|| info_span!("post_json", url = %Address(url)));
+        async move {
+            let full_url = self.url(url);
+            let request = self
+                .post(&full_url)
+                .header("Accept", "application/json")
+                .json(body)?;
+            self.http.send_json(request).await
+        }
+        .instrument(span)
+        .await
     }
 
     /// POST request to REST API with JSON body and response.
-    pub async fn rest_post<T: DeserializeOwned, B: Serialize>(
-        &self,
-        path: &str,
-        body: &B,
-    ) -> Result<T> {
+    pub async fn rest_post<T: FromAnswer, B: Serialize>(&self, path: &str, body: &B) -> Result<T> {
         self.post_json(&self.rest_url(path), body).await
     }
 
     /// POST request to Tooling API with JSON body and response.
-    pub async fn tooling_post<T: DeserializeOwned, B: Serialize>(
+    pub async fn tooling_post<T: FromAnswer, B: Serialize>(
         &self,
         path: &str,
         body: &B,
@@ -277,49 +304,43 @@ impl SalesforceClient {
         self.post_json(&self.tooling_url(path), body).await
     }
 
-    /// PATCH request with JSON body and optional response.
-    #[instrument(skip(self, body), fields(url = %url))]
-    pub async fn patch_json<B: Serialize>(&self, url: &str, body: &B) -> Result<()> {
-        let full_url = self.url(url);
-        let request = self.patch(&full_url).json(body)?;
-        let response = self.http.execute(request).await?;
-
-        // PATCH typically returns 204 No Content on success
-        if response.status() == 204 || response.is_success() {
-            Ok(())
-        } else {
-            Err(Error::new(ErrorKind::Http {
-                status: response.status(),
-                message: "PATCH request failed".to_string(),
-            }))
+    /// PATCH request with JSON body. The body of the answer is not read.
+    pub async fn patch_json<B: Serialize>(&self, url: &str, body: &B) -> Result<Answer<()>> {
+        let span = self
+            .config()
+            .span(|| info_span!("patch_json", url = %Address(url)));
+        async move {
+            let full_url = self.url(url);
+            let request = self.patch(&full_url).json(body)?;
+            let response = self.http.execute(request).await?;
+            response.without_value("PATCH request failed")
         }
+        .instrument(span)
+        .await
     }
 
     /// PATCH request to REST API with JSON body.
-    pub async fn rest_patch<B: Serialize>(&self, path: &str, body: &B) -> Result<()> {
+    pub async fn rest_patch<B: Serialize>(&self, path: &str, body: &B) -> Result<Answer<()>> {
         self.patch_json(&self.rest_url(path), body).await
     }
 
     /// DELETE request.
-    #[instrument(skip(self), fields(url = %url))]
-    pub async fn delete_request(&self, url: &str) -> Result<()> {
-        let full_url = self.url(url);
-        let request = self.delete(&full_url);
-        let response = self.http.execute(request).await?;
-
-        // DELETE typically returns 204 No Content on success
-        if response.status() == 204 || response.is_success() {
-            Ok(())
-        } else {
-            Err(Error::new(ErrorKind::Http {
-                status: response.status(),
-                message: "DELETE request failed".to_string(),
-            }))
+    pub async fn delete_request(&self, url: &str) -> Result<Answer<()>> {
+        let span = self
+            .config()
+            .span(|| info_span!("delete_request", url = %Address(url)));
+        async move {
+            let full_url = self.url(url);
+            let request = self.delete(&full_url);
+            let response = self.http.execute(request).await?;
+            response.without_value("DELETE request failed")
         }
+        .instrument(span)
+        .await
     }
 
     /// DELETE request to REST API.
-    pub async fn rest_delete(&self, path: &str) -> Result<()> {
+    pub async fn rest_delete(&self, path: &str) -> Result<Answer<()>> {
         self.delete_request(&self.rest_url(path)).await
     }
 
@@ -329,7 +350,11 @@ impl SalesforceClient {
 
     /// GET request with If-None-Match header (ETag caching).
     /// Returns None if the resource hasn't changed (304 response).
-    pub async fn get_json_if_changed<T: DeserializeOwned>(
+    ///
+    /// An [`Answer`] as `T` also states the number of times the request was sent. `None` states no
+    /// number: [`execute`](Self::execute) of a request with the header returns the 304 as a
+    /// [`Response`](crate::Response), whose `sends` does.
+    pub async fn get_json_if_changed<T: FromAnswer>(
         &self,
         url: &str,
         etag: &str,
@@ -343,13 +368,17 @@ impl SalesforceClient {
         }
 
         let new_etag = response.etag().map(|s| s.to_string());
-        let data: T = response.json().await?;
+        let data = T::read(response)?;
         Ok(Some((data, new_etag)))
     }
 
     /// GET request with If-Modified-Since header.
     /// Returns None if the resource hasn't changed (304 response).
-    pub async fn get_json_if_modified<T: DeserializeOwned>(
+    ///
+    /// An [`Answer`] as `T` also states the number of times the request was sent. `None` states no
+    /// number: [`execute`](Self::execute) of a request with the header returns the 304 as a
+    /// [`Response`](crate::Response), whose `sends` does.
+    pub async fn get_json_if_modified<T: FromAnswer>(
         &self,
         url: &str,
         since: &str,
@@ -363,7 +392,7 @@ impl SalesforceClient {
         }
 
         let last_modified = response.last_modified().map(|s| s.to_string());
-        let data: T = response.json().await?;
+        let data = T::read(response)?;
         Ok(Some((data, last_modified)))
     }
 

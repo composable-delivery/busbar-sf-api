@@ -14,6 +14,16 @@ impl Error {
     pub fn new(kind: ErrorKind) -> Self {
         Self { kind, source: None }
     }
+
+    /// Returns the number of times the request was sent, as
+    /// [`busbar_sf_client::Error::sends`] states it.
+    ///
+    /// It is `None` for an error that states no request.
+    #[must_use]
+    pub fn sends(&self) -> Option<u32> {
+        let source = self.source.as_deref()?;
+        source.downcast_ref::<busbar_sf_client::Error>()?.sends()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

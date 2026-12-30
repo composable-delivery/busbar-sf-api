@@ -1,4 +1,4 @@
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::soql;
 
@@ -9,23 +9,32 @@ impl super::SalesforceRestClient {
     /// Get a list of all SObjects available in the org.
     ///
     /// This is equivalent to calling `/services/data/vXX.0/sobjects/`.
-    #[instrument(skip(self))]
     pub async fn describe_global(&self) -> Result<DescribeGlobalResult> {
-        self.client.rest_get("sobjects").await.map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("describe_global"));
+        async move { self.client.rest_get("sobjects").await.map_err(Into::into) }
+            .instrument(span)
+            .await
     }
 
     /// Get detailed metadata for a specific SObject.
     ///
     /// This is equivalent to calling `/services/data/vXX.0/sobjects/{sobject}/describe`.
-    #[instrument(skip(self))]
     pub async fn describe_sobject(&self, sobject: &str) -> Result<DescribeSObjectResult> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("describe_sobject", sobject));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}/describe", sobject);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!("sobjects/{}/describe", sobject);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 }

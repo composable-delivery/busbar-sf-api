@@ -23,6 +23,7 @@ use std::marker::PhantomData;
 
 use base64::display::Base64Display;
 use base64::engine::general_purpose::STANDARD;
+use busbar_sf_client::RetryCondition;
 use busbar_sf_types::metadata::deploy::DeployOptions;
 use busbar_sf_types::metadata::metadata_api::{
     AsyncResult, CancelDeployResult, DeleteResult, DeployResult, DescribeMetadataResult,
@@ -115,6 +116,7 @@ pub(crate) struct Deploy<'a> {
 
 impl Operation for Deploy<'_> {
     const NAME: &'static str = "deploy";
+    const RETRY: Option<RetryCondition> = None;
     type Reply = Single<AsyncResult>;
 }
 
@@ -128,6 +130,7 @@ pub(crate) struct CheckDeployStatus<'a> {
 
 impl Operation for CheckDeployStatus<'_> {
     const NAME: &'static str = "checkDeployStatus";
+    const RETRY: Option<RetryCondition> = None;
     type Reply = Single<DeployResult>;
 }
 
@@ -139,6 +142,7 @@ pub(crate) struct CancelDeploy<'a> {
 
 impl Operation for CancelDeploy<'_> {
     const NAME: &'static str = "cancelDeploy";
+    const RETRY: Option<RetryCondition> = None;
     type Reply = Single<CancelDeployResult>;
 }
 
@@ -150,6 +154,7 @@ pub(crate) struct DeployRecentValidation<'a> {
 
 impl Operation for DeployRecentValidation<'_> {
     const NAME: &'static str = "deployRecentValidation";
+    const RETRY: Option<RetryCondition> = None;
     type Reply = Single<String>;
 }
 
@@ -161,6 +166,7 @@ pub(crate) struct Retrieve<'a> {
 
 impl Operation for Retrieve<'_> {
     const NAME: &'static str = "retrieve";
+    const RETRY: Option<RetryCondition> = None;
     type Reply = Single<AsyncResult>;
 }
 
@@ -174,6 +180,7 @@ pub(crate) struct CheckRetrieveStatus<'a> {
 
 impl Operation for CheckRetrieveStatus<'_> {
     const NAME: &'static str = "checkRetrieveStatus";
+    const RETRY: Option<RetryCondition> = None;
     type Reply = Single<RetrieveResult>;
 }
 
@@ -186,6 +193,7 @@ pub(crate) struct ListMetadata<'a> {
 
 impl Operation for ListMetadata<'_> {
     const NAME: &'static str = "listMetadata";
+    const RETRY: Option<RetryCondition> = None;
     type Reply = Each<FileProperties>;
 }
 
@@ -197,6 +205,7 @@ pub(crate) struct DescribeMetadata<'a> {
 
 impl Operation for DescribeMetadata<'_> {
     const NAME: &'static str = "describeMetadata";
+    const RETRY: Option<RetryCondition> = None;
     type Reply = Single<DescribeMetadataResult>;
 }
 
@@ -208,6 +217,7 @@ pub(crate) struct DescribeValueType<'a> {
 
 impl Operation for DescribeValueType<'_> {
     const NAME: &'static str = "describeValueType";
+    const RETRY: Option<RetryCondition> = None;
     type Reply = Single<DescribeValueTypeResult>;
 }
 
@@ -219,6 +229,7 @@ pub(crate) struct CreateMetadata<'a, T> {
 
 impl<T: MetadataType> Operation for CreateMetadata<'_, T> {
     const NAME: &'static str = "createMetadata";
+    const RETRY: Option<RetryCondition> = None;
     type Reply = Each<SaveResult>;
 }
 
@@ -230,6 +241,7 @@ pub(crate) struct UpdateMetadata<'a, T> {
 
 impl<T: MetadataType> Operation for UpdateMetadata<'_, T> {
     const NAME: &'static str = "updateMetadata";
+    const RETRY: Option<RetryCondition> = None;
     type Reply = Each<SaveResult>;
 }
 
@@ -241,6 +253,7 @@ pub(crate) struct UpsertMetadata<'a, T> {
 
 impl<T: MetadataType> Operation for UpsertMetadata<'_, T> {
     const NAME: &'static str = "upsertMetadata";
+    const RETRY: Option<RetryCondition> = None;
     type Reply = Each<UpsertResult>;
 }
 
@@ -268,6 +281,7 @@ impl<'a, T: MetadataType> ReadMetadata<'a, T> {
 
 impl<T: MetadataType> Operation for ReadMetadata<'_, T> {
     const NAME: &'static str = "readMetadata";
+    const RETRY: Option<RetryCondition> = Some(RetryCondition::Unavailable);
     type Reply = Single<Records<T>>;
 }
 
@@ -281,6 +295,7 @@ pub(crate) struct DeleteMetadata<'a> {
 
 impl Operation for DeleteMetadata<'_> {
     const NAME: &'static str = "deleteMetadata";
+    const RETRY: Option<RetryCondition> = None;
     type Reply = Each<DeleteResult>;
 }
 
@@ -296,5 +311,6 @@ pub(crate) struct RenameMetadata<'a> {
 
 impl Operation for RenameMetadata<'_> {
     const NAME: &'static str = "renameMetadata";
+    const RETRY: Option<RetryCondition> = None;
     type Reply = Single<SaveResult>;
 }

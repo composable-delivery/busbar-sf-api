@@ -1,4 +1,4 @@
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::{soql, url as url_security};
 
@@ -8,25 +8,33 @@ impl super::SalesforceRestClient {
     /// Get all tabs available to the current user.
     ///
     /// Returns information about all tabs, including custom tabs.
-    #[instrument(skip(self))]
     pub async fn tabs(&self) -> Result<Vec<serde_json::Value>> {
-        self.client.rest_get("tabs").await.map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("tabs"));
+        async move { self.client.rest_get("tabs").await.map_err(Into::into) }
+            .instrument(span)
+            .await
     }
 
     /// Get the current user's theme information.
     ///
     /// Returns theme colors, icons, and other UI customization data.
-    #[instrument(skip(self))]
     pub async fn theme(&self) -> Result<serde_json::Value> {
-        self.client.rest_get("theme").await.map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("theme"));
+        async move { self.client.rest_get("theme").await.map_err(Into::into) }
+            .instrument(span)
+            .await
     }
 
     /// Get the app menu for a specific menu type.
     ///
     /// # Arguments
     /// * `app_menu_type` - One of: "AppSwitcher", "Salesforce1", "NetworkTabs"
-    #[instrument(skip(self))]
     pub async fn app_menu(&self, app_menu_type: &str) -> Result<serde_json::Value> {
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("app_menu", app_menu_type));
+        async move {
         let valid_types = ["AppSwitcher", "Salesforce1", "NetworkTabs"];
         if !valid_types.contains(&app_menu_type) {
             return Err(Error::new(ErrorKind::Salesforce {
@@ -40,83 +48,114 @@ impl super::SalesforceRestClient {
         let path = format!("appMenu/{}", app_menu_type);
         self.client.rest_get(&path).await.map_err(Into::into)
     }
+.instrument(span)
+.await
+    }
 
     /// Get recently viewed items for the current user.
     ///
     /// Returns a list of recently accessed records.
-    #[instrument(skip(self))]
     pub async fn recent_items(&self) -> Result<Vec<serde_json::Value>> {
-        self.client.rest_get("recent").await.map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("recent_items"));
+        async move { self.client.rest_get("recent").await.map_err(Into::into) }
+            .instrument(span)
+            .await
     }
 
     /// Get relevant items for the current user.
     ///
     /// Returns items that Salesforce considers relevant based on the user's activity.
-    #[instrument(skip(self))]
     pub async fn relevant_items(&self) -> Result<serde_json::Value> {
-        self.client
-            .rest_get("sobjects/relevantItems")
-            .await
-            .map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("relevant_items"));
+        async move {
+            self.client
+                .rest_get("sobjects/relevantItems")
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Get compact layouts for multiple SObject types.
     ///
     /// # Arguments
     /// * `sobject_list` - Comma-separated list of SObject API names (e.g., "Account,Contact")
-    #[instrument(skip(self))]
     pub async fn compact_layouts(&self, sobject_list: &str) -> Result<serde_json::Value> {
-        // Validate each SObject name in the comma-separated list
-        for sobject in sobject_list.split(',') {
-            let trimmed = sobject.trim();
-            if !soql::is_safe_sobject_name(trimmed) {
-                return Err(Error::new(ErrorKind::Salesforce {
-                    error_code: "INVALID_SOBJECT".to_string(),
-                    message: format!("Invalid SObject name: {}", trimmed),
-                }));
+        let span = self.client.config().span(|| info_span!("compact_layouts"));
+        async move {
+            // Validate each SObject name in the comma-separated list
+            for sobject in sobject_list.split(',') {
+                let trimmed = sobject.trim();
+                if !soql::is_safe_sobject_name(trimmed) {
+                    return Err(Error::new(ErrorKind::Salesforce {
+                        error_code: "INVALID_SOBJECT".to_string(),
+                        message: format!("Invalid SObject name: {}", trimmed),
+                    }));
+                }
             }
+            let encoded = url_security::encode_param(sobject_list);
+            let path = format!("compactLayouts?q={}", encoded);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let encoded = url_security::encode_param(sobject_list);
-        let path = format!("compactLayouts?q={}", encoded);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get the event schema for a platform event.
     ///
     /// # Arguments
     /// * `event_name` - The platform event API name (e.g., "MyEvent__e")
-    #[instrument(skip(self))]
     pub async fn platform_event_schema(&self, event_name: &str) -> Result<serde_json::Value> {
-        if !soql::is_safe_sobject_name(event_name) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_EVENT_NAME".to_string(),
-                message: "Invalid platform event name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("platform_event_schema", event_name));
+        async move {
+            if !soql::is_safe_sobject_name(event_name) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_EVENT_NAME".to_string(),
+                    message: "Invalid platform event name".to_string(),
+                }));
+            }
+            let path = format!("event/eventSchema/{}", event_name);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!("event/eventSchema/{}", event_name);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get Lightning Experience toggle metrics.
     ///
     /// Returns metrics about Lightning Experience vs Classic usage.
-    #[instrument(skip(self))]
     pub async fn lightning_toggle_metrics(&self) -> Result<serde_json::Value> {
-        self.client
-            .rest_get("lightning/toggleMetrics")
-            .await
-            .map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("lightning_toggle_metrics"));
+        async move {
+            self.client
+                .rest_get("lightning/toggleMetrics")
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Get Lightning Experience usage data.
     ///
     /// Returns Lightning Experience usage statistics.
-    #[instrument(skip(self))]
     pub async fn lightning_usage(&self) -> Result<serde_json::Value> {
-        self.client
-            .rest_get("lightning/usage")
-            .await
-            .map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("lightning_usage"));
+        async move {
+            self.client
+                .rest_get("lightning/usage")
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 }
 

@@ -6,9 +6,9 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use busbar_sf_client::{
-    ApiUsage, RequestBuilder, Response, ResponseBody, RetryCondition, RetryPolicy, SalesforceClient,
+    RequestBuilder, Response, ResponseBody, RetryCondition, RetryPolicy, SalesforceClient,
 };
-use busbar_sf_rest::{Query, SelectedRecord, SemiJoinCount};
+use busbar_sf_rest::{Query, RequestWay, SelectedRecord, SemiJoinCount, SentRequest};
 use busbar_sf_types::sobjects::Picklist;
 use futures::stream::{self, BoxStream, StreamExt};
 
@@ -36,17 +36,20 @@ pub(crate) enum ReadEvent<R> {
     Job {
         /// The job.
         status: QueryJobStatus,
-        /// The API requests the answer states.
-        api_usage: Option<ApiUsage>,
+        /// The request it answered.
+        request: SentRequest,
     },
     /// The org answered with a page of results, whose records follow.
     Page {
-        /// The API requests the answer states.
-        api_usage: Option<ApiUsage>,
+        /// The request it answered.
+        request: SentRequest,
     },
     /// A request failed: the org refused it, did not answer it, or gave an answer that is not a
     /// job. The error follows.
-    RequestFailed,
+    RequestFailed {
+        /// The request.
+        request: SentRequest,
+    },
     /// A record.
     Record(R),
 }
@@ -141,18 +144,24 @@ impl<R: SelectedRecord + Send + 'static> JobRead<R> {
             .header("Accept", "application/json")
             .json(request)?
             .retry(RetryCondition::RateLimited);
-        let (job, api_usage) = match self.job_answered(creation).await {
+        let (job, request) = match self.job_answered(creation).await {
             Ok(answer) => answer,
-            Err(error) => return Ok(Some(self.request_failed(Error::of_creation(error)))),
+            Err(error) => {
+                let sends = error.sends().unwrap_or(0);
+                return Ok(Some(self.request_failed(sends, Error::of_creation(error))));
+            }
         };
         let wait = JobWait::begin(self.settings.poll_interval, self.settings.max_wait);
-        Ok(Some(self.job_stated(job, wait, api_usage)))
+        Ok(Some(self.job_stated(job, wait, request)))
     }
 
-    /// Sets the step after a request failed with `error`, and returns the failure.
-    fn request_failed(&mut self, error: Error) -> ReadEvent<R> {
+    /// Sets the step after a request that was sent `sends` times failed with `error`, and returns
+    /// the failure.
+    fn request_failed(&mut self, sends: u32, error: Error) -> ReadEvent<R> {
         self.step = Step::Fail(error);
-        ReadEvent::RequestFailed
+        ReadEvent::RequestFailed {
+            request: SentRequest::new(RequestWay::QueryJob, sends, None),
+        }
     }
 
     /// Waits, then reads the state of the job.
@@ -170,21 +179,25 @@ impl<R: SelectedRecord + Send + 'static> JobRead<R> {
         }
         let url = self.client.bulk_url(&format!("query/{}", job.id));
         let request = self.client.get(&url).header("Accept", "application/json");
-        let (job, api_usage) = match self.job_answered(request).await {
+        let (job, request) = match self.job_answered(request).await {
             Ok(answer) => answer,
-            Err(error) => return Ok(Some(self.request_failed(error.into()))),
+            Err(error) => {
+                return Ok(Some(
+                    self.request_failed(error.sends().unwrap_or(0), error.into()),
+                ))
+            }
         };
-        Ok(Some(self.job_stated(job, wait, api_usage)))
+        Ok(Some(self.job_stated(job, wait, request)))
     }
 
-    /// Sends `request` and returns the job of its answer.
+    /// Sends `request` and returns the job of its answer, with the request as it was sent.
     async fn job_answered(
         &self,
         request: RequestBuilder,
-    ) -> busbar_sf_client::Result<(QueryJobStatus, Option<ApiUsage>)> {
+    ) -> busbar_sf_client::Result<(QueryJobStatus, SentRequest)> {
         let response: Response = self.client.execute(request).await?;
-        let api_usage = response.api_usage();
-        Ok((response.json().await?, api_usage))
+        let sent = SentRequest::new(RequestWay::QueryJob, response.sends(), response.api_usage());
+        Ok((response.json().await?, sent))
     }
 
     /// Sets the step after the org stated `status`, and returns the statement.
@@ -192,7 +205,7 @@ impl<R: SelectedRecord + Send + 'static> JobRead<R> {
         &mut self,
         status: QueryJobStatus,
         wait: JobWait,
-        api_usage: Option<ApiUsage>,
+        request: SentRequest,
     ) -> ReadEvent<R> {
         self.step = match status.state {
             Picklist::Listed(JobState::JobComplete) => {
@@ -212,7 +225,7 @@ impl<R: SelectedRecord + Send + 'static> JobRead<R> {
                 wait,
             },
         };
-        ReadEvent::Job { status, api_usage }
+        ReadEvent::Job { status, request }
     }
 
     /// Asks for `page`.
@@ -220,12 +233,17 @@ impl<R: SelectedRecord + Send + 'static> JobRead<R> {
         let request = page.request(&self.client, self.settings.page_size);
         let response = match self.client.execute_streamed(request).await {
             Ok(response) => response,
-            Err(error) => return Ok(Some(self.request_failed(error.into()))),
+            Err(error) => {
+                return Ok(Some(
+                    self.request_failed(error.sends().unwrap_or(0), error.into()),
+                ))
+            }
         };
-        let api_usage = response.api_usage();
+        let request =
+            SentRequest::new(RequestWay::QueryJob, response.sends(), response.api_usage());
         // The answer is given before it is checked, so one that cannot be read states its usage.
         self.step = Step::BeginPage(page, Box::new(response));
-        Ok(Some(ReadEvent::Page { api_usage }))
+        Ok(Some(ReadEvent::Page { request }))
     }
 
     /// Begins to read `page` from `response`, up to its first record.

@@ -15,6 +15,8 @@ impl super::MetadataClient {
     /// `success` false and the org's `errors`, and does not stop the others. No components is
     /// no call and no results.
     ///
+    /// The request is sent once.
+    ///
     /// # Errors
     ///
     /// Returns an error of the kind [`ErrorKind::TooManyComponents`] for more than ten
@@ -68,6 +70,11 @@ impl super::MetadataClient {
     ///
     /// No names is no call and no items.
     ///
+    /// The request is sent again, as the client's [`RetryConfig`](busbar_sf_client::RetryConfig)
+    /// allows, after HTTP 429, 502, 503 and 504 and when no answer came. It is not sent again after
+    /// a SOAP fault. When no answer came, [`Error::sends`](crate::Error::sends) is the number of times
+    /// it was sent.
+    ///
     /// # Errors
     ///
     /// Returns an error of the kind [`ErrorKind::TooManyComponents`] for more than ten names,
@@ -109,6 +116,8 @@ impl super::MetadataClient {
     /// [`create_metadata`](Self::create_metadata) are; a component the org does not hold has
     /// `success` false.
     ///
+    /// The request is sent once.
+    ///
     /// # Errors
     ///
     /// Returns the errors of [`create_metadata`](Self::create_metadata).
@@ -127,6 +136,8 @@ impl super::MetadataClient {
     /// call that takes effect at once.
     ///
     /// The results are in the order of `components`; `created` of each says which was done.
+    ///
+    /// The request is sent once.
     ///
     /// # Errors
     ///
@@ -147,6 +158,8 @@ impl super::MetadataClient {
     ///
     /// The results are in the order of `full_names`; a name the org holds no component for
     /// has `success` false. No names is no call and no results.
+    ///
+    /// The request is sent once.
     ///
     /// # Errors
     ///
@@ -171,6 +184,8 @@ impl super::MetadataClient {
     }
 
     /// Renames the component `old_full_name` of the type `metadata_type` to `new_full_name`.
+    ///
+    /// The request is sent once.
     ///
     /// # Errors
     ///

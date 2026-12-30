@@ -3,10 +3,9 @@
 use std::collections::VecDeque;
 use std::{mem, vec};
 
-use busbar_sf_client::{ApiUsage, SalesforceClient};
+use busbar_sf_client::SalesforceClient;
 use busbar_sf_rest::{
-    Page, Pages, PagesPerRequest, RequestWay, SalesforceRestClient, SelectedRecord, SemiJoinCount,
-    SentRequest,
+    Page, Pages, PagesPerRequest, SalesforceRestClient, SelectedRecord, SemiJoinCount, SentRequest,
 };
 use busbar_sf_types::sobjects::Picklist;
 use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
@@ -180,9 +179,9 @@ impl<R: SelectedRecord + Send + 'static> CountedRead<R> {
         mut first: Option<Page<R>>,
     ) -> Stage<R> {
         match read.next().await {
-            Some(Ok(ReadEvent::Job { status, api_usage })) => {
+            Some(Ok(ReadEvent::Job { status, request })) => {
                 job = Some(status.id);
-                self.give_job_request(api_usage);
+                self.ready.push_back(ReadStep::Request(request));
                 let counted = first.as_ref().and_then(|page| page.total_size);
                 let failure = counted.and_then(|counted| fewer_than_counted(&status, counted));
                 self.ready.push_back(ReadStep::Job(status));
@@ -192,8 +191,9 @@ impl<R: SelectedRecord + Send + 'static> CountedRead<R> {
                     }
                 }
             }
-            Some(Ok(ReadEvent::Page { api_usage })) => self.give_job_request(api_usage),
-            Some(Ok(ReadEvent::RequestFailed)) => self.give_job_request(None),
+            Some(Ok(ReadEvent::Page { request } | ReadEvent::RequestFailed { request })) => {
+                self.ready.push_back(ReadStep::Request(request));
+            }
             Some(Ok(ReadEvent::Record(record))) => {
                 first = None;
                 self.ready.push_back(ReadStep::Record(record));
@@ -221,12 +221,6 @@ impl<R: SelectedRecord + Send + 'static> CountedRead<R> {
     fn give_requests(&mut self, requests: &[SentRequest]) {
         let steps = requests.iter().cloned().map(ReadStep::Request);
         self.ready.extend(steps);
-    }
-
-    /// Gives a request of the job, whose answer states `api_usage`, as a step.
-    fn give_job_request(&mut self, api_usage: Option<ApiUsage>) {
-        let request = SentRequest::new(RequestWay::QueryJob, api_usage);
-        self.ready.push_back(ReadStep::Request(request));
     }
 }
 

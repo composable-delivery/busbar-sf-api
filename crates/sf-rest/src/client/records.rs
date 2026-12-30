@@ -130,16 +130,21 @@ impl super::SalesforceRestClient {
         way: RequestWay,
         operation: &O,
     ) -> (SentRequest, Result<O::Reply>) {
-        let mut request = SentRequest::new(way, None);
+        let mut request = SentRequest::new(way, 0, None);
         let answered = async {
             let response = self
                 .client
                 .execute(operation.request(&self.client)?)
                 .await?;
+            request.sends = response.sends();
             request.api_usage = response.api_usage();
             response.json().await
         };
-        let reply = answered.await.map_err(Error::from);
-        (request, reply)
+        let reply = answered.await;
+        if let Err(error) = &reply {
+            // An error with no count is of building the request, which was not sent.
+            request.sends = error.sends().unwrap_or(0);
+        }
+        (request, reply.map_err(Error::from))
     }
 }

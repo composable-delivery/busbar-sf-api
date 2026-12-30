@@ -10,6 +10,8 @@ impl super::MetadataClient {
     ///
     /// The same as [`deploy_components`](Self::deploy_components) with one component.
     ///
+    /// The request is sent once.
+    ///
     /// # Errors
     ///
     /// Returns the errors of [`deploy_components`](Self::deploy_components).
@@ -55,6 +57,8 @@ impl super::MetadataClient {
     /// [`deploy_component_archive`](Self::deploy_component_archive) sends it. Components of
     /// several types are added to a [`ComponentArchive`] by the caller.
     ///
+    /// The request is sent once.
+    ///
     /// # Errors
     ///
     /// Returns the errors of [`ComponentArchive::add`] and [`ComponentArchive::to_zip`]
@@ -79,6 +83,8 @@ impl super::MetadataClient {
     ///
     /// Returns the [`AsyncResult`] of the `deploy` call; its `id` names the deployment for
     /// [`check_deploy_status`](Self::check_deploy_status).
+    ///
+    /// The request is sent once.
     ///
     /// # Errors
     ///

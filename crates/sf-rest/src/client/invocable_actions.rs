@@ -1,4 +1,4 @@
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::soql;
 
@@ -12,12 +12,19 @@ impl super::SalesforceRestClient {
     /// List all standard invocable actions.
     ///
     /// Returns a collection of all standard actions available in the org.
-    #[instrument(skip(self))]
     pub async fn list_standard_actions(&self) -> Result<InvocableActionCollection> {
-        self.client
-            .rest_get("actions/standard")
-            .await
-            .map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("list_standard_actions"));
+        async move {
+            self.client
+                .rest_get("actions/standard")
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// List custom invocable action type categories.
@@ -25,95 +32,130 @@ impl super::SalesforceRestClient {
     /// Returns a map of category names (e.g., "apex", "flow") to their
     /// sub-resource URLs. Use `list_custom_actions()` to get actual actions
     /// within a category.
-    #[instrument(skip(self))]
     pub async fn list_custom_action_types(&self) -> Result<InvocableActionTypeMap> {
-        self.client
-            .rest_get("actions/custom")
-            .await
-            .map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("list_custom_action_types"));
+        async move {
+            self.client
+                .rest_get("actions/custom")
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// List custom invocable actions of a specific type.
     ///
     /// # Arguments
     /// * `action_type` - The action type category (e.g., "apex", "flow")
-    #[instrument(skip(self))]
     pub async fn list_custom_actions(
         &self,
         action_type: &str,
     ) -> Result<InvocableActionCollection> {
-        if !soql::is_safe_field_name(action_type) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ACTION_TYPE".to_string(),
-                message: "Invalid action type name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("list_custom_actions", action_type));
+        async move {
+            if !soql::is_safe_field_name(action_type) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ACTION_TYPE".to_string(),
+                    message: "Invalid action type name".to_string(),
+                }));
+            }
+            let path = format!("actions/custom/{}", action_type);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!("actions/custom/{}", action_type);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Describe a standard invocable action.
-    #[instrument(skip(self))]
     pub async fn describe_standard_action(
         &self,
         action_name: &str,
     ) -> Result<InvocableActionDescribe> {
-        if !soql::is_safe_field_name(action_name) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ACTION".to_string(),
-                message: "Invalid action name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("describe_standard_action", action_name));
+        async move {
+            if !soql::is_safe_field_name(action_name) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ACTION".to_string(),
+                    message: "Invalid action name".to_string(),
+                }));
+            }
+            let path = format!("actions/standard/{}", action_name);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!("actions/standard/{}", action_name);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Describe a custom invocable action.
     ///
     /// Custom actions are organized by type (e.g., "apex", "flow"). Both the
     /// action type and action name are required.
-    #[instrument(skip(self))]
     pub async fn describe_custom_action(
         &self,
         action_type: &str,
         action_name: &str,
     ) -> Result<InvocableActionDescribe> {
-        if !soql::is_safe_field_name(action_type) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ACTION_TYPE".to_string(),
-                message: "Invalid action type name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("describe_custom_action", action_type, action_name));
+        async move {
+            if !soql::is_safe_field_name(action_type) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ACTION_TYPE".to_string(),
+                    message: "Invalid action type name".to_string(),
+                }));
+            }
+            if !soql::is_safe_field_name(action_name) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ACTION".to_string(),
+                    message: "Invalid action name".to_string(),
+                }));
+            }
+            let path = format!("actions/custom/{}/{}", action_type, action_name);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        if !soql::is_safe_field_name(action_name) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ACTION".to_string(),
-                message: "Invalid action name".to_string(),
-            }));
-        }
-        let path = format!("actions/custom/{}/{}", action_type, action_name);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Invoke a standard action.
     ///
     /// Returns a vector of results (one per input).
-    #[instrument(skip(self, request))]
     pub async fn invoke_standard_action(
         &self,
         action_name: &str,
         request: &InvocableActionRequest,
     ) -> Result<Vec<InvocableActionResult>> {
-        if !soql::is_safe_field_name(action_name) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ACTION".to_string(),
-                message: "Invalid action name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("invoke_standard_action", action_name));
+        async move {
+            if !soql::is_safe_field_name(action_name) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ACTION".to_string(),
+                    message: "Invalid action name".to_string(),
+                }));
+            }
+            let path = format!("actions/standard/{}", action_name);
+            self.client
+                .rest_post(&path, request)
+                .await
+                .map_err(Into::into)
         }
-        let path = format!("actions/standard/{}", action_name);
-        self.client
-            .rest_post(&path, request)
-            .await
-            .map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Invoke a custom action.
@@ -122,30 +164,37 @@ impl super::SalesforceRestClient {
     /// name are required.
     ///
     /// Returns a vector of results (one per input).
-    #[instrument(skip(self, request))]
     pub async fn invoke_custom_action(
         &self,
         action_type: &str,
         action_name: &str,
         request: &InvocableActionRequest,
     ) -> Result<Vec<InvocableActionResult>> {
-        if !soql::is_safe_field_name(action_type) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ACTION_TYPE".to_string(),
-                message: "Invalid action type name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("invoke_custom_action", action_type, action_name));
+        async move {
+            if !soql::is_safe_field_name(action_type) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ACTION_TYPE".to_string(),
+                    message: "Invalid action type name".to_string(),
+                }));
+            }
+            if !soql::is_safe_field_name(action_name) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ACTION".to_string(),
+                    message: "Invalid action name".to_string(),
+                }));
+            }
+            let path = format!("actions/custom/{}/{}", action_type, action_name);
+            self.client
+                .rest_post(&path, request)
+                .await
+                .map_err(Into::into)
         }
-        if !soql::is_safe_field_name(action_name) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ACTION".to_string(),
-                message: "Invalid action name".to_string(),
-            }));
-        }
-        let path = format!("actions/custom/{}/{}", action_type, action_name);
-        self.client
-            .rest_post(&path, request)
-            .await
-            .map_err(Into::into)
+        .instrument(span)
+        .await
     }
 }
 

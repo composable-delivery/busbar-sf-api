@@ -4,7 +4,7 @@ use std::fmt;
 use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
-use busbar_sf_rest::{RequestWay, SelectedRecord, SentRequest};
+use busbar_sf_rest::{SelectedRecord, SentRequest};
 use futures::stream::{BoxStream, Stream};
 
 use crate::error::Result;
@@ -57,7 +57,7 @@ impl<R> JobRecords<R> {
     }
 
     /// Returns the requests sent so far, the first sent first, each with the API usage its answer
-    /// states. The way of each is [`RequestWay::QueryJob`].
+    /// states. The way of each is [`RequestWay::QueryJob`](busbar_sf_rest::RequestWay::QueryJob).
     ///
     /// There is one for the creation, one for each read of the state and one for each page of
     /// results that was asked for. A request the org refused or did not answer is among them.
@@ -72,19 +72,19 @@ impl<R> Stream for JobRecords<R> {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         loop {
-            let api_usage = match ready!(self.events.as_mut().poll_next(cx)) {
+            let request = match ready!(self.events.as_mut().poll_next(cx)) {
                 Some(Ok(ReadEvent::Record(record))) => return Poll::Ready(Some(Ok(record))),
-                Some(Ok(ReadEvent::Job { status, api_usage })) => {
+                Some(Ok(ReadEvent::Job { status, request })) => {
                     self.job = Some(status);
-                    api_usage
+                    request
                 }
-                Some(Ok(ReadEvent::Page { api_usage })) => api_usage,
-                Some(Ok(ReadEvent::RequestFailed)) => None,
+                Some(Ok(ReadEvent::Page { request } | ReadEvent::RequestFailed { request })) => {
+                    request
+                }
                 Some(Err(error)) => return Poll::Ready(Some(Err(error))),
                 None => return Poll::Ready(None),
             };
-            self.requests
-                .push(SentRequest::new(RequestWay::QueryJob, api_usage));
+            self.requests.push(request);
         }
     }
 }

@@ -1,5 +1,5 @@
 use serde::de::DeserializeOwned;
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::{soql, url as url_security};
 
@@ -8,81 +8,109 @@ use crate::list_views::{ListView, ListViewCollection, ListViewDescribe, ListView
 
 impl super::SalesforceRestClient {
     /// List all list views for an SObject.
-    #[instrument(skip(self))]
     pub async fn list_views(&self, sobject: &str) -> Result<ListViewCollection> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("list_views", sobject));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}/listviews", sobject);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!("sobjects/{}/listviews", sobject);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get a specific list view by ID.
-    #[instrument(skip(self))]
     pub async fn get_list_view(&self, sobject: &str, list_view_id: &str) -> Result<ListView> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_list_view", sobject, list_view_id));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            if !url_security::is_valid_salesforce_id(list_view_id) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ID".to_string(),
+                    message: "Invalid Salesforce ID format".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}/listviews/{}", sobject, list_view_id);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        if !url_security::is_valid_salesforce_id(list_view_id) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ID".to_string(),
-                message: "Invalid Salesforce ID format".to_string(),
-            }));
-        }
-        let path = format!("sobjects/{}/listviews/{}", sobject, list_view_id);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Describe a list view (get columns, filters, etc.).
-    #[instrument(skip(self))]
     pub async fn describe_list_view(
         &self,
         sobject: &str,
         list_view_id: &str,
     ) -> Result<ListViewDescribe> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("describe_list_view", sobject, list_view_id));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            if !url_security::is_valid_salesforce_id(list_view_id) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ID".to_string(),
+                    message: "Invalid Salesforce ID format".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}/listviews/{}/describe", sobject, list_view_id);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        if !url_security::is_valid_salesforce_id(list_view_id) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ID".to_string(),
-                message: "Invalid Salesforce ID format".to_string(),
-            }));
-        }
-        let path = format!("sobjects/{}/listviews/{}/describe", sobject, list_view_id);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Execute a list view and return its results.
-    #[instrument(skip(self))]
     pub async fn execute_list_view<T: DeserializeOwned>(
         &self,
         sobject: &str,
         list_view_id: &str,
     ) -> Result<ListViewResult<T>> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("execute_list_view", sobject, list_view_id));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            if !url_security::is_valid_salesforce_id(list_view_id) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ID".to_string(),
+                    message: "Invalid Salesforce ID format".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}/listviews/{}/results", sobject, list_view_id);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        if !url_security::is_valid_salesforce_id(list_view_id) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ID".to_string(),
-                message: "Invalid Salesforce ID format".to_string(),
-            }));
-        }
-        let path = format!("sobjects/{}/listviews/{}/results", sobject, list_view_id);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 }
 

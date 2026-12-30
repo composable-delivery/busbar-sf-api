@@ -21,6 +21,10 @@ mod retrieve;
 /// The client holds no access token. Every request carries a
 /// [`Placement::SoapSessionHeader`] for [`SoapApi::Metadata`]; the transport of the wrapped
 /// [`SalesforceClient`] writes the credential just before sending.
+///
+/// [`read_metadata`](Self::read_metadata) is sent again as the client's
+/// [`RetryConfig`](busbar_sf_client::RetryConfig) allows. The request of every other operation is
+/// sent once.
 #[derive(Debug, Clone)]
 pub struct MetadataClient {
     client: SalesforceClient,
@@ -66,7 +70,8 @@ impl MetadataClient {
     /// Sends one operation and returns the content of its `Response` element.
     ///
     /// The request is the operation serialized inside a SOAP envelope that carries no
-    /// credential. It is sent once.
+    /// credential. It is sent again as [`Operation::RETRY`] states, and never after a reply that
+    /// holds a SOAP fault with HTTP 500.
     ///
     /// # Errors
     ///
@@ -88,7 +93,13 @@ impl MetadataClient {
             .header("SOAPAction", O::NAME)
             .credential(Placement::SoapSessionHeader(SoapApi::Metadata));
 
-        let response = self.client.send_once(request).await?;
+        let response = match O::RETRY {
+            None => self.client.send_once(request).await?,
+            Some(condition) => {
+                let request = request.retry(condition);
+                self.client.execute_any_status(request).await?
+            }
+        };
         let status = response.status();
         let success = response.is_success();
         let text = response.text().await?;

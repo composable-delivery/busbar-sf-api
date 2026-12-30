@@ -119,6 +119,7 @@ pub(crate) fn transport_error(err: BoxError) -> Error {
             return Error {
                 kind: ErrorKind::RequestRefused(refusal.to_string()),
                 source: Some(refusal),
+                sends: None,
             };
         }
         Err(err) => err,
@@ -130,6 +131,7 @@ pub(crate) fn transport_error(err: BoxError) -> Error {
                     limit: exceeded.limit(),
                 },
                 source: Some(exceeded),
+                sends: None,
             };
         }
         Err(err) => err,
@@ -145,6 +147,7 @@ pub(crate) fn transport_error(err: BoxError) -> Error {
     Error {
         kind: ErrorKind::Connection(message),
         source: Some(err),
+        sends: None,
     }
 }
 

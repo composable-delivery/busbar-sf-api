@@ -6,6 +6,8 @@ use crate::operations::{DescribeMetadata, DescribeValueType};
 impl super::MetadataClient {
     /// Describes the metadata types of the org as of [`API_VERSION`](crate::API_VERSION).
     ///
+    /// The request is sent once.
+    ///
     /// # Errors
     ///
     /// Returns the errors of a call: [`ErrorKind::SoapFault`](crate::ErrorKind::SoapFault)
@@ -23,6 +25,8 @@ impl super::MetadataClient {
 
     /// Returns the name of every metadata type of the org and of every child type, sorted,
     /// each once.
+    ///
+    /// The request is sent once.
     ///
     /// # Errors
     ///
@@ -46,6 +50,8 @@ impl super::MetadataClient {
     ///
     /// A name the org does not know is not refused: the result has no fields and every one of
     /// its `api_*` members is false.
+    ///
+    /// The request is sent once.
     ///
     /// # Errors
     ///

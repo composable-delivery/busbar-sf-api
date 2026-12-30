@@ -1,9 +1,11 @@
 //! Retry policy with exponential backoff and jitter.
 
 use rand::RngExt;
+use std::fmt;
 use std::time::Duration;
 use tracing::warn;
 
+use crate::config::ClientConfig;
 use crate::error::{Error, ErrorKind, Result};
 
 /// The faults after which a request is sent again, up to the attempts of the client's
@@ -22,6 +24,11 @@ pub enum RetryCondition {
     /// HTTP 429 alone, which the org answers before it acts. After any other fault it is not
     /// known whether the org carried out the request, and the caller gets the error.
     RateLimited,
+    /// Every fault of [`AnyFault`](Self::AnyFault) but HTTP 500: HTTP 429, 502, 503 and 504, a
+    /// timeout and a failed connection. A SOAP API answers a request it refuses with HTTP 500 and
+    /// a fault, which a repeat does not change. The org may have carried out a request that ended in
+    /// one of these other than 429, so the request is one that may be carried out twice.
+    Unavailable,
 }
 
 impl RetryCondition {
@@ -30,6 +37,9 @@ impl RetryCondition {
         match self {
             Self::AnyFault => error.is_retryable(),
             Self::RateLimited => error.is_rate_limited(),
+            Self::Unavailable => {
+                error.is_retryable() && !matches!(error.kind, ErrorKind::Http { status: 500, .. })
+            }
         }
     }
 }
@@ -41,14 +51,17 @@ pub(crate) struct Attempts {
     condition: RetryCondition,
     /// The attempts left and their delays; `None` for a client that sends no request again.
     policy: Option<RetryPolicy>,
+    /// Whether an event is made for each repeat.
+    is_traced: bool,
 }
 
 impl Attempts {
     /// Returns the attempts `config` allows a request that is sent again after `condition`.
-    pub(crate) fn new(condition: RetryCondition, config: Option<&RetryConfig>) -> Self {
+    pub(crate) fn new(condition: RetryCondition, config: &ClientConfig) -> Self {
         Self {
             condition,
-            policy: config.cloned().map(RetryPolicy::new),
+            policy: config.retry.clone().map(RetryPolicy::new),
+            is_traced: config.enable_tracing,
         }
     }
 
@@ -68,19 +81,44 @@ impl Attempts {
         };
         let Some(delay) = policy.next_delay(error.retry_after()) else {
             let attempts = policy.attempt();
-            return Err(Error::with_source(
-                ErrorKind::RetriesExhausted { attempts },
-                error,
-            ));
+            let sends = error.sends();
+            let exhausted = Error::with_source(ErrorKind::RetriesExhausted { attempts }, error);
+            return Err(Error { sends, ..exhausted });
         };
-        warn!(
-            attempt = policy.attempt(),
-            delay_ms = delay.as_millis(),
-            %error,
-            "Request failed, retrying"
-        );
+        if self.is_traced {
+            Fault(&error.kind).trace_repeat(policy.attempt(), delay);
+        }
         tokio::time::sleep(delay).await;
         Ok(())
+    }
+}
+
+/// A fault as an event records it: without a text of the transport, which can hold an address with
+/// its query string, or of an org.
+struct Fault<'a>(&'a ErrorKind);
+
+impl Fault<'_> {
+    /// Makes the event of the repeat `attempt`, which is sent after `delay`.
+    fn trace_repeat(&self, attempt: u32, delay: Duration) {
+        warn!(
+            attempt,
+            delay_ms = delay.as_millis(),
+            error = %self,
+            "Request failed, retrying"
+        );
+    }
+}
+
+impl fmt::Display for Fault<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            ErrorKind::Http { status, .. } => write!(f, "HTTP error: {status}"),
+            kind @ (ErrorKind::RateLimited { .. }
+            | ErrorKind::Timeout
+            | ErrorKind::BodyIdle { .. }) => kind.fmt(f),
+            ErrorKind::Connection(_) => f.write_str("Connection error"),
+            _ => f.write_str("Request error"),
+        }
     }
 }
 

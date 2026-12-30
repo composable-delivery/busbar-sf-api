@@ -18,6 +18,8 @@ impl super::MetadataClient {
     /// Returns the [`AsyncResult`] of the call; its `id` names the retrieve for
     /// [`check_retrieve_status`](Self::check_retrieve_status).
     ///
+    /// The request is sent once.
+    ///
     /// # Errors
     ///
     /// Returns the errors of a call: [`ErrorKind::SoapFault`] when the org refuses it,
@@ -32,6 +34,8 @@ impl super::MetadataClient {
     /// The org returns the metadata as it is at the manifest's `version`, which may be any
     /// version the org supports. The request itself is sent to the endpoint of
     /// [`API_VERSION`](crate::API_VERSION).
+    ///
+    /// The request is sent once.
     ///
     /// # Errors
     ///
@@ -80,6 +84,8 @@ impl super::MetadataClient {
     /// A name the org holds no package for is not refused here: the retrieve starts, and its
     /// [`RetrieveResult`] is done without success.
     ///
+    /// The request is sent once.
+    ///
     /// # Errors
     ///
     /// Returns an error of the kind [`ErrorKind::InvalidApiVersion`] when `api_version` is
@@ -102,6 +108,8 @@ impl super::MetadataClient {
     ///
     /// With `include_zip`, the `zip_file` of a retrieve that is done with success holds the
     /// zip file as base64 text.
+    ///
+    /// The request is sent once.
     ///
     /// # Errors
     ///
@@ -126,6 +134,8 @@ impl super::MetadataClient {
     ///
     /// A read that fails in the transport, by a connection failure or a request timeout, does
     /// not end the wait: the state is read again after `poll_interval`.
+    ///
+    /// Each read of the state is sent once.
     ///
     /// # Errors
     ///
@@ -162,6 +172,8 @@ impl super::MetadataClient {
     }
 
     /// Starts a retrieve of the components `manifest` lists and waits until it is done.
+    ///
+    /// The request that starts the retrieve is sent once, and so is each read of the state.
     ///
     /// # Errors
     ///

@@ -6,7 +6,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 use tokio::time::sleep;
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 #[cfg(feature = "reqwest")]
 use busbar_sf_client::ClientConfig;
@@ -153,198 +153,275 @@ impl BulkApiClient {
     // =========================================================================
 
     /// Create a new ingest job.
-    #[instrument(skip(self, request))]
     pub async fn create_ingest_job(&self, request: CreateIngestJobRequest) -> Result<IngestJob> {
-        let url = self.client.bulk_url("ingest");
-        let job: IngestJob = self.client.post_json(&url, &request).await?;
-        Ok(job)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("create_ingest_job"));
+        async move {
+            let url = self.client.bulk_url("ingest");
+            let job: IngestJob = self.client.post_json(&url, &request).await?;
+            Ok(job)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Upload CSV data to an ingest job.
-    #[instrument(skip(self, csv_data))]
     pub async fn upload_job_data(&self, job_id: &str, csv_data: &str) -> Result<()> {
-        let url = format!("{}/{}/batches", self.client.bulk_url("ingest"), job_id);
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("upload_job_data", job_id));
+        async move {
+            let url = format!("{}/{}/batches", self.client.bulk_url("ingest"), job_id);
 
-        let request = self.client.put(&url).csv(csv_data);
+            let request = self.client.put(&url).csv(csv_data);
 
-        let response = self.client.execute(request).await?;
+            let response = self.client.execute(request).await?;
 
-        if !response.is_success() {
-            return Err(Error::new(ErrorKind::Upload(format!(
-                "Failed to upload job data: status {}",
-                response.status()
-            ))));
-        }
-
-        Ok(())
-    }
-
-    /// Close an ingest job (mark as UploadComplete).
-    #[instrument(skip(self))]
-    pub async fn close_ingest_job(&self, job_id: &str) -> Result<IngestJob> {
-        let url = format!("{}/{}", self.client.bulk_url("ingest"), job_id);
-        let request = UpdateJobStateRequest::upload_complete();
-
-        let req = self.client.patch(&url).json(&request)?;
-        let response = self.client.execute(req).await?;
-
-        if !response.is_success() {
-            return Err(Error::new(ErrorKind::Api(format!(
-                "Failed to close job: status {}",
-                response.status()
-            ))));
-        }
-
-        let job: IngestJob = response.json().await?;
-        Ok(job)
-    }
-
-    /// Abort an ingest job.
-    #[instrument(skip(self))]
-    pub async fn abort_ingest_job(&self, job_id: &str) -> Result<IngestJob> {
-        let url = format!("{}/{}", self.client.bulk_url("ingest"), job_id);
-        let request = UpdateJobStateRequest::abort();
-
-        let req = self.client.patch(&url).json(&request)?;
-        let response = self.client.execute(req).await?;
-
-        if !response.is_success() {
-            return Err(Error::new(ErrorKind::Api(format!(
-                "Failed to abort job: status {}",
-                response.status()
-            ))));
-        }
-
-        let job: IngestJob = response.json().await?;
-        Ok(job)
-    }
-
-    /// Get ingest job status.
-    #[instrument(skip(self))]
-    pub async fn get_ingest_job(&self, job_id: &str) -> Result<IngestJob> {
-        let url = format!("{}/{}", self.client.bulk_url("ingest"), job_id);
-        let job: IngestJob = self.client.get_json(&url).await?;
-        Ok(job)
-    }
-
-    /// Wait for an ingest job to complete.
-    #[instrument(skip(self))]
-    pub async fn wait_for_ingest_job(&self, job_id: &str) -> Result<IngestJob> {
-        let start = std::time::Instant::now();
-
-        loop {
-            let job = self.get_ingest_job(job_id).await?;
-
-            if job.state.is_terminal() {
-                return Ok(job);
-            }
-
-            if start.elapsed() > self.max_wait {
-                return Err(Error::new(ErrorKind::Timeout(format!(
-                    "Job {} did not complete within {:?}",
-                    job_id, self.max_wait
+            if !response.is_success() {
+                return Err(Error::new(ErrorKind::Upload(format!(
+                    "Failed to upload job data: status {}",
+                    response.status()
                 ))));
             }
 
-            sleep(self.poll_interval).await;
+            Ok(())
         }
+        .instrument(span)
+        .await
+    }
+
+    /// Close an ingest job (mark as UploadComplete).
+    pub async fn close_ingest_job(&self, job_id: &str) -> Result<IngestJob> {
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("close_ingest_job", job_id));
+        async move {
+            let url = format!("{}/{}", self.client.bulk_url("ingest"), job_id);
+            let request = UpdateJobStateRequest::upload_complete();
+
+            let req = self.client.patch(&url).json(&request)?;
+            let response = self.client.execute(req).await?;
+
+            if !response.is_success() {
+                return Err(Error::new(ErrorKind::Api(format!(
+                    "Failed to close job: status {}",
+                    response.status()
+                ))));
+            }
+
+            let job: IngestJob = response.json().await?;
+            Ok(job)
+        }
+        .instrument(span)
+        .await
+    }
+
+    /// Abort an ingest job.
+    pub async fn abort_ingest_job(&self, job_id: &str) -> Result<IngestJob> {
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("abort_ingest_job", job_id));
+        async move {
+            let url = format!("{}/{}", self.client.bulk_url("ingest"), job_id);
+            let request = UpdateJobStateRequest::abort();
+
+            let req = self.client.patch(&url).json(&request)?;
+            let response = self.client.execute(req).await?;
+
+            if !response.is_success() {
+                return Err(Error::new(ErrorKind::Api(format!(
+                    "Failed to abort job: status {}",
+                    response.status()
+                ))));
+            }
+
+            let job: IngestJob = response.json().await?;
+            Ok(job)
+        }
+        .instrument(span)
+        .await
+    }
+
+    /// Get ingest job status.
+    pub async fn get_ingest_job(&self, job_id: &str) -> Result<IngestJob> {
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_ingest_job", job_id));
+        async move {
+            let url = format!("{}/{}", self.client.bulk_url("ingest"), job_id);
+            let job: IngestJob = self.client.get_json(&url).await?;
+            Ok(job)
+        }
+        .instrument(span)
+        .await
+    }
+
+    /// Wait for an ingest job to complete.
+    pub async fn wait_for_ingest_job(&self, job_id: &str) -> Result<IngestJob> {
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("wait_for_ingest_job", job_id));
+        async move {
+            let start = std::time::Instant::now();
+
+            loop {
+                let job = self.get_ingest_job(job_id).await?;
+
+                if job.state.is_terminal() {
+                    return Ok(job);
+                }
+
+                if start.elapsed() > self.max_wait {
+                    return Err(Error::new(ErrorKind::Timeout(format!(
+                        "Job {} did not complete within {:?}",
+                        job_id, self.max_wait
+                    ))));
+                }
+
+                sleep(self.poll_interval).await;
+            }
+        }
+        .instrument(span)
+        .await
     }
 
     /// Get successful results from an ingest job (CSV format).
-    #[instrument(skip(self))]
     pub async fn get_successful_results(&self, job_id: &str) -> Result<String> {
-        let url = format!(
-            "{}/{}/successfulResults",
-            self.client.bulk_url("ingest"),
-            job_id
-        );
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_successful_results", job_id));
+        async move {
+            let url = format!(
+                "{}/{}/successfulResults",
+                self.client.bulk_url("ingest"),
+                job_id
+            );
 
-        let request = self.client.get(&url).header("Accept", "text/csv");
+            let request = self.client.get(&url).header("Accept", "text/csv");
 
-        let response = self.client.execute(request).await?;
+            let response = self.client.execute(request).await?;
 
-        if !response.is_success() {
-            return Err(Error::new(ErrorKind::Api(format!(
-                "Failed to get successful results: status {}",
-                response.status()
-            ))));
+            if !response.is_success() {
+                return Err(Error::new(ErrorKind::Api(format!(
+                    "Failed to get successful results: status {}",
+                    response.status()
+                ))));
+            }
+
+            response.text().await.map_err(Into::into)
         }
-
-        response.text().await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get failed results from an ingest job (CSV format).
-    #[instrument(skip(self))]
     pub async fn get_failed_results(&self, job_id: &str) -> Result<String> {
-        let url = format!(
-            "{}/{}/failedResults",
-            self.client.bulk_url("ingest"),
-            job_id
-        );
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_failed_results", job_id));
+        async move {
+            let url = format!(
+                "{}/{}/failedResults",
+                self.client.bulk_url("ingest"),
+                job_id
+            );
 
-        let request = self.client.get(&url).header("Accept", "text/csv");
+            let request = self.client.get(&url).header("Accept", "text/csv");
 
-        let response = self.client.execute(request).await?;
+            let response = self.client.execute(request).await?;
 
-        if !response.is_success() {
-            return Err(Error::new(ErrorKind::Api(format!(
-                "Failed to get failed results: status {}",
-                response.status()
-            ))));
+            if !response.is_success() {
+                return Err(Error::new(ErrorKind::Api(format!(
+                    "Failed to get failed results: status {}",
+                    response.status()
+                ))));
+            }
+
+            response.text().await.map_err(Into::into)
         }
-
-        response.text().await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get unprocessed records from an ingest job (CSV format).
-    #[instrument(skip(self))]
     pub async fn get_unprocessed_records(&self, job_id: &str) -> Result<String> {
-        let url = format!(
-            "{}/{}/unprocessedrecords",
-            self.client.bulk_url("ingest"),
-            job_id
-        );
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_unprocessed_records", job_id));
+        async move {
+            let url = format!(
+                "{}/{}/unprocessedrecords",
+                self.client.bulk_url("ingest"),
+                job_id
+            );
 
-        let request = self.client.get(&url).header("Accept", "text/csv");
+            let request = self.client.get(&url).header("Accept", "text/csv");
 
-        let response = self.client.execute(request).await?;
+            let response = self.client.execute(request).await?;
 
-        if !response.is_success() {
-            return Err(Error::new(ErrorKind::Api(format!(
-                "Failed to get unprocessed records: status {}",
-                response.status()
-            ))));
+            if !response.is_success() {
+                return Err(Error::new(ErrorKind::Api(format!(
+                    "Failed to get unprocessed records: status {}",
+                    response.status()
+                ))));
+            }
+
+            response.text().await.map_err(Into::into)
         }
-
-        response.text().await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Delete an ingest job.
-    #[instrument(skip(self))]
     pub async fn delete_ingest_job(&self, job_id: &str) -> Result<()> {
-        let url = format!("{}/{}", self.client.bulk_url("ingest"), job_id);
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("delete_ingest_job", job_id));
+        async move {
+            let url = format!("{}/{}", self.client.bulk_url("ingest"), job_id);
 
-        let request = self.client.delete(&url);
-        let response = self.client.execute(request).await?;
+            let request = self.client.delete(&url);
+            let response = self.client.execute(request).await?;
 
-        if !response.is_success() {
-            return Err(Error::new(ErrorKind::Api(format!(
-                "Failed to delete ingest job: status {}",
-                response.status()
-            ))));
+            if !response.is_success() {
+                return Err(Error::new(ErrorKind::Api(format!(
+                    "Failed to delete ingest job: status {}",
+                    response.status()
+                ))));
+            }
+
+            Ok(())
         }
-
-        Ok(())
+        .instrument(span)
+        .await
     }
 
     /// Get all ingest jobs.
     ///
     /// Returns a list of all ingest jobs in the org.
-    #[instrument(skip(self))]
     pub async fn get_all_ingest_jobs(&self) -> Result<IngestJobList> {
-        let url = self.client.bulk_url("ingest");
-        let jobs: IngestJobList = self.client.get_json(&url).await?;
-        Ok(jobs)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_all_ingest_jobs"));
+        async move {
+            let url = self.client.bulk_url("ingest");
+            let jobs: IngestJobList = self.client.get_json(&url).await?;
+            Ok(jobs)
+        }
+        .instrument(span)
+        .await
     }
 
     // =========================================================================
@@ -629,15 +706,22 @@ impl BulkApiClient {
     ///
     /// Returns [`ErrorKind::Client`] when the request fails; when the org refused it,
     /// [`Error::api_errors`] holds the org's errors.
-    #[instrument(skip(self), fields(%job))]
     pub async fn abort_query(&self, job: QueryJobId) -> Result<()> {
-        let url = self.client.bulk_url(&format!("query/{job}"));
-        let request = self
+        let span = self
             .client
-            .patch(&url)
-            .json(&UpdateJobStateRequest::abort())?;
-        self.client.execute(request).await?;
-        Ok(())
+            .config()
+            .span(|| info_span!("abort_query", %job));
+        async move {
+            let url = self.client.bulk_url(&format!("query/{job}"));
+            let request = self
+                .client
+                .patch(&url)
+                .json(&UpdateJobStateRequest::abort())?;
+            self.client.execute(request).await?;
+            Ok(())
+        }
+        .instrument(span)
+        .await
     }
 
     /// Deletes the query job `job` and its results.
@@ -648,11 +732,18 @@ impl BulkApiClient {
     ///
     /// Returns [`ErrorKind::Client`] when the request fails; when the org refused it,
     /// [`Error::api_errors`] holds the org's errors.
-    #[instrument(skip(self), fields(%job))]
     pub async fn delete_query(&self, job: QueryJobId) -> Result<()> {
-        let url = self.client.bulk_url(&format!("query/{job}"));
-        self.client.execute(self.client.delete(&url)).await?;
-        Ok(())
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("delete_query", %job));
+        async move {
+            let url = self.client.bulk_url(&format!("query/{job}"));
+            self.client.execute(self.client.delete(&url)).await?;
+            Ok(())
+        }
+        .instrument(span)
+        .await
     }
 
     /// Execute a complete query operation with automatic SOQL injection prevention.
@@ -686,7 +777,6 @@ impl BulkApiClient {
     /// QueryBuilder automatically escapes all user input to prevent SOQL injection attacks.
     /// There is no way to bypass this security - it's built into the API design.
     #[cfg(feature = "query-builder")]
-    #[instrument(skip(self, query_builder))]
     pub async fn execute_query<T>(
         &self,
         query_builder: busbar_sf_rest::QueryBuilder<T>,
@@ -694,164 +784,197 @@ impl BulkApiClient {
     where
         T: serde::de::DeserializeOwned + Clone,
     {
-        // Build the safe SOQL query
-        let soql = query_builder
-            .build()
-            .map_err(|e| Error::new(ErrorKind::Api(format!("Failed to build query: {}", e))))?;
+        let span = self.client.config().span(|| info_span!("execute_query"));
+        async move {
+            // Build the safe SOQL query
+            let soql = query_builder
+                .build()
+                .map_err(|e| Error::new(ErrorKind::Api(format!("Failed to build query: {}", e))))?;
 
-        // Create job
-        let request = CreateQueryJobRequest::new(soql);
-        let url = self.client.bulk_url("query");
-        let job: QueryJob = self.client.post_json(&url, &request).await?;
+            // Create job
+            let request = CreateQueryJobRequest::new(soql);
+            let url = self.client.bulk_url("query");
+            let job: QueryJob = self.client.post_json(&url, &request).await?;
 
-        // Wait for completion
-        let completed_job = self.wait_for_query_job_internal(&job.id).await?;
+            // Wait for completion
+            let completed_job = self.wait_for_query_job_internal(&job.id).await?;
 
-        // Get all results
-        let results = if completed_job.state.is_success() {
-            Some(self.get_all_query_results(&job.id).await?)
-        } else {
-            None
-        };
+            // Get all results
+            let results = if completed_job.state.is_success() {
+                Some(self.get_all_query_results(&job.id).await?)
+            } else {
+                None
+            };
 
-        Ok(QueryJobResult {
-            job: completed_job,
-            results,
-        })
+            Ok(QueryJobResult {
+                job: completed_job,
+                results,
+            })
+        }
+        .instrument(span)
+        .await
     }
 
     /// Abort a query job.
     ///
     /// This can be used with job IDs from `execute_query()`. For a [`QueryJobId`] use
     /// [`abort_query`](Self::abort_query).
-    #[instrument(skip(self))]
     pub async fn abort_query_job(&self, job_id: &str) -> Result<QueryJob> {
-        let url = format!("{}/{}", self.client.bulk_url("query"), job_id);
-        let request = UpdateJobStateRequest::abort();
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("abort_query_job", job_id));
+        async move {
+            let url = format!("{}/{}", self.client.bulk_url("query"), job_id);
+            let request = UpdateJobStateRequest::abort();
 
-        let req = self.client.patch(&url).json(&request)?;
-        let response = self.client.execute(req).await?;
+            let req = self.client.patch(&url).json(&request)?;
+            let response = self.client.execute(req).await?;
 
-        if !response.is_success() {
-            return Err(Error::new(ErrorKind::Api(format!(
-                "Failed to abort query job: status {}",
-                response.status()
-            ))));
+            if !response.is_success() {
+                return Err(Error::new(ErrorKind::Api(format!(
+                    "Failed to abort query job: status {}",
+                    response.status()
+                ))));
+            }
+
+            let job: QueryJob = response.json().await?;
+            Ok(job)
         }
-
-        let job: QueryJob = response.json().await?;
-        Ok(job)
+        .instrument(span)
+        .await
     }
 
     /// Wait for a query job to complete (internal implementation).
     #[cfg(feature = "query-builder")]
-    #[instrument(skip(self))]
     async fn wait_for_query_job_internal(&self, job_id: &str) -> Result<QueryJob> {
-        let start = std::time::Instant::now();
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("wait_for_query_job_internal", job_id));
+        async move {
+            let start = std::time::Instant::now();
 
-        loop {
-            let url = format!("{}/{}", self.client.bulk_url("query"), job_id);
-            let job: QueryJob = self.client.get_json(&url).await?;
+            loop {
+                let url = format!("{}/{}", self.client.bulk_url("query"), job_id);
+                let job: QueryJob = self.client.get_json(&url).await?;
 
-            if job.state.is_terminal() {
-                return Ok(job);
+                if job.state.is_terminal() {
+                    return Ok(job);
+                }
+
+                if start.elapsed() > self.max_wait {
+                    return Err(Error::new(ErrorKind::Timeout(format!(
+                        "Query job {} did not complete within {:?}",
+                        job_id, self.max_wait
+                    ))));
+                }
+
+                sleep(self.poll_interval).await;
             }
-
-            if start.elapsed() > self.max_wait {
-                return Err(Error::new(ErrorKind::Timeout(format!(
-                    "Query job {} did not complete within {:?}",
-                    job_id, self.max_wait
-                ))));
-            }
-
-            sleep(self.poll_interval).await;
         }
+        .instrument(span)
+        .await
     }
 
     /// Get query results with pagination.
     ///
     /// Returns results in CSV format. Use `locator` for pagination.
-    #[instrument(skip(self))]
     pub async fn get_query_results(
         &self,
         job_id: &str,
         locator: Option<&str>,
         max_records: Option<usize>,
     ) -> Result<QueryResults> {
-        let mut url = format!("{}/{}/results", self.client.bulk_url("query"), job_id);
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_query_results", job_id));
+        async move {
+            let mut url = format!("{}/{}/results", self.client.bulk_url("query"), job_id);
 
-        let mut query_params = vec![];
-        if let Some(loc) = locator {
-            query_params.push(format!("locator={}", urlencoding::encode(loc)));
+            let mut query_params = vec![];
+            if let Some(loc) = locator {
+                query_params.push(format!("locator={}", urlencoding::encode(loc)));
+            }
+            if let Some(max) = max_records {
+                query_params.push(format!("maxRecords={}", max));
+            }
+            if !query_params.is_empty() {
+                url = format!("{}?{}", url, query_params.join("&"));
+            }
+
+            let request = self.client.get(&url).header("Accept", "text/csv");
+
+            let response = self.client.execute(request).await?;
+
+            if !response.is_success() {
+                return Err(Error::new(ErrorKind::Api(format!(
+                    "Failed to get query results: status {}",
+                    response.status()
+                ))));
+            }
+
+            // Get the Sforce-Locator header for pagination
+            let next_locator = response
+                .sforce_locator()
+                .map(|s| s.to_string())
+                .filter(|s| s != "null");
+
+            let csv_data = response.text().await?;
+
+            Ok(QueryResults {
+                csv_data,
+                locator: next_locator,
+            })
         }
-        if let Some(max) = max_records {
-            query_params.push(format!("maxRecords={}", max));
-        }
-        if !query_params.is_empty() {
-            url = format!("{}?{}", url, query_params.join("&"));
-        }
-
-        let request = self.client.get(&url).header("Accept", "text/csv");
-
-        let response = self.client.execute(request).await?;
-
-        if !response.is_success() {
-            return Err(Error::new(ErrorKind::Api(format!(
-                "Failed to get query results: status {}",
-                response.status()
-            ))));
-        }
-
-        // Get the Sforce-Locator header for pagination
-        let next_locator = response
-            .sforce_locator()
-            .map(|s| s.to_string())
-            .filter(|s| s != "null");
-
-        let csv_data = response.text().await?;
-
-        Ok(QueryResults {
-            csv_data,
-            locator: next_locator,
-        })
+        .instrument(span)
+        .await
     }
 
     /// Get all query results (handles pagination automatically).
-    #[instrument(skip(self))]
     pub async fn get_all_query_results(&self, job_id: &str) -> Result<String> {
-        let mut all_results = String::new();
-        let mut locator: Option<String> = None;
-        let mut first_batch = true;
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_all_query_results", job_id));
+        async move {
+            let mut all_results = String::new();
+            let mut locator: Option<String> = None;
+            let mut first_batch = true;
 
-        loop {
-            let results = self
-                .get_query_results(job_id, locator.as_deref(), None)
-                .await?;
+            loop {
+                let results = self
+                    .get_query_results(job_id, locator.as_deref(), None)
+                    .await?;
 
-            if first_batch {
-                all_results = results.csv_data;
-                first_batch = false;
-            } else {
-                // Skip header row for subsequent batches
-                let data_without_header = results
-                    .csv_data
-                    .lines()
-                    .skip(1)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if !data_without_header.is_empty() {
-                    all_results.push('\n');
-                    all_results.push_str(&data_without_header);
+                if first_batch {
+                    all_results = results.csv_data;
+                    first_batch = false;
+                } else {
+                    // Skip header row for subsequent batches
+                    let data_without_header = results
+                        .csv_data
+                        .lines()
+                        .skip(1)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if !data_without_header.is_empty() {
+                        all_results.push('\n');
+                        all_results.push_str(&data_without_header);
+                    }
+                }
+
+                match results.locator {
+                    Some(loc) => locator = Some(loc),
+                    None => break,
                 }
             }
 
-            match results.locator {
-                Some(loc) => locator = Some(loc),
-                None => break,
-            }
+            Ok(all_results)
         }
-
-        Ok(all_results)
+        .instrument(span)
+        .await
     }
 
     /// Get a batch of parallel result URLs for concurrent download (GA since API v62.0+).
@@ -881,24 +1004,31 @@ impl BulkApiClient {
     /// # API Version
     ///
     /// This endpoint requires API version 62.0 or higher (Winter '25+).
-    #[instrument(skip(self))]
     pub async fn get_parallel_query_results(
         &self,
         job_id: &str,
         max_records: Option<u32>,
     ) -> Result<ParallelResultsBatch> {
-        let mut url = format!(
-            "{}/{}/parallelResults",
-            self.client.bulk_url("query"),
-            job_id
-        );
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_parallel_query_results", job_id));
+        async move {
+            let mut url = format!(
+                "{}/{}/parallelResults",
+                self.client.bulk_url("query"),
+                job_id
+            );
 
-        if let Some(max) = max_records {
-            url = format!("{}?maxRecords={}", url, max);
+            if let Some(max) = max_records {
+                url = format!("{}?maxRecords={}", url, max);
+            }
+
+            let batch: ParallelResultsBatch = self.client.get_json(&url).await?;
+            Ok(batch)
         }
-
-        let batch: ParallelResultsBatch = self.client.get_json(&url).await?;
-        Ok(batch)
+        .instrument(span)
+        .await
     }
 
     /// Normalize a URL that may be relative or absolute.
@@ -939,105 +1069,126 @@ impl BulkApiClient {
     /// # API Version
     ///
     /// This method requires API version 62.0 or higher (Winter '25+).
-    #[instrument(skip(self))]
     pub async fn get_all_query_results_parallel(&self, job_id: &str) -> Result<String> {
-        use futures::future::join_all;
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_all_query_results_parallel", job_id));
+        async move {
+            use futures::future::join_all;
 
-        let mut all_results = String::new();
-        let mut first_batch = true;
+            let mut all_results = String::new();
+            let mut first_batch = true;
 
-        // Fetch all batches of result URLs
-        let mut next_batch_url: Option<String> = None;
-        loop {
-            // Get batch of result URLs
-            let batch = if let Some(url) = next_batch_url.take() {
-                let normalized_url = self.normalize_url(&url);
-                self.client.get_json(&normalized_url).await?
-            } else {
-                self.get_parallel_query_results(job_id, None).await?
-            };
+            // Fetch all batches of result URLs
+            let mut next_batch_url: Option<String> = None;
+            loop {
+                // Get batch of result URLs
+                let batch = if let Some(url) = next_batch_url.take() {
+                    let normalized_url = self.normalize_url(&url);
+                    self.client.get_json(&normalized_url).await?
+                } else {
+                    self.get_parallel_query_results(job_id, None).await?
+                };
 
-            // Download all URLs in this batch concurrently
-            let download_tasks: Vec<_> = batch
-                .result_url
-                .into_iter()
-                .map(|url| {
-                    let client = &self.client;
-                    let full_url = self.normalize_url(&url);
-                    async move {
-                        let request = client.get(&full_url).header("Accept", "text/csv");
-                        let response = client.execute(request).await?;
+                // Download all URLs in this batch concurrently
+                let download_tasks: Vec<_> = batch
+                    .result_url
+                    .into_iter()
+                    .map(|url| {
+                        let client = &self.client;
+                        let full_url = self.normalize_url(&url);
+                        async move {
+                            let request = client.get(&full_url).header("Accept", "text/csv");
+                            let response = client.execute(request).await?;
 
-                        if !response.is_success() {
-                            return Err(Error::new(ErrorKind::Api(format!(
-                                "Failed to get parallel result: status {}",
-                                response.status()
-                            ))));
+                            if !response.is_success() {
+                                return Err(Error::new(ErrorKind::Api(format!(
+                                    "Failed to get parallel result: status {}",
+                                    response.status()
+                                ))));
+                            }
+
+                            response.text().await.map_err(Into::into)
                         }
+                    })
+                    .collect();
 
-                        response.text().await.map_err(Into::into)
+                let results: Vec<Result<String>> = join_all(download_tasks).await;
+
+                // Combine results
+                for (i, result) in results.into_iter().enumerate() {
+                    let csv_data = result?;
+
+                    if first_batch && i == 0 {
+                        // First chunk includes header
+                        all_results = csv_data;
+                        first_batch = false;
+                    } else if let Some(newline_pos) = csv_data.find('\n') {
+                        // Skip header row for subsequent chunks (more efficient than lines().skip(1))
+                        if !all_results.is_empty() {
+                            all_results.push('\n');
+                        }
+                        all_results.push_str(&csv_data[newline_pos + 1..]);
                     }
-                })
-                .collect();
+                }
 
-            let results: Vec<Result<String>> = join_all(download_tasks).await;
-
-            // Combine results
-            for (i, result) in results.into_iter().enumerate() {
-                let csv_data = result?;
-
-                if first_batch && i == 0 {
-                    // First chunk includes header
-                    all_results = csv_data;
-                    first_batch = false;
-                } else if let Some(newline_pos) = csv_data.find('\n') {
-                    // Skip header row for subsequent chunks (more efficient than lines().skip(1))
-                    if !all_results.is_empty() {
-                        all_results.push('\n');
-                    }
-                    all_results.push_str(&csv_data[newline_pos + 1..]);
+                // Check if there are more batches
+                if let Some(next_url) = batch.next_records_url {
+                    next_batch_url = Some(next_url);
+                } else {
+                    break;
                 }
             }
 
-            // Check if there are more batches
-            if let Some(next_url) = batch.next_records_url {
-                next_batch_url = Some(next_url);
-            } else {
-                break;
-            }
+            Ok(all_results)
         }
-
-        Ok(all_results)
+        .instrument(span)
+        .await
     }
 
     /// Delete a query job.
     ///
     /// For a [`QueryJobId`] use [`delete_query`](Self::delete_query).
-    #[instrument(skip(self))]
     pub async fn delete_query_job(&self, job_id: &str) -> Result<()> {
-        let url = format!("{}/{}", self.client.bulk_url("query"), job_id);
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("delete_query_job", job_id));
+        async move {
+            let url = format!("{}/{}", self.client.bulk_url("query"), job_id);
 
-        let request = self.client.delete(&url);
-        let response = self.client.execute(request).await?;
+            let request = self.client.delete(&url);
+            let response = self.client.execute(request).await?;
 
-        if !response.is_success() {
-            return Err(Error::new(ErrorKind::Api(format!(
-                "Failed to delete query job: status {}",
-                response.status()
-            ))));
+            if !response.is_success() {
+                return Err(Error::new(ErrorKind::Api(format!(
+                    "Failed to delete query job: status {}",
+                    response.status()
+                ))));
+            }
+
+            Ok(())
         }
-
-        Ok(())
+        .instrument(span)
+        .await
     }
 
     /// Get all query jobs.
     ///
     /// Returns a list of all query jobs in the org.
-    #[instrument(skip(self))]
     pub async fn get_all_query_jobs(&self) -> Result<QueryJobList> {
-        let url = self.client.bulk_url("query");
-        let jobs: QueryJobList = self.client.get_json(&url).await?;
-        Ok(jobs)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_all_query_jobs"));
+        async move {
+            let url = self.client.bulk_url("query");
+            let jobs: QueryJobList = self.client.get_json(&url).await?;
+            Ok(jobs)
+        }
+        .instrument(span)
+        .await
     }
 
     // =========================================================================
@@ -1047,7 +1198,6 @@ impl BulkApiClient {
     /// Execute a complete ingest operation.
     ///
     /// Creates job, uploads data, waits for completion, and returns results.
-    #[instrument(skip(self, csv_data))]
     pub async fn execute_ingest(
         &self,
         sobject: &str,
@@ -1055,32 +1205,40 @@ impl BulkApiClient {
         csv_data: &str,
         external_id_field: Option<&str>,
     ) -> Result<IngestJobResult> {
-        // Create job
-        let mut request = CreateIngestJobRequest::new(sobject, operation);
-        if let Some(ext_id) = external_id_field {
-            request = request.with_external_id_field(ext_id);
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("execute_ingest", sobject, ?operation, ?external_id_field));
+        async move {
+            // Create job
+            let mut request = CreateIngestJobRequest::new(sobject, operation);
+            if let Some(ext_id) = external_id_field {
+                request = request.with_external_id_field(ext_id);
+            }
+
+            let job = self.create_ingest_job(request).await?;
+
+            // Upload data
+            self.upload_job_data(&job.id, csv_data).await?;
+
+            // Close job
+            self.close_ingest_job(&job.id).await?;
+
+            // Wait for completion
+            let completed_job = self.wait_for_ingest_job(&job.id).await?;
+
+            // Get results
+            let successful_results = self.get_successful_results(&job.id).await.ok();
+            let failed_results = self.get_failed_results(&job.id).await.ok();
+
+            Ok(IngestJobResult {
+                job: completed_job,
+                successful_results,
+                failed_results,
+            })
         }
-
-        let job = self.create_ingest_job(request).await?;
-
-        // Upload data
-        self.upload_job_data(&job.id, csv_data).await?;
-
-        // Close job
-        self.close_ingest_job(&job.id).await?;
-
-        // Wait for completion
-        let completed_job = self.wait_for_ingest_job(&job.id).await?;
-
-        // Get results
-        let successful_results = self.get_successful_results(&job.id).await.ok();
-        let failed_results = self.get_failed_results(&job.id).await.ok();
-
-        Ok(IngestJobResult {
-            job: completed_job,
-            successful_results,
-            failed_results,
-        })
+        .instrument(span)
+        .await
     }
 }
 

@@ -3,6 +3,7 @@
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 
+use crate::answer::Answer;
 use crate::api_errors::ApiErrors;
 use crate::error::{Error, ErrorKind, Result};
 use crate::response_body::ResponseBody;
@@ -16,6 +17,8 @@ use crate::transport::HttpResponse;
 pub struct Response<B = bytes::Bytes> {
     /// The response of the transport.
     inner: HttpResponse<B>,
+    /// The number of times the request was sent.
+    sends: u32,
 }
 
 impl Response<ResponseBody> {
@@ -26,14 +29,32 @@ impl Response<ResponseBody> {
 }
 
 impl<B> Response<B> {
-    /// Create a Response from an [`HttpResponse`].
+    /// Create a Response from an [`HttpResponse`], whose request was sent once.
     pub fn from_http(response: HttpResponse<B>) -> Self {
-        Self { inner: response }
+        Self::after_sends(response, 1)
+    }
+
+    /// Returns the response to a request that was sent `sends` times.
+    pub(crate) fn after_sends(response: HttpResponse<B>, sends: u32) -> Self {
+        Self {
+            inner: response,
+            sends,
+        }
     }
 
     /// Get the HTTP status code.
     pub fn status(&self) -> u16 {
         self.inner.status().as_u16()
+    }
+
+    /// Returns the number of times the request was sent until this answer came: 1, or more when the
+    /// client sent it again or a layer of the transport service added to [`Sends`](crate::Sends).
+    ///
+    /// The requests a [`ReqwestService`](crate::ReqwestService) sends to follow a redirect are not
+    /// counted.
+    #[must_use]
+    pub fn sends(&self) -> u32 {
+        self.sends
     }
 
     /// Returns true if the response status is successful (2xx).
@@ -114,27 +135,53 @@ impl<B> Response<B> {
 }
 
 impl Response {
-    /// Returns the response unless its status is one a request may be sent again after: 429, 500,
-    /// 502, 503 or 504.
+    /// Returns the answer to a request whose success has no value, such as HTTP 204.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::Http`] with `failure` as its message when the status is not a success.
+    pub(crate) fn without_value(self, failure: &'static str) -> Result<Answer<()>> {
+        if self.is_success() {
+            return Ok(Answer {
+                value: (),
+                sends: self.sends,
+            });
+        }
+        let kind = ErrorKind::Http {
+            status: self.status(),
+            message: failure.to_owned(),
+        };
+        Err(Error::new(kind).after_sends(self.sends))
+    }
+
+    /// Returns the fault of a status a request may be sent again after: 429, 500, 502, 503 or 504.
+    pub(crate) fn retryable_fault(&self) -> Option<ErrorKind> {
+        match self.status() {
+            429 => Some(ErrorKind::RateLimited {
+                retry_after: self.retry_after(),
+            }),
+            status @ (500 | 502 | 503 | 504) => Some(ErrorKind::Http {
+                status,
+                message: format!("Server error: {status}"),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Returns the response unless its status is a
+    /// [`retryable_fault`](Self::retryable_fault).
     ///
     /// # Errors
     ///
     /// Returns [`ErrorKind::RateLimited`] or [`ErrorKind::Http`] for one of these statuses, with
     /// the errors of the body as the source.
     pub(crate) async fn check_retryable_status(self) -> Result<Self> {
-        let status = self.status();
-        let kind = match status {
-            429 => ErrorKind::RateLimited {
-                retry_after: self.retry_after(),
-            },
-            500 | 502 | 503 | 504 => ErrorKind::Http {
-                status,
-                message: format!("Server error: {status}"),
-            },
-            _ => return Ok(self),
+        let Some(kind) = self.retryable_fault() else {
+            return Ok(self);
         };
+        let (status, sends) = (self.status(), self.sends);
         let api_errors = ApiErrors::from_body(status, &self.text().await?);
-        Err(Error::answered(kind, api_errors))
+        Err(Error::answered(kind, api_errors).after_sends(sends))
     }
 
     /// Get the response body as text.
@@ -148,8 +195,19 @@ impl Response {
     }
 
     /// Deserialize the response body as JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::Json`] when the body is not a `T`; its [`Error::sends`] is that of the
+    /// response.
     pub async fn json<T: DeserializeOwned>(self) -> Result<T> {
-        serde_json::from_slice(self.inner.body()).map_err(Into::into)
+        self.read_json()
+    }
+
+    /// Returns the value of the JSON body.
+    pub(crate) fn read_json<T: DeserializeOwned>(&self) -> Result<T> {
+        serde_json::from_slice(self.inner.body())
+            .map_err(|error| Error::from(error).after_sends(self.sends))
     }
 }
 
@@ -197,6 +255,8 @@ impl ResponseExt for Response {
             return Ok(self);
         }
 
+        let sends = self.sends;
+
         // Try to parse Salesforce error response
         let body = self.text().await.unwrap_or_default();
 
@@ -206,10 +266,10 @@ impl ResponseExt for Response {
         if status == 429 {
             // Try to extract retry-after from the response we already consumed
             // In practice, we should check this before consuming the body
-            return Err(Error::answered(
-                ErrorKind::RateLimited { retry_after: None },
-                api_errors,
-            ));
+            return Err(
+                Error::answered(ErrorKind::RateLimited { retry_after: None }, api_errors)
+                    .after_sends(sends),
+            );
         }
 
         if let Some(first) = api_errors.as_ref().and_then(|answer| answer.errors.first()) {
@@ -218,7 +278,7 @@ impl ResponseExt for Response {
                 message: first.message.clone(),
                 fields: first.fields.clone(),
             };
-            return Err(Error::answered(kind, api_errors));
+            return Err(Error::answered(kind, api_errors).after_sends(sends));
         }
 
         // Map status codes to error kinds - use sanitized messages to avoid
@@ -235,7 +295,7 @@ impl ResponseExt for Response {
             },
         };
 
-        Err(Error::new(kind))
+        Err(Error::new(kind).after_sends(sends))
     }
 }
 

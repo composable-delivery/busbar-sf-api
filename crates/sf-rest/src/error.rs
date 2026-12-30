@@ -50,6 +50,23 @@ impl Error {
             None => source.downcast_ref::<PartError>()?.api_errors(),
         }
     }
+
+    /// Returns the number of times the request was sent, as
+    /// [`busbar_sf_client::Error::sends`] states it.
+    ///
+    /// For a part whose composite batch failed it is the number of times the batch was sent. It is
+    /// `None` for an error that states no request, such as that of a part the org answered.
+    #[must_use]
+    pub fn sends(&self) -> Option<u32> {
+        let source = self.source.as_deref()?;
+        match source.downcast_ref::<busbar_sf_client::Error>() {
+            Some(error) => error.sends(),
+            None => match source.downcast_ref::<PartError>()? {
+                PartError::BatchFailed(error) => error.sends(),
+                _ => None,
+            },
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

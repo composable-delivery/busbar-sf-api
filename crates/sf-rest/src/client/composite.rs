@@ -1,4 +1,4 @@
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::soql;
 
@@ -15,12 +15,16 @@ impl super::SalesforceRestClient {
     /// Subrequests can reference results from earlier subrequests using `@{referenceId}`.
     ///
     /// Available since API v34.0.
-    #[instrument(skip(self, request))]
     pub async fn composite(&self, request: &CompositeRequest) -> Result<CompositeResponse> {
-        self.client
-            .rest_post("composite", request)
-            .await
-            .map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("composite"));
+        async move {
+            self.client
+                .rest_post("composite", request)
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Execute a composite batch request with multiple independent subrequests.
@@ -29,15 +33,19 @@ impl super::SalesforceRestClient {
     /// Unlike the standard composite API, subrequests cannot reference each other's results.
     ///
     /// Available since API v34.0.
-    #[instrument(skip(self, request))]
     pub async fn composite_batch(
         &self,
         request: &CompositeBatchRequest,
     ) -> Result<CompositeBatchResponse> {
-        self.client
-            .rest_post("composite/batch", request)
-            .await
-            .map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("composite_batch"));
+        async move {
+            self.client
+                .rest_post("composite/batch", request)
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Execute a composite tree request to create record hierarchies.
@@ -50,23 +58,30 @@ impl super::SalesforceRestClient {
     /// # Arguments
     /// * `sobject` - The parent SObject type (e.g., "Account")
     /// * `request` - The tree request containing parent records and nested children
-    #[instrument(skip(self, request))]
     pub async fn composite_tree(
         &self,
         sobject: &str,
         request: &CompositeTreeRequest,
     ) -> Result<CompositeTreeResponse> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("composite_tree", sobject));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let path = format!("composite/tree/{}", sobject);
+            self.client
+                .rest_post(&path, request)
+                .await
+                .map_err(Into::into)
         }
-        let path = format!("composite/tree/{}", sobject);
-        self.client
-            .rest_post(&path, request)
-            .await
-            .map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Execute a composite graph request with multiple independent graphs.
@@ -75,14 +90,18 @@ impl super::SalesforceRestClient {
     /// each other within the same graph. Different graphs are independent.
     ///
     /// Available since API v50.0.
-    #[instrument(skip(self, request))]
     pub async fn composite_graph(
         &self,
         request: &CompositeGraphRequest,
     ) -> Result<CompositeGraphResponse> {
-        self.client
-            .rest_post("composite/graph", request)
-            .await
-            .map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("composite_graph"));
+        async move {
+            self.client
+                .rest_post("composite/graph", request)
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 }

@@ -1,4 +1,4 @@
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::url as url_security;
 
@@ -7,19 +7,26 @@ use crate::error::{Error, ErrorKind, Result};
 
 impl super::SalesforceRestClient {
     /// Get embedded service configuration by ID.
-    #[instrument(skip(self))]
     pub async fn get_embedded_service_config(
         &self,
         config_id: &str,
     ) -> Result<EmbeddedServiceConfig> {
-        if !url_security::is_valid_salesforce_id(config_id) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ID".to_string(),
-                message: "Invalid Salesforce ID format".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_embedded_service_config", config_id));
+        async move {
+            if !url_security::is_valid_salesforce_id(config_id) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ID".to_string(),
+                    message: "Invalid Salesforce ID format".to_string(),
+                }));
+            }
+            let path = format!("embeddedservice/configuration/{}", config_id);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!("embeddedservice/configuration/{}", config_id);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 }
 

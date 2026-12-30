@@ -636,13 +636,17 @@ async fn a_lost_answer_after_the_creation_loses_and_repeats_no_record() -> TestR
         .answering(page(2, None, ResponseBody::from_stream(cut)))
         .answering(page(2, None, whole));
 
-    let records: Vec<Assignment> = org
-        .client()
-        .query_records(Query::<Assignment>::new())
-        .try_collect()
-        .await?;
+    let mut read = org.client().query_records(Query::<Assignment>::new());
+    let records: Vec<Assignment> = (&mut read).try_collect().await?;
 
     assert_eq!(ids(&records), [FIRST, SECOND]);
+    // The creation, the state, the page and the page asked for again.
+    let sends: Vec<u32> = read
+        .requests()
+        .iter()
+        .map(|request| request.sends)
+        .collect();
+    assert_eq!(sends, [1, 2, 2, 1]);
     Ok(())
 }
 

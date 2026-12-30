@@ -1,4 +1,4 @@
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::{soql, url as url_security};
 
@@ -18,19 +18,26 @@ impl super::SalesforceRestClient {
     /// ```
     ///
     /// This is equivalent to calling `/services/data/vXX.0/sobjects/{sobject}/describe/layouts`.
-    #[instrument(skip(self))]
     pub async fn describe_layouts(
         &self,
         sobject: &str,
     ) -> Result<crate::layout::DescribeLayoutsResult> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("describe_layouts", sobject));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}/describe/layouts", sobject);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!("sobjects/{}/describe/layouts", sobject);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get a specific named layout for an SObject.
@@ -45,25 +52,32 @@ impl super::SalesforceRestClient {
     /// ```
     ///
     /// This is equivalent to calling `/services/data/vXX.0/sobjects/{sobject}/describe/namedLayouts/{layoutName}`.
-    #[instrument(skip(self))]
     pub async fn describe_named_layout(
         &self,
         sobject: &str,
         layout_name: &str,
     ) -> Result<crate::layout::NamedLayoutResult> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("describe_named_layout", sobject, layout_name));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            // URL-encode the layout name to handle special characters
+            let encoded_name = url_security::encode_param(layout_name);
+            let path = format!(
+                "sobjects/{}/describe/namedLayouts/{}",
+                sobject, encoded_name
+            );
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        // URL-encode the layout name to handle special characters
-        let encoded_name = url_security::encode_param(layout_name);
-        let path = format!(
-            "sobjects/{}/describe/namedLayouts/{}",
-            sobject, encoded_name
-        );
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get approval process layouts for a specific SObject.
@@ -79,19 +93,26 @@ impl super::SalesforceRestClient {
     /// ```
     ///
     /// This is equivalent to calling `/services/data/vXX.0/sobjects/{sobject}/describe/approvalLayouts`.
-    #[instrument(skip(self))]
     pub async fn describe_approval_layouts(
         &self,
         sobject: &str,
     ) -> Result<crate::layout::ApprovalLayoutsResult> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("describe_approval_layouts", sobject));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}/describe/approvalLayouts", sobject);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!("sobjects/{}/describe/approvalLayouts", sobject);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get compact layouts for a specific SObject.
@@ -107,19 +128,26 @@ impl super::SalesforceRestClient {
     /// ```
     ///
     /// This is equivalent to calling `/services/data/vXX.0/sobjects/{sobject}/describe/compactLayouts`.
-    #[instrument(skip(self))]
     pub async fn describe_compact_layouts(
         &self,
         sobject: &str,
     ) -> Result<crate::layout::CompactLayoutsResult> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("describe_compact_layouts", sobject));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}/describe/compactLayouts", sobject);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!("sobjects/{}/describe/compactLayouts", sobject);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get global publisher layouts (global quick actions).
@@ -135,12 +163,19 @@ impl super::SalesforceRestClient {
     /// ```
     ///
     /// This is equivalent to calling `/services/data/vXX.0/sobjects/Global/describe/layouts`.
-    #[instrument(skip(self))]
     pub async fn describe_global_publisher_layouts(
         &self,
     ) -> Result<crate::layout::GlobalPublisherLayoutsResult> {
-        let path = "sobjects/Global/describe/layouts";
-        self.client.rest_get(path).await.map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("describe_global_publisher_layouts"));
+        async move {
+            let path = "sobjects/Global/describe/layouts";
+            self.client.rest_get(path).await.map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 }
 

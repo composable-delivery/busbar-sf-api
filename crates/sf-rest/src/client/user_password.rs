@@ -1,4 +1,4 @@
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::url as url_security;
 
@@ -7,53 +7,74 @@ use crate::user_password::{SetPasswordRequest, SetPasswordResponse, UserPassword
 
 impl super::SalesforceRestClient {
     /// Get the password expiration status for a user.
-    #[instrument(skip(self))]
     pub async fn get_user_password_status(&self, user_id: &str) -> Result<UserPasswordStatus> {
-        if !url_security::is_valid_salesforce_id(user_id) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ID".to_string(),
-                message: "Invalid Salesforce ID format".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_user_password_status", user_id));
+        async move {
+            if !url_security::is_valid_salesforce_id(user_id) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ID".to_string(),
+                    message: "Invalid Salesforce ID format".to_string(),
+                }));
+            }
+            let path = format!("sobjects/User/{}/password", user_id);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!("sobjects/User/{}/password", user_id);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Set a user's password.
-    #[instrument(skip(self, request))]
     pub async fn set_user_password(
         &self,
         user_id: &str,
         request: &SetPasswordRequest,
     ) -> Result<()> {
-        if !url_security::is_valid_salesforce_id(user_id) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ID".to_string(),
-                message: "Invalid Salesforce ID format".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("set_user_password", user_id));
+        async move {
+            if !url_security::is_valid_salesforce_id(user_id) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ID".to_string(),
+                    message: "Invalid Salesforce ID format".to_string(),
+                }));
+            }
+            let path = format!("sobjects/User/{}/password", user_id);
+            let _: serde_json::Value = self.client.rest_post(&path, request).await?;
+            Ok(())
         }
-        let path = format!("sobjects/User/{}/password", user_id);
-        let _: serde_json::Value = self.client.rest_post(&path, request).await?;
-        Ok(())
+        .instrument(span)
+        .await
     }
 
     /// Reset a user's password.
     ///
     /// Salesforce generates a new password and returns it in the response.
     /// This uses DELETE to trigger the reset.
-    #[instrument(skip(self))]
     pub async fn reset_user_password(&self, user_id: &str) -> Result<SetPasswordResponse> {
-        if !url_security::is_valid_salesforce_id(user_id) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ID".to_string(),
-                message: "Invalid Salesforce ID format".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("reset_user_password", user_id));
+        async move {
+            if !url_security::is_valid_salesforce_id(user_id) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ID".to_string(),
+                    message: "Invalid Salesforce ID format".to_string(),
+                }));
+            }
+            let path = format!("sobjects/User/{}/password", user_id);
+            let url = self.client.rest_url(&path);
+            let request = self.client.delete(&url);
+            let response = self.client.execute(request).await?;
+            response.json().await.map_err(Into::into)
         }
-        let path = format!("sobjects/User/{}/password", user_id);
-        let url = self.client.rest_url(&path);
-        let request = self.client.delete(&url);
-        let response = self.client.execute(request).await?;
-        response.json().await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 }
 

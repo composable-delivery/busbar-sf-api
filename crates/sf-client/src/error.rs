@@ -16,12 +16,18 @@ pub struct Error {
     /// Optional source error.
     #[source]
     pub source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    /// The number of times the request was sent; `None` for an error that is not of a request.
+    pub(crate) sends: Option<u32>,
 }
 
 impl Error {
     /// Create a new error with the given kind.
     pub fn new(kind: ErrorKind) -> Self {
-        Self { kind, source: None }
+        Self {
+            kind,
+            source: None,
+            sends: None,
+        }
     }
 
     /// Create a new error with the given kind and source.
@@ -32,6 +38,31 @@ impl Error {
         Self {
             kind,
             source: Some(Box::new(source)),
+            sends: None,
+        }
+    }
+
+    /// Returns the number of times the request was sent, the repeats of the client and those a layer
+    /// of the transport service added to [`Sends`](crate::Sends) included.
+    ///
+    /// A send whose connection failed or whose answer did not come counts, as the org may have
+    /// received it. The number is 0 when the request was refused before it was sent, as for
+    /// [`ErrorKind::RequestRefused`] on the first attempt and [`ErrorKind::InvalidUrl`].
+    ///
+    /// It is `None` for an error that states no request: one made with [`new`](Self::new) or
+    /// [`with_source`](Self::with_source), one of building a request, and one a
+    /// [`ResponseBody`](crate::ResponseBody) ends with, whose request
+    /// [`Response::sends`](crate::Response::sends) states.
+    #[must_use]
+    pub fn sends(&self) -> Option<u32> {
+        self.sends
+    }
+
+    /// Returns the error of a request that was sent `sends` times.
+    pub(crate) fn after_sends(self, sends: u32) -> Self {
+        Self {
+            sends: Some(sends),
+            ..self
         }
     }
 

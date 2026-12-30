@@ -26,7 +26,15 @@ pub struct ClientConfig {
     pub pool_max_idle_per_host: usize,
     /// User-Agent header value.
     pub user_agent: String,
-    /// Whether to enable request/response tracing.
+    /// Whether the clients make spans and events for their requests.
+    ///
+    /// When it is false, the client and the REST, Tooling, Bulk and Metadata clients built on it
+    /// make none: no address, no status, no error and no warning for a repeat. What the transport
+    /// service and the libraries under it record is their own.
+    ///
+    /// When it is true, the address of a request is recorded without its query string. A message of
+    /// an org, the text of a query and an access token are recorded at neither setting. The default
+    /// is true.
     pub enable_tracing: bool,
     /// The most bytes of one response body the client holds in memory.
     ///
@@ -100,6 +108,33 @@ impl ClientConfig {
     /// The default [`max_requests_in_flight`](Self::max_requests_in_flight): four requests.
     pub const DEFAULT_MAX_REQUESTS_IN_FLIGHT: NonZeroUsize = NonZeroUsize::new(4).unwrap();
 
+    /// Returns the span `make` makes, or a disabled span when
+    /// [`enable_tracing`](Self::enable_tracing) is false.
+    ///
+    /// A client built on this crate takes the span of each of its methods from here, so that the
+    /// setting holds for them too. `make` is not called when tracing is off.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use busbar_sf_client::{Result, SalesforceClient};
+    /// use tracing::{info_span, Instrument};
+    ///
+    /// /// Returns the limits of the org.
+    /// async fn limits(client: &SalesforceClient) -> Result<serde_json::Value> {
+    ///     let span = client.config().span(|| info_span!("limits"));
+    ///     client.rest_get("limits").instrument(span).await
+    /// }
+    /// ```
+    #[must_use]
+    pub fn span(&self, make: impl FnOnce() -> tracing::Span) -> tracing::Span {
+        if self.enable_tracing {
+            make()
+        } else {
+            tracing::Span::none()
+        }
+    }
+
     /// Create a new client config builder.
     pub fn builder() -> ClientConfigBuilder {
         ClientConfigBuilder::default()
@@ -167,7 +202,9 @@ impl ClientConfigBuilder {
         self
     }
 
-    /// Enable or disable request/response tracing.
+    /// Set whether the clients make spans and events for their requests.
+    ///
+    /// See [`ClientConfig::enable_tracing`].
     pub fn with_tracing(mut self, enabled: bool) -> Self {
         self.config.enable_tracing = enabled;
         self

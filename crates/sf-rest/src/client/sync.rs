@@ -1,4 +1,4 @@
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::soql;
 
@@ -9,52 +9,66 @@ impl super::SalesforceRestClient {
     ///
     /// The start and end parameters should be ISO 8601 date-time strings
     /// (e.g., "2024-01-01T00:00:00Z").
-    #[instrument(skip(self))]
     pub async fn get_deleted(
         &self,
         sobject: &str,
         start: &str,
         end: &str,
     ) -> Result<super::GetDeletedResult> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_deleted", sobject));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let path = format!(
+                "sobjects/{}/deleted/?start={}&end={}",
+                sobject,
+                urlencoding::encode(start),
+                urlencoding::encode(end)
+            );
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!(
-            "sobjects/{}/deleted/?start={}&end={}",
-            sobject,
-            urlencoding::encode(start),
-            urlencoding::encode(end)
-        );
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get updated record IDs for an SObject type within a date range.
     ///
     /// The start and end parameters should be ISO 8601 date-time strings
     /// (e.g., "2024-01-01T00:00:00Z").
-    #[instrument(skip(self))]
     pub async fn get_updated(
         &self,
         sobject: &str,
         start: &str,
         end: &str,
     ) -> Result<super::GetUpdatedResult> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_updated", sobject));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let path = format!(
+                "sobjects/{}/updated/?start={}&end={}",
+                sobject,
+                urlencoding::encode(start),
+                urlencoding::encode(end)
+            );
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!(
-            "sobjects/{}/updated/?start={}&end={}",
-            sobject,
-            urlencoding::encode(start),
-            urlencoding::encode(end)
-        );
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 }
 

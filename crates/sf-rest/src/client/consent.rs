@@ -1,4 +1,4 @@
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::soql;
 
@@ -7,49 +7,68 @@ use crate::error::{Error, ErrorKind, Result};
 
 impl super::SalesforceRestClient {
     /// Read consent status for an action and a set of IDs.
-    #[instrument(skip(self))]
     pub async fn read_consent(&self, action: &str, ids: &[&str]) -> Result<ConsentResponse> {
-        if !soql::is_safe_field_name(action) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ACTION".to_string(),
-                message: "Invalid consent action name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("read_consent", action));
+        async move {
+            if !soql::is_safe_field_name(action) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ACTION".to_string(),
+                    message: "Invalid consent action name".to_string(),
+                }));
+            }
+            let ids_param = ids.join(",");
+            let path = format!("consent/action/{}?ids={}", action, ids_param);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let ids_param = ids.join(",");
-        let path = format!("consent/action/{}?ids={}", action, ids_param);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Write consent for an action (uses PATCH, not POST).
-    #[instrument(skip(self, request))]
     pub async fn write_consent(&self, action: &str, request: &ConsentWriteRequest) -> Result<()> {
-        if !soql::is_safe_field_name(action) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ACTION".to_string(),
-                message: "Invalid consent action name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("write_consent", action));
+        async move {
+            if !soql::is_safe_field_name(action) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ACTION".to_string(),
+                    message: "Invalid consent action name".to_string(),
+                }));
+            }
+            let path = format!("consent/action/{}", action);
+            self.client.rest_patch(&path, request).await?;
+            Ok(())
         }
-        let path = format!("consent/action/{}", action);
-        self.client
-            .rest_patch(&path, request)
-            .await
-            .map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Read consent for multiple actions and IDs.
-    #[instrument(skip(self))]
     pub async fn read_multi_consent(
         &self,
         actions: &[&str],
         ids: &[&str],
     ) -> Result<serde_json::Value> {
-        let actions_param = actions.join(",");
-        let ids_param = ids.join(",");
-        let path = format!(
-            "consent/multiaction?actions={}&ids={}",
-            actions_param, ids_param
-        );
-        self.client.rest_get(&path).await.map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("read_multi_consent"));
+        async move {
+            let actions_param = actions.join(",");
+            let ids_param = ids.join(",");
+            let path = format!(
+                "consent/multiaction?actions={}&ids={}",
+                actions_param, ids_param
+            );
+            self.client.rest_get(&path).await.map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 }
 

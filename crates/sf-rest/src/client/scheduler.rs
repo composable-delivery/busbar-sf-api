@@ -1,31 +1,45 @@
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use crate::error::Result;
 use crate::scheduler::{AppointmentCandidatesRequest, AppointmentCandidatesResponse};
 
 impl super::SalesforceRestClient {
     /// Get appointment candidates based on scheduling parameters.
-    #[instrument(skip(self, request))]
     pub async fn appointment_candidates(
         &self,
         request: &AppointmentCandidatesRequest,
     ) -> Result<AppointmentCandidatesResponse> {
-        self.client
-            .rest_post("scheduling/getAppointmentCandidates", request)
-            .await
-            .map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("appointment_candidates"));
+        async move {
+            self.client
+                .rest_post("scheduling/getAppointmentCandidates", request)
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Get appointment slots based on scheduling parameters.
-    #[instrument(skip(self, request))]
     pub async fn appointment_slots(
         &self,
         request: &serde_json::Value,
     ) -> Result<serde_json::Value> {
-        self.client
-            .rest_post("scheduling/getAppointmentSlots", request)
-            .await
-            .map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("appointment_slots"));
+        async move {
+            self.client
+                .rest_post("scheduling/getAppointmentSlots", request)
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 }
 

@@ -145,6 +145,22 @@ impl Error {
         }
     }
 
+    /// Returns the number of times the request was sent, as
+    /// [`busbar_sf_client::Error::sends`] states it.
+    ///
+    /// For an error of the kind [`ErrorKind::StatusNotRead`] or [`ErrorKind::Timeout`] it is that of
+    /// the failed read of the state that is its source. It is `None` for an error of a reply, such as one of the
+    /// kind [`ErrorKind::SoapFault`], [`ErrorKind::Http`] or [`ErrorKind::Parse`], and for one that
+    /// states no request.
+    #[must_use]
+    pub fn sends(&self) -> Option<u32> {
+        let source = self.source.as_deref()?;
+        match source.downcast_ref::<busbar_sf_client::Error>() {
+            Some(error) => error.sends(),
+            None => source.downcast_ref::<Self>()?.sends(),
+        }
+    }
+
     /// Returns the HTTP status of the reply, as a number, when the error is a non-2xx reply
     /// that held no SOAP fault.
     pub fn http_status(&self) -> Option<u16> {

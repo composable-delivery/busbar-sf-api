@@ -1,56 +1,78 @@
 use busbar_sf_client::security::soql;
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use crate::error::{Error, ErrorKind, Result};
 
 impl super::ToolingClient {
     /// Get a list of all Tooling API SObjects available in the org.
-    #[instrument(skip(self))]
     pub async fn describe_global(&self) -> Result<busbar_sf_rest::DescribeGlobalResult> {
-        self.client
-            .tooling_get("sobjects")
-            .await
-            .map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("describe_global"));
+        async move {
+            self.client
+                .tooling_get("sobjects")
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Get detailed metadata for a specific Tooling API SObject.
-    #[instrument(skip(self))]
     pub async fn describe_sobject(
         &self,
         sobject: &str,
     ) -> Result<busbar_sf_rest::DescribeSObjectResult> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("describe_sobject", sobject));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}/describe", sobject);
+            self.client.tooling_get(&path).await.map_err(Into::into)
         }
-        let path = format!("sobjects/{}/describe", sobject);
-        self.client.tooling_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get basic information about a Tooling API SObject.
-    #[instrument(skip(self))]
     pub async fn basic_info(&self, sobject: &str) -> Result<serde_json::Value> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("basic_info", sobject));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}", sobject);
+            self.client.tooling_get(&path).await.map_err(Into::into)
         }
-        let path = format!("sobjects/{}", sobject);
-        self.client.tooling_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get a list of all available Tooling API resources.
-    #[instrument(skip(self))]
     pub async fn resources(&self) -> Result<serde_json::Value> {
-        let url = format!(
-            "{}/services/data/v{}/tooling/",
-            self.client.instance_url(),
-            self.client.api_version()
-        );
-        self.client.get_json(&url).await.map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("resources"));
+        async move {
+            let url = format!(
+                "{}/services/data/v{}/tooling/",
+                self.client.instance_url(),
+                self.client.api_version()
+            );
+            self.client.get_json(&url).await.map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 }
 

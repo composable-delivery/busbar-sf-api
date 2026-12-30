@@ -1,4 +1,4 @@
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::soql;
 
@@ -7,94 +7,129 @@ use crate::quick_actions::{QuickAction, QuickActionDescribe, QuickActionResult};
 
 impl super::SalesforceRestClient {
     /// List all global quick actions.
-    #[instrument(skip(self))]
     pub async fn list_global_quick_actions(&self) -> Result<Vec<QuickAction>> {
-        self.client
-            .rest_get("quickActions")
-            .await
-            .map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("list_global_quick_actions"));
+        async move {
+            self.client
+                .rest_get("quickActions")
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Describe a global quick action.
-    #[instrument(skip(self))]
     pub async fn describe_global_quick_action(
         &self,
         action_name: &str,
     ) -> Result<QuickActionDescribe> {
-        if !soql::is_safe_action_name(action_name) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ACTION".to_string(),
-                message: "Invalid action name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("describe_global_quick_action", action_name));
+        async move {
+            if !soql::is_safe_action_name(action_name) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ACTION".to_string(),
+                    message: "Invalid action name".to_string(),
+                }));
+            }
+            let path = format!("quickActions/{}", action_name);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!("quickActions/{}", action_name);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// List all quick actions available for an SObject.
-    #[instrument(skip(self))]
     pub async fn list_quick_actions(&self, sobject: &str) -> Result<Vec<QuickAction>> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("list_quick_actions", sobject));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}/quickActions", sobject);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!("sobjects/{}/quickActions", sobject);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Describe a specific quick action.
     ///
     /// Action names can contain dots for SObject-scoped actions
     /// (e.g., `FeedItem.TextPost`, `FeedItem.ContentPost`).
-    #[instrument(skip(self))]
     pub async fn describe_quick_action(
         &self,
         sobject: &str,
         action_name: &str,
     ) -> Result<QuickActionDescribe> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("describe_quick_action", sobject, action_name));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            if !soql::is_safe_action_name(action_name) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ACTION".to_string(),
+                    message: "Invalid action name".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}/quickActions/{}", sobject, action_name);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        if !soql::is_safe_action_name(action_name) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ACTION".to_string(),
-                message: "Invalid action name".to_string(),
-            }));
-        }
-        let path = format!("sobjects/{}/quickActions/{}", sobject, action_name);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Invoke a quick action on an SObject.
     ///
     /// Action names can contain dots for SObject-scoped actions
     /// (e.g., `FeedItem.TextPost`, `FeedItem.ContentPost`).
-    #[instrument(skip(self, body))]
     pub async fn invoke_quick_action(
         &self,
         sobject: &str,
         action_name: &str,
         body: &serde_json::Value,
     ) -> Result<QuickActionResult> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("invoke_quick_action", sobject, action_name));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            if !soql::is_safe_action_name(action_name) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ACTION".to_string(),
+                    message: "Invalid action name".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}/quickActions/{}", sobject, action_name);
+            self.client.rest_post(&path, body).await.map_err(Into::into)
         }
-        if !soql::is_safe_action_name(action_name) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ACTION".to_string(),
-                message: "Invalid action name".to_string(),
-            }));
-        }
-        let path = format!("sobjects/{}/quickActions/{}", sobject, action_name);
-        self.client.rest_post(&path, body).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 }
 

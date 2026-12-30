@@ -1,5 +1,5 @@
 use busbar_sf_client::security::soql;
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use crate::error::{Error, ErrorKind, Result};
 
@@ -31,16 +31,20 @@ impl super::ToolingClient {
     ///
     /// let response = client.composite(&request).await?;
     /// ```
-    #[instrument(skip(self, request))]
     pub async fn composite(
         &self,
         request: &busbar_sf_rest::CompositeRequest,
     ) -> Result<busbar_sf_rest::CompositeResponse> {
-        let url = self.client.tooling_url("composite");
-        self.client
-            .post_json(&url, request)
-            .await
-            .map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("composite"));
+        async move {
+            let url = self.client.tooling_url("composite");
+            self.client
+                .post_json(&url, request)
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Execute a Tooling API composite batch request with multiple independent subrequests.
@@ -49,16 +53,20 @@ impl super::ToolingClient {
     /// Unlike the standard composite API, subrequests cannot reference each other's results.
     ///
     /// Available since API v40.0.
-    #[instrument(skip(self, request))]
     pub async fn composite_batch(
         &self,
         request: &busbar_sf_rest::CompositeBatchRequest,
     ) -> Result<busbar_sf_rest::CompositeBatchResponse> {
-        let url = self.client.tooling_url("composite/batch");
-        self.client
-            .post_json(&url, request)
-            .await
-            .map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("composite_batch"));
+        async move {
+            let url = self.client.tooling_url("composite/batch");
+            self.client
+                .post_json(&url, request)
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Execute a Tooling API composite tree request to create record hierarchies.
@@ -71,25 +79,32 @@ impl super::ToolingClient {
     /// # Arguments
     /// * `sobject` - The parent SObject type (e.g., "ApexClass", "CustomField")
     /// * `request` - The tree request containing parent records and nested children
-    #[instrument(skip(self, request))]
     pub async fn composite_tree(
         &self,
         sobject: &str,
         request: &busbar_sf_rest::CompositeTreeRequest,
     ) -> Result<busbar_sf_rest::CompositeTreeResponse> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
-        }
-        let url = self
+        let span = self
             .client
-            .tooling_url(&format!("composite/tree/{}", sobject));
-        self.client
-            .post_json(&url, request)
-            .await
-            .map_err(Into::into)
+            .config()
+            .span(|| info_span!("composite_tree", sobject));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let url = self
+                .client
+                .tooling_url(&format!("composite/tree/{}", sobject));
+            self.client
+                .post_json(&url, request)
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 }
 

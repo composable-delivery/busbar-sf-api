@@ -1,4 +1,4 @@
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::soql;
 
@@ -20,12 +20,19 @@ fn invalid_name(error_code: &str, message: &str) -> Error {
 
 impl super::SalesforceRestClient {
     /// Get knowledge management settings.
-    #[instrument(skip(self))]
     pub async fn knowledge_settings(&self) -> Result<KnowledgeSettings> {
-        self.client
-            .rest_get("knowledgeManagement/settings")
-            .await
-            .map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("knowledge_settings"));
+        async move {
+            self.client
+                .rest_get("knowledgeManagement/settings")
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// List knowledge articles, optionally filtering by query string and channel.
@@ -36,27 +43,34 @@ impl super::SalesforceRestClient {
     /// # Errors
     ///
     /// Returns the org's error when the request is refused.
-    #[instrument(skip(self))]
     pub async fn knowledge_articles(
         &self,
         language: &str,
         query: Option<&str>,
         channel: Option<&str>,
     ) -> Result<KnowledgeArticlesResponse> {
-        let url = self.client.rest_url("support/knowledgeArticles");
-        let mut request = self
+        let span = self
             .client
-            .get(&url)
-            .header("Accept", "application/json")
-            .header("Accept-Language", language);
-        if let Some(q) = query {
-            request = request.query("q", q);
+            .config()
+            .span(|| info_span!("knowledge_articles", language));
+        async move {
+            let url = self.client.rest_url("support/knowledgeArticles");
+            let mut request = self
+                .client
+                .get(&url)
+                .header("Accept", "application/json")
+                .header("Accept-Language", language);
+            if let Some(q) = query {
+                request = request.query("q", q);
+            }
+            if let Some(ch) = channel {
+                request = request.query("channel", ch);
+            }
+            let response = self.client.execute(request).await?;
+            response.json().await.map_err(Into::into)
         }
-        if let Some(ch) = channel {
-            request = request.query("channel", ch);
-        }
-        let response = self.client.execute(request).await?;
-        response.json().await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get the data category groups used by Knowledge articles.
@@ -67,20 +81,27 @@ impl super::SalesforceRestClient {
     /// # Errors
     ///
     /// Returns the org's error when the request is refused.
-    #[instrument(skip(self))]
     pub async fn data_category_groups(
         &self,
         top_categories_only: bool,
     ) -> Result<DataCategoryGroupsResponse> {
-        let url = self.client.rest_url("support/dataCategoryGroups");
-        let request = self
+        let span = self
             .client
-            .get(&url)
-            .header("Accept", "application/json")
-            .query("sObjectName", DATA_CATEGORY_SOBJECT)
-            .query("topCategoriesOnly", top_categories_only.to_string());
-        let response = self.client.execute(request).await?;
-        response.json().await.map_err(Into::into)
+            .config()
+            .span(|| info_span!("data_category_groups"));
+        async move {
+            let url = self.client.rest_url("support/dataCategoryGroups");
+            let request = self
+                .client
+                .get(&url)
+                .header("Accept", "application/json")
+                .query("sObjectName", DATA_CATEGORY_SOBJECT)
+                .query("topCategoriesOnly", top_categories_only.to_string());
+            let response = self.client.execute(request).await?;
+            response.json().await.map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Get one data category of a group, with its child categories.
@@ -89,30 +110,37 @@ impl super::SalesforceRestClient {
     ///
     /// Returns an error when `group` or `category` is not a safe name, or the
     /// org's error when the request is refused.
-    #[instrument(skip(self))]
     pub async fn data_category(&self, group: &str, category: &str) -> Result<DataCategory> {
-        if !soql::is_safe_field_name(group) {
-            return Err(invalid_name(
-                "INVALID_GROUP",
-                "Invalid data category group name",
-            ));
-        }
-        if !soql::is_safe_field_name(category) {
-            return Err(invalid_name(
-                "INVALID_CATEGORY",
-                "Invalid data category name",
-            ));
-        }
-        let url = self.client.rest_url(&format!(
-            "support/dataCategoryGroups/{group}/dataCategories/{category}"
-        ));
-        let request = self
+        let span = self
             .client
-            .get(&url)
-            .header("Accept", "application/json")
-            .query("sObjectName", DATA_CATEGORY_SOBJECT);
-        let response = self.client.execute(request).await?;
-        response.json().await.map_err(Into::into)
+            .config()
+            .span(|| info_span!("data_category", group, category));
+        async move {
+            if !soql::is_safe_field_name(group) {
+                return Err(invalid_name(
+                    "INVALID_GROUP",
+                    "Invalid data category group name",
+                ));
+            }
+            if !soql::is_safe_field_name(category) {
+                return Err(invalid_name(
+                    "INVALID_CATEGORY",
+                    "Invalid data category name",
+                ));
+            }
+            let url = self.client.rest_url(&format!(
+                "support/dataCategoryGroups/{group}/dataCategories/{category}"
+            ));
+            let request = self
+                .client
+                .get(&url)
+                .header("Accept", "application/json")
+                .query("sObjectName", DATA_CATEGORY_SOBJECT);
+            let response = self.client.execute(request).await?;
+            response.json().await.map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 }
 

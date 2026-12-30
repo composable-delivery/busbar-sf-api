@@ -1,4 +1,4 @@
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use crate::error::Result;
 
@@ -10,10 +10,14 @@ impl super::ToolingClient {
     /// across API versions.
     ///
     /// Available since API v28.0.
-    #[instrument(skip(self))]
     pub async fn completions_apex(&self) -> Result<serde_json::Value> {
-        let url = self.client.tooling_url("completions?type=apex");
-        self.client.get_json(&url).await.map_err(Into::into)
+        let span = self.client.config().span(|| info_span!("completions_apex"));
+        async move {
+            let url = self.client.tooling_url("completions?type=apex");
+            self.client.get_json(&url).await.map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Get code completions for Visualforce components.
@@ -23,10 +27,17 @@ impl super::ToolingClient {
     /// across API versions.
     ///
     /// Available since API v38.0.
-    #[instrument(skip(self))]
     pub async fn completions_visualforce(&self) -> Result<serde_json::Value> {
-        let url = self.client.tooling_url("completions?type=visualforce");
-        self.client.get_json(&url).await.map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("completions_visualforce"));
+        async move {
+            let url = self.client.tooling_url("completions?type=visualforce");
+            self.client.get_json(&url).await.map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 }
 

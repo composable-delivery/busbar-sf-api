@@ -1,5 +1,5 @@
 use serde::de::DeserializeOwned;
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::{soql, url as url_security};
 
@@ -7,36 +7,42 @@ use crate::error::{Error, ErrorKind, Result};
 
 impl super::SalesforceRestClient {
     /// Get binary blob content from an SObject field (e.g., Attachment body, Document body).
-    #[instrument(skip(self))]
     pub async fn get_blob(&self, sobject: &str, id: &str, blob_field: &str) -> Result<Vec<u8>> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_blob", sobject, id, blob_field));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            if !url_security::is_valid_salesforce_id(id) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ID".to_string(),
+                    message: "Invalid Salesforce ID format".to_string(),
+                }));
+            }
+            if !soql::is_safe_field_name(blob_field) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_FIELD".to_string(),
+                    message: "Invalid field name".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}/{}/{}", sobject, id, blob_field);
+            let url = self.client.rest_url(&path);
+            let request = self.client.get(&url);
+            let response = self.client.execute(request).await?;
+            let bytes = response.bytes().await?;
+            Ok(bytes.to_vec())
         }
-        if !url_security::is_valid_salesforce_id(id) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ID".to_string(),
-                message: "Invalid Salesforce ID format".to_string(),
-            }));
-        }
-        if !soql::is_safe_field_name(blob_field) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_FIELD".to_string(),
-                message: "Invalid field name".to_string(),
-            }));
-        }
-        let path = format!("sobjects/{}/{}/{}", sobject, id, blob_field);
-        let url = self.client.rest_url(&path);
-        let request = self.client.get(&url);
-        let response = self.client.execute(request).await?;
-        let bytes = response.bytes().await?;
-        Ok(bytes.to_vec())
+        .instrument(span)
+        .await
     }
 
     /// Get a rich text image from an SObject field.
-    #[instrument(skip(self))]
     pub async fn get_rich_text_image(
         &self,
         sobject: &str,
@@ -44,82 +50,109 @@ impl super::SalesforceRestClient {
         field_name: &str,
         content_reference_id: &str,
     ) -> Result<Vec<u8>> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self.client.config().span(|| {
+            info_span!(
+                "get_rich_text_image",
+                sobject,
+                id,
+                field_name,
+                content_reference_id
+            )
+        });
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            if !url_security::is_valid_salesforce_id(id) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ID".to_string(),
+                    message: "Invalid Salesforce ID format".to_string(),
+                }));
+            }
+            if !soql::is_safe_field_name(field_name) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_FIELD".to_string(),
+                    message: "Invalid field name".to_string(),
+                }));
+            }
+            if !url_security::is_valid_salesforce_id(content_reference_id) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ID".to_string(),
+                    message: "Invalid content reference ID format".to_string(),
+                }));
+            }
+            let path = format!(
+                "sobjects/{}/{}/richTextImageFields/{}/{}",
+                sobject, id, field_name, content_reference_id
+            );
+            let url = self.client.rest_url(&path);
+            let request = self.client.get(&url);
+            let response = self.client.execute(request).await?;
+            let bytes = response.bytes().await?;
+            Ok(bytes.to_vec())
         }
-        if !url_security::is_valid_salesforce_id(id) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ID".to_string(),
-                message: "Invalid Salesforce ID format".to_string(),
-            }));
-        }
-        if !soql::is_safe_field_name(field_name) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_FIELD".to_string(),
-                message: "Invalid field name".to_string(),
-            }));
-        }
-        if !url_security::is_valid_salesforce_id(content_reference_id) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ID".to_string(),
-                message: "Invalid content reference ID format".to_string(),
-            }));
-        }
-        let path = format!(
-            "sobjects/{}/{}/richTextImageFields/{}/{}",
-            sobject, id, field_name, content_reference_id
-        );
-        let url = self.client.rest_url(&path);
-        let request = self.client.get(&url);
-        let response = self.client.execute(request).await?;
-        let bytes = response.bytes().await?;
-        Ok(bytes.to_vec())
+        .instrument(span)
+        .await
     }
 
     /// Get related records via a relationship field.
-    #[instrument(skip(self))]
     pub async fn get_relationship<T: DeserializeOwned>(
         &self,
         sobject: &str,
         id: &str,
         relationship_name: &str,
     ) -> Result<T> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_relationship", sobject, id, relationship_name));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            if !url_security::is_valid_salesforce_id(id) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_ID".to_string(),
+                    message: "Invalid Salesforce ID format".to_string(),
+                }));
+            }
+            if !soql::is_safe_field_name(relationship_name) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_FIELD".to_string(),
+                    message: "Invalid relationship name".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}/{}/{}", sobject, id, relationship_name);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        if !url_security::is_valid_salesforce_id(id) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_ID".to_string(),
-                message: "Invalid Salesforce ID format".to_string(),
-            }));
-        }
-        if !soql::is_safe_field_name(relationship_name) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_FIELD".to_string(),
-                message: "Invalid relationship name".to_string(),
-            }));
-        }
-        let path = format!("sobjects/{}/{}/{}", sobject, id, relationship_name);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 
     /// Get basic info about an SObject type (describe + recent items).
-    #[instrument(skip(self))]
     pub async fn get_sobject_basic_info(&self, sobject: &str) -> Result<super::SObjectInfo> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_sobject_basic_info", sobject));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let path = format!("sobjects/{}", sobject);
+            self.client.rest_get(&path).await.map_err(Into::into)
         }
-        let path = format!("sobjects/{}", sobject);
-        self.client.rest_get(&path).await.map_err(Into::into)
+        .instrument(span)
+        .await
     }
 }
 

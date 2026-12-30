@@ -12,6 +12,8 @@ impl super::MetadataClient {
     /// returns the components of all of them in one list; a type with no components adds
     /// nothing to it.
     ///
+    /// The request is sent once.
+    ///
     /// # Errors
     ///
     /// Returns the errors of a call: [`ErrorKind::SoapFault`](crate::ErrorKind::SoapFault)

@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 use busbar_sf_client::security::soql;
 
@@ -19,70 +19,102 @@ struct PerSObjectProcessRules {
 
 impl super::SalesforceRestClient {
     /// List all process rules.
-    #[instrument(skip(self))]
     pub async fn list_process_rules(&self) -> Result<ProcessRuleCollection> {
-        self.client
-            .rest_get("process/rules")
-            .await
-            .map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("list_process_rules"));
+        async move {
+            self.client
+                .rest_get("process/rules")
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// List process rules for a specific SObject type.
     ///
     /// Returns the array of rules for that SObject.
-    #[instrument(skip(self))]
     pub async fn list_process_rules_for_sobject(
         &self,
         sobject: &str,
     ) -> Result<Vec<crate::process::ProcessRule>> {
-        if !soql::is_safe_sobject_name(sobject) {
-            return Err(Error::new(ErrorKind::Salesforce {
-                error_code: "INVALID_SOBJECT".to_string(),
-                message: "Invalid SObject name".to_string(),
-            }));
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("list_process_rules_for_sobject", sobject));
+        async move {
+            if !soql::is_safe_sobject_name(sobject) {
+                return Err(Error::new(ErrorKind::Salesforce {
+                    error_code: "INVALID_SOBJECT".to_string(),
+                    message: "Invalid SObject name".to_string(),
+                }));
+            }
+            let path = format!("process/rules/{}", sobject);
+            // Per-SObject endpoint returns {"rules": [rule1, rule2, ...]} (array),
+            // unlike the top-level endpoint which uses a map keyed by SObject type.
+            let response: PerSObjectProcessRules = self.client.rest_get(&path).await?;
+            Ok(response.rules)
         }
-        let path = format!("process/rules/{}", sobject);
-        // Per-SObject endpoint returns {"rules": [rule1, rule2, ...]} (array),
-        // unlike the top-level endpoint which uses a map keyed by SObject type.
-        let response: PerSObjectProcessRules = self.client.rest_get(&path).await?;
-        Ok(response.rules)
+        .instrument(span)
+        .await
     }
 
     /// Trigger process rules for a record.
-    #[instrument(skip(self, request))]
     pub async fn trigger_process_rules(
         &self,
         request: &ProcessRuleRequest,
     ) -> Result<ProcessRuleResult> {
-        self.client
-            .rest_post("process/rules", request)
-            .await
-            .map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("trigger_process_rules"));
+        async move {
+            self.client
+                .rest_post("process/rules", request)
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// List pending approval work items.
-    #[instrument(skip(self))]
     pub async fn list_pending_approvals(&self) -> Result<PendingApprovalCollection> {
-        self.client
-            .rest_get("process/approvals")
-            .await
-            .map_err(Into::into)
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("list_pending_approvals"));
+        async move {
+            self.client
+                .rest_get("process/approvals")
+                .await
+                .map_err(Into::into)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Submit, approve, or reject an approval request.
     ///
     /// The response is an array; this method returns the first element.
-    #[instrument(skip(self, request))]
     pub async fn submit_approval(&self, request: &ApprovalRequest) -> Result<ApprovalResult> {
-        let wrapper = serde_json::json!({ "requests": [request] });
-        let results: Vec<ApprovalResult> =
-            self.client.rest_post("process/approvals", &wrapper).await?;
-        results.into_iter().next().ok_or_else(|| {
-            Error::new(ErrorKind::Salesforce {
-                error_code: "EMPTY_RESPONSE".to_string(),
-                message: "No approval result returned".to_string(),
+        let span = self.client.config().span(|| info_span!("submit_approval"));
+        async move {
+            let wrapper = serde_json::json!({ "requests": [request] });
+            let results: Vec<ApprovalResult> =
+                self.client.rest_post("process/approvals", &wrapper).await?;
+            results.into_iter().next().ok_or_else(|| {
+                Error::new(ErrorKind::Salesforce {
+                    error_code: "EMPTY_RESPONSE".to_string(),
+                    message: "No approval result returned".to_string(),
+                })
             })
-        })
+        }
+        .instrument(span)
+        .await
     }
 }
 

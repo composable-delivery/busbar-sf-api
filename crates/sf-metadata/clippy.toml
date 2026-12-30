@@ -1,0 +1,10 @@
+# Spans and events follow `ClientConfig::enable_tracing`, which these macros ignore.
+disallowed-macros = [
+    { path = "tracing::instrument", reason = "the span ignores `enable_tracing`: take it from `ClientConfig::span`", allow-invalid = true },
+    { path = "tracing::event", reason = "the event ignores `enable_tracing`: make it only when the setting is true", allow-invalid = true },
+    { path = "tracing::trace", reason = "the event ignores `enable_tracing`: make it only when the setting is true", allow-invalid = true },
+    { path = "tracing::debug", reason = "the event ignores `enable_tracing`: make it only when the setting is true", allow-invalid = true },
+    { path = "tracing::info", reason = "the event ignores `enable_tracing`: make it only when the setting is true", allow-invalid = true },
+    { path = "tracing::warn", reason = "the event ignores `enable_tracing`: make it only when the setting is true", allow-invalid = true },
+    { path = "tracing::error", reason = "the event ignores `enable_tracing`: make it only when the setting is true", allow-invalid = true },
+]

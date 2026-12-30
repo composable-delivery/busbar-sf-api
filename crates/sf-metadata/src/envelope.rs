@@ -10,6 +10,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+use busbar_sf_client::RetryCondition;
 use quick_xml::events::{BytesDecl, BytesStart, Event};
 use quick_xml::name::{Namespace, ResolveResult};
 use quick_xml::{NsReader, Writer};
@@ -47,6 +48,9 @@ pub(crate) trait Operation: Serialize {
     /// The name of the operation's element, which is also its `SOAPAction`, such as
     /// `checkDeployStatus`.
     const NAME: &'static str;
+
+    /// The faults after which a call is sent again; `None` for a call that is sent once.
+    const RETRY: Option<RetryCondition>;
 
     /// The content of the reply's `<NAME>Response` element.
     type Reply: DeserializeOwned;
@@ -269,6 +273,7 @@ mod tests {
 
     impl Operation for CheckDeployStatus<'_> {
         const NAME: &'static str = "checkDeployStatus";
+        const RETRY: Option<RetryCondition> = None;
         type Reply = Single<String>;
     }
 
@@ -377,6 +382,7 @@ mod tests {
         struct Describe;
         impl Operation for Describe {
             const NAME: &'static str = "describe";
+            const RETRY: Option<RetryCondition> = None;
             type Reply = Single<Nested>;
         }
 

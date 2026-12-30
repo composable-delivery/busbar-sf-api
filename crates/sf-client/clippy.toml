@@ -1,0 +1,5 @@
+# A span follows `ClientConfig::enable_tracing`, which this macro ignores. The macros of the events
+# are not listed: this crate makes the events, and the lint cannot be excepted for one function.
+disallowed-macros = [
+    { path = "tracing::instrument", reason = "the span ignores `enable_tracing`: take it from `ClientConfig::span`" },
+]

@@ -294,11 +294,20 @@ async fn a_batch_that_fails_leaves_the_replies_of_the_others() -> TestResult {
                 assert_eq!(count, limit);
                 assert!(!(26..=50).contains(&limit), "{limit}");
             }
-            Err(PartError::BatchFailed(_)) => assert!((26..=50).contains(&limit), "{limit}"),
+            Err(PartError::BatchFailed(error)) => {
+                assert!((26..=50).contains(&limit), "{limit}");
+                assert_eq!(error.sends(), Some(1));
+            }
             Err(error) => return Err(error.into()),
         }
     }
-    assert_eq!(batched.requests.len(), 3);
+    // The batch with no answer was sent too.
+    let sends: Vec<u32> = batched
+        .requests
+        .iter()
+        .map(|request| request.sends)
+        .collect();
+    assert_eq!(sends, [1, 1, 1]);
 
     let org = Org {
         lost: Some(2),

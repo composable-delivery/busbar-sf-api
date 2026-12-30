@@ -1,7 +1,7 @@
 //! MetadataComponentDependency operations (Beta).
 
 use crate::error::Result;
-use tracing::instrument;
+use tracing::{info_span, Instrument};
 
 impl super::ToolingClient {
     /// Get metadata component dependencies.
@@ -37,11 +37,15 @@ impl super::ToolingClient {
     /// ).await?;
     /// ```
     #[cfg(feature = "dependencies")]
-    #[instrument(skip(self))]
     pub async fn get_metadata_component_dependencies(
         &self,
         where_clause: Option<&str>,
     ) -> Result<Vec<crate::types::MetadataComponentDependency>> {
+        let span = self
+            .client
+            .config()
+            .span(|| info_span!("get_metadata_component_dependencies"));
+        async move {
         let base_query = "SELECT MetadataComponentId, MetadataComponentName, MetadataComponentNamespace, MetadataComponentType, RefMetadataComponentId, RefMetadataComponentName, RefMetadataComponentNamespace, RefMetadataComponentType FROM MetadataComponentDependency";
 
         let query = if let Some(filter) = where_clause {
@@ -51,6 +55,9 @@ impl super::ToolingClient {
         };
 
         self.query_all(&query).await
+    }
+.instrument(span)
+.await
     }
 }
 

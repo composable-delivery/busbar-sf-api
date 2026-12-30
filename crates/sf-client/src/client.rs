@@ -2,14 +2,17 @@
 
 use http::header::{HeaderValue, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH};
 use tower::ServiceExt;
-use tracing::{debug, info, instrument};
+use tracing::{debug, info, info_span, Instrument};
 
+use crate::address::Address;
+use crate::answer::FromAnswer;
 use crate::config::ClientConfig;
 use crate::error::{Error, ErrorKind, Result};
 use crate::request::{RequestBuilder, RequestMethod};
 use crate::response::{Response, ResponseExt};
 use crate::response_body::ResponseBody;
 use crate::retry::Attempts;
+use crate::sends::Sends;
 use crate::transport::{
     transport_error, BoxError, HttpRequest, HttpResponse, HttpService, StreamedBody,
 };
@@ -135,12 +138,66 @@ impl SfHttpClient {
     ///
     /// The faults after which the request is sent again are those of its
     /// [`RetryCondition`](crate::RetryCondition).
-    #[instrument(skip(self, request), fields(method = ?request.method, url = %request.url))]
     pub async fn execute(&self, request: RequestBuilder) -> Result<Response> {
+        let span = self
+            .config
+            .span(|| info_span!("execute", method = ?request.method, url = %Address(&request.url)));
+        async {
+            let sends = Sends::none();
+            let mut attempts = self.attempts(&request);
+            loop {
+                match self.execute_once(&request, &sends).await {
+                    Ok(response) => return response.check_salesforce_error().await,
+                    Err(error) => attempts.next_after(error).await?,
+                }
+            }
+        }
+        .instrument(span)
+        .await
+    }
+
+    /// Execute a request with automatic retry handling, and return the last answer whatever its
+    /// HTTP status.
+    ///
+    /// The request is sent again as [`execute`](Self::execute) sends it, after the faults of its
+    /// [`RetryCondition`](crate::RetryCondition). An answer of the org is never converted to an
+    /// error: one the request is not sent again after is returned, and so is that of the last
+    /// attempt. It is for an API whose refusals are read from the body, such as a SOAP fault.
+    ///
+    /// The default condition, [`RetryCondition::AnyFault`](crate::RetryCondition::AnyFault), also
+    /// repeats after HTTP 500. Set [`RetryCondition::Unavailable`](crate::RetryCondition::Unavailable)
+    /// for a SOAP API, whose faults have that status.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`send_once`](Self::send_once), and [`ErrorKind::RetriesExhausted`]
+    /// when the last attempt had no answer.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use busbar_sf_client::{RetryCondition, SfHttpClient};
+    ///
+    /// # async fn example(client: SfHttpClient, address: &str) -> busbar_sf_client::Result<()> {
+    /// let read = client.get(address).retry(RetryCondition::Unavailable);
+    /// let answer = client.execute_any_status(read).await?;
+    /// println!("HTTP {} after {} sends", answer.status(), answer.sends());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn execute_any_status(&self, request: RequestBuilder) -> Result<Response> {
+        let sends = Sends::none();
         let mut attempts = self.attempts(&request);
         loop {
-            match self.execute_once(&request).await {
-                Ok(response) => return response.check_salesforce_error().await,
+            match self.transport(&request, &sends).await {
+                Ok(response) => {
+                    let Some(fault) = response.retryable_fault() else {
+                        return Ok(response);
+                    };
+                    if attempts.next_after(Error::new(fault)).await.is_err() {
+                        return Ok(response);
+                    }
+                }
                 Err(error) => attempts.next_after(error).await?,
             }
         }
@@ -148,7 +205,7 @@ impl SfHttpClient {
 
     /// Returns the attempts of `request`.
     fn attempts(&self, request: &RequestBuilder) -> Attempts {
-        Attempts::new(request.retry, self.config.retry.as_ref())
+        Attempts::new(request.retry, &self.config)
     }
 
     /// Execute a request and return the response with its body still to arrive.
@@ -192,11 +249,15 @@ impl SfHttpClient {
         &self,
         request: RequestBuilder,
     ) -> Result<Response<ResponseBody>> {
+        let sends = Sends::none();
         let mut attempts = self.attempts(&request);
         loop {
-            match self.execute_streamed_once(&request).await {
+            match self.execute_streamed_once(&request, &sends).await {
                 Ok(response) => return Ok(response),
-                Err(error) => attempts.next_after(error).await?,
+                Err(error) => {
+                    let error = error.after_sends(sends.count());
+                    attempts.next_after(error).await?;
+                }
             }
         }
     }
@@ -207,6 +268,7 @@ impl SfHttpClient {
     async fn execute_streamed_once(
         &self,
         request: &RequestBuilder,
+        sends: &Sends,
     ) -> Result<Response<ResponseBody>> {
         let mut http_request = request.to_http()?;
         http_request.extensions_mut().insert(StreamedBody);
@@ -217,7 +279,7 @@ impl SfHttpClient {
                 .or_insert(HeaderValue::from_static(GZIP));
         }
 
-        let sent = self.send_http(request, http_request);
+        let sent = self.send_http(request, http_request, sends);
         let response = tokio::time::timeout(self.config.timeout, sent)
             .await
             .map_err(|elapsed| Error::with_source(ErrorKind::Timeout, elapsed))??;
@@ -234,18 +296,20 @@ impl SfHttpClient {
             body = body.decoded_from_gzip();
         }
         if parts.status.is_success() {
-            return Ok(Response::from_http(HttpResponse::from_parts(parts, body)));
+            let response = HttpResponse::from_parts(parts, body);
+            return Ok(Response::after_sends(response, sends.count()));
         }
 
         let body = body.into_bytes(self.config.max_response_bytes).await?;
-        let refusal = Response::from_http(HttpResponse::from_parts(parts, body));
+        let refusal = Response::after_sends(HttpResponse::from_parts(parts, body), sends.count());
         let answer = refusal
             .check_retryable_status()
             .await?
             .check_salesforce_error()
             .await?;
-        Ok(Response::from_http(
+        Ok(Response::after_sends(
             answer.into_inner().map(ResponseBody::from),
+            sends.count(),
         ))
     }
 
@@ -263,64 +327,89 @@ impl SfHttpClient {
     /// body the service gives as it arrives sends nothing for
     /// [`ClientConfig::body_idle_timeout`].
     pub async fn send_once(&self, request: RequestBuilder) -> Result<Response> {
-        self.transport(&request).await
+        self.transport(&request, &Sends::none()).await
     }
 
     /// Execute a single request without retry logic.
-    async fn execute_once(&self, request: &RequestBuilder) -> Result<Response> {
-        self.transport(request)
+    async fn execute_once(&self, request: &RequestBuilder, sends: &Sends) -> Result<Response> {
+        self.transport(request, sends)
             .await?
             .check_retryable_status()
             .await
     }
 
     /// Build the HTTP request, send it through the service and wrap the reply.
-    async fn transport(&self, request: &RequestBuilder) -> Result<Response> {
-        let response = self.send_http(request, request.to_http()?).await?;
-        let (parts, body) = response.into_parts();
-        let body = body
-            .idle_after(self.config.body_idle_timeout)
-            .into_bytes(self.config.max_response_bytes)
-            .await?;
-        Ok(Response::from_http(HttpResponse::from_parts(parts, body)))
+    ///
+    /// The response and the error state the count of `sends`, to which this send is added.
+    async fn transport(&self, request: &RequestBuilder, sends: &Sends) -> Result<Response> {
+        let received = async {
+            let http_request = request.to_http()?;
+            let response = self.send_http(request, http_request, sends).await?;
+            let (parts, body) = response.into_parts();
+            let body = body
+                .idle_after(self.config.body_idle_timeout)
+                .into_bytes(self.config.max_response_bytes)
+                .await?;
+            Ok(HttpResponse::from_parts(parts, body))
+        };
+        match received.await {
+            Ok(response) => Ok(Response::after_sends(response, sends.count())),
+            Err(error) => Err(Error::after_sends(error, sends.count())),
+        }
     }
 
-    /// Send `http_request`, built from `request`, through the service.
+    /// Send `http_request`, built from `request`, through the service, and add one to `sends`
+    /// unless the service refuses to send it.
     async fn send_http(
         &self,
         request: &RequestBuilder,
-        http_request: HttpRequest,
+        mut http_request: HttpRequest,
+        sends: &Sends,
     ) -> Result<HttpResponse<ResponseBody>> {
         if self.config.enable_tracing {
-            debug!(
-                method = ?request.method,
-                url = %request.url,
-                "Sending request"
-            );
+            Self::trace_sending(request);
         }
 
-        let response = self
-            .service
-            .clone()
-            .oneshot(http_request)
-            .await
-            .map_err(transport_error)?;
+        http_request.extensions_mut().insert(sends.clone());
+        sends.add_one();
+        let answered = self.service.clone().oneshot(http_request).await;
+        let response = answered.map_err(|error| {
+            let error = transport_error(error);
+            if matches!(error.kind, ErrorKind::RequestRefused(_)) {
+                sends.remove_one();
+            }
+            error
+        })?;
 
         if self.config.enable_tracing {
-            let status = response.status().as_u16();
-            let content_length = response
-                .headers()
-                .get(CONTENT_LENGTH)
-                .and_then(|length| length.to_str().ok());
-
-            if response.status().is_success() {
-                debug!(status, content_length, "Response received");
-            } else {
-                info!(status, content_length, "Non-success response");
-            }
+            Self::trace_received(&response);
         }
 
         Ok(response)
+    }
+
+    /// Makes the event of `request` before it is sent.
+    fn trace_sending(request: &RequestBuilder) {
+        debug!(
+            method = ?request.method,
+            url = %Address(&request.url),
+            "Sending request"
+        );
+    }
+
+    /// Makes the event of `response`, whose body is still to be read.
+    fn trace_received(response: &HttpResponse<ResponseBody>) {
+        let status = response.status().as_u16();
+        let content_length = response
+            .headers()
+            .get(CONTENT_LENGTH)
+            .and_then(|length| length.to_str().ok());
+
+        if response.status().is_success() {
+            debug!(status, content_length, "Response received");
+        } else {
+            info!(status, content_length, "Non-success response");
+        }
     }
 
     /// Execute a request and return the response, checking for errors.
@@ -330,12 +419,10 @@ impl SfHttpClient {
     }
 
     /// Execute a request and deserialize the JSON response.
-    pub async fn send_json<T: serde::de::DeserializeOwned>(
-        &self,
-        request: RequestBuilder,
-    ) -> Result<T> {
-        let response = self.execute(request).await?;
-        response.json().await
+    ///
+    /// An [`Answer`](crate::Answer) as `T` also states the number of times the request was sent.
+    pub async fn send_json<T: FromAnswer>(&self, request: RequestBuilder) -> Result<T> {
+        T::read(self.execute(request).await?)
     }
 }
 
